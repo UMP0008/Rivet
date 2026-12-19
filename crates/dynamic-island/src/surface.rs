@@ -2497,6 +2497,11 @@ fn draw_osd_content(
         OsdKind::MediaRewind => draw_seek_icon(cr, icon_cx, cy, false, alpha),
         OsdKind::Wifi => draw_wifi_icon(cr, icon_cx, cy, !muted, alpha),
         OsdKind::Bluetooth => draw_bluetooth_icon(cr, icon_cx, cy, !muted, alpha),
+        OsdKind::NightLight => draw_night_light_osd_icon(cr, icon_cx, cy, !muted, alpha),
+        OsdKind::WindowMode => draw_window_mode_osd_icon(cr, icon_cx, cy, !muted, alpha),
+        OsdKind::PowerProfile => draw_power_profile_osd_icon(cr, icon_cx, cy, !muted, alpha),
+        OsdKind::Caffeine => draw_caffeine_osd_icon(cr, icon_cx, cy, !muted, alpha),
+        OsdKind::DoNotDisturb => draw_dnd_osd_icon(cr, icon_cx, cy, !muted, alpha),
     }
 
     match kind {
@@ -2548,7 +2553,12 @@ fn draw_osd_content(
         | OsdKind::MediaForward
         | OsdKind::MediaRewind
         | OsdKind::Wifi
-        | OsdKind::Bluetooth => {
+        | OsdKind::Bluetooth
+        | OsdKind::NightLight
+        | OsdKind::WindowMode
+        | OsdKind::PowerProfile
+        | OsdKind::Caffeine
+        | OsdKind::DoNotDisturb => {
             let text_rgba = if muted && kind == OsdKind::MicMute {
                 (1.0, 0.271, 0.227, alpha)
             } else {
@@ -2797,4 +2807,94 @@ fn draw_bluetooth_icon(cr: &cairo::Context, cx: f64, cy: f64, connected: bool, a
     cr.line_to(cx + 4.0, cy - 3.4);
     cr.line_to(cx - 4.0, cy + 3.6);
     let _ = cr.stroke();
+}
+
+fn draw_night_light_osd_icon(cr: &cairo::Context, cx: f64, cy: f64, active: bool, alpha: f64) {
+    let color = if active {
+        (1.0, 0.624, 0.039, alpha)
+    } else {
+        (0.62, 0.62, 0.68, alpha)
+    };
+    cr.save().ok();
+    cr.set_source_rgba(color.0, color.1, color.2, color.3);
+    cr.new_path();
+    cr.arc(cx, cy, 6.2, 0.35 * PI, 1.65 * PI);
+    cr.arc_negative(cx + 2.8, cy - 1.4, 5.0, 1.45 * PI, 0.55 * PI);
+    cr.close_path();
+    let _ = cr.fill();
+    cr.restore().ok();
+}
+
+fn draw_window_mode_osd_icon(cr: &cairo::Context, cx: f64, cy: f64, active: bool, alpha: f64) {
+    let color = if active {
+        (0.96, 0.96, 0.99, alpha)
+    } else {
+        (0.75, 0.75, 0.80, alpha)
+    };
+    cr.save().ok();
+    cr.set_source_rgba(color.0, color.1, color.2, color.3);
+    cr.set_line_width(1.6);
+    rounded_rect_path(cr, cx - 6.5, cy - 5.2, 13.0, 10.4, 2.4);
+    let _ = cr.stroke();
+    cr.move_to(cx, cy - 5.2);
+    cr.line_to(cx, cy + 5.2);
+    let _ = cr.stroke();
+    cr.restore().ok();
+}
+
+fn draw_power_profile_osd_icon(cr: &cairo::Context, cx: f64, cy: f64, active: bool, alpha: f64) {
+    let color = if active {
+        (1.0, 0.624, 0.039, alpha)
+    } else {
+        (0.20, 0.84, 0.29, alpha)
+    };
+    cr.save().ok();
+    cr.set_source_rgba(color.0, color.1, color.2, color.3);
+    cr.new_path();
+    cr.move_to(cx + 1.0, cy - 7.0);
+    cr.line_to(cx - 5.0, cy + 0.8);
+    cr.line_to(cx - 0.5, cy + 0.8);
+    cr.line_to(cx - 1.5, cy + 7.0);
+    cr.line_to(cx + 5.0, cy - 0.8);
+    cr.line_to(cx + 0.5, cy - 0.8);
+    cr.close_path();
+    let _ = cr.fill();
+    cr.restore().ok();
+}
+
+fn draw_caffeine_osd_icon(cr: &cairo::Context, cx: f64, cy: f64, active: bool, alpha: f64) {
+    let color = if active {
+        (0.98, 0.98, 1.0, alpha)
+    } else {
+        (0.62, 0.62, 0.68, alpha)
+    };
+    cr.save().ok();
+    cr.set_source_rgba(color.0, color.1, color.2, color.3);
+    cr.set_line_width(1.6);
+    cr.set_line_cap(cairo::LineCap::Round);
+    rounded_rect_path(cr, cx - 5.5, cy - 3.0, 9.0, 8.2, 2.4);
+    let _ = cr.stroke();
+    cr.new_sub_path();
+    cr.arc(cx + 3.5, cy + 0.8, 2.5, -FRAC_PI_2, FRAC_PI_2);
+    let _ = cr.stroke();
+    cr.restore().ok();
+}
+
+fn draw_dnd_osd_icon(cr: &cairo::Context, cx: f64, cy: f64, active: bool, alpha: f64) {
+    let color = if active {
+        (0.75, 0.45, 1.0, alpha)
+    } else {
+        (0.62, 0.62, 0.68, alpha)
+    };
+    cr.save().ok();
+    cr.set_source_rgba(color.0, color.1, color.2, color.3);
+    cr.set_line_width(1.7);
+    cr.new_path();
+    cr.arc(cx, cy, 6.0, 0.0, 2.0 * PI);
+    let _ = cr.stroke();
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.move_to(cx - 3.2, cy);
+    cr.line_to(cx + 3.2, cy);
+    let _ = cr.stroke();
+    cr.restore().ok();
 }

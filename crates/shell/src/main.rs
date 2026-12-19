@@ -627,6 +627,10 @@ fn main() -> glib::ExitCode {
             }
             let _ = ctrl_cmd_tx.try_send(cmd);
         });
+        let island_for_ctrl_osd = dynamic_island.clone();
+        system_controls.set_osd_handler(move |ev| {
+            island_for_ctrl_osd.on_osd(ev);
+        });
 
         let finder_for_edge = app_finder.clone();
         let dwell_ms = config.borrow().edge_dwell_ms;

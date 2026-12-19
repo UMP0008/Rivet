@@ -21,6 +21,11 @@ pub enum OsdKind {
     MediaRewind,
     Wifi,
     Bluetooth,
+    NightLight,
+    WindowMode,
+    PowerProfile,
+    Caffeine,
+    DoNotDisturb,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

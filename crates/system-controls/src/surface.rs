@@ -11,6 +11,7 @@ use gtk::{
 use rivet_core::config::{AnimationMode, RivetConfig};
 use rivet_core::fluid::{AnchorOrigin, FluidContour, FluidSpec};
 use rivet_core::state::{ControlTileId, ControlWidget, ControlsLayoutState};
+use rivet_services::osd::{OsdEvent, OsdKind};
 use rivet_services::system_controls::{PowerAction, SystemControlCommand, SystemControlSnapshot};
 use rivet_ui::fluid_surface::{
     BackdropCatcher, LayerKeyboardPolicy, OpenTriggerSource, apply_settled_input_region,
@@ -109,6 +110,7 @@ enum ActiveDrag {
 }
 
 type CommandCallback = Rc<dyn Fn(SystemControlCommand)>;
+type OsdCallback = Rc<dyn Fn(OsdEvent)>;
 
 struct ControlsRuntime {
     model: ControlsModel,
@@ -125,12 +127,24 @@ struct ControlsRuntime {
     last_slider_emit: Option<Instant>,
     hits: ControlsHitMap,
     on_command: Option<CommandCallback>,
+    on_osd: Option<OsdCallback>,
 }
 
 impl ControlsRuntime {
     fn emit(&self, cmd: SystemControlCommand) {
         if let Some(ref cb) = self.on_command {
             cb(cmd);
+        }
+    }
+
+    fn emit_osd(&self, kind: OsdKind, percent: u8, muted: bool, label: impl Into<String>) {
+        if let Some(ref cb) = self.on_osd {
+            cb(OsdEvent {
+                kind,
+                percent,
+                muted,
+                label: label.into(),
+            });
         }
     }
 
@@ -223,6 +237,7 @@ impl SystemControlsSurface {
             last_slider_emit: None,
             hits: ControlsHitMap::default(),
             on_command: None,
+            on_osd: None,
         }));
 
         let rt_draw = runtime.clone();
@@ -404,6 +419,12 @@ impl SystemControlsSurface {
                                     }
                                     rt.model.hold_tile(id, 1500);
                                     rt.emit(SystemControlCommand::ToggleWifi(next));
+                                    rt.emit_osd(
+                                        OsdKind::Wifi,
+                                        if next { 100 } else { 0 },
+                                        !next,
+                                        if next { "Wi-Fi On" } else { "Wi-Fi Off" },
+                                    );
                                 }
                                 ControlTileId::Bluetooth => {
                                     let next = !rt.model.bt_enabled;
@@ -413,43 +434,111 @@ impl SystemControlsSurface {
                                     }
                                     rt.model.hold_tile(id, 1500);
                                     rt.emit(SystemControlCommand::ToggleBluetooth(next));
+                                    rt.emit_osd(
+                                        OsdKind::Bluetooth,
+                                        if next { 100 } else { 0 },
+                                        !next,
+                                        if next { "Bluetooth On" } else { "Bluetooth Off" },
+                                    );
                                 }
                                 ControlTileId::NightLight => {
                                     let next = !rt.model.night_light;
                                     rt.model.night_light = next;
                                     rt.model.hold_tile(id, 1500);
                                     rt.emit(SystemControlCommand::ToggleNightLight(next));
+                                    rt.emit_osd(
+                                        OsdKind::NightLight,
+                                        if next { 100 } else { 0 },
+                                        !next,
+                                        if next {
+                                            "Night Light · 4200K"
+                                        } else {
+                                            "Night Light Off"
+                                        },
+                                    );
                                 }
                                 ControlTileId::WindowMode => {
-                                    rt.model.active_floating = !rt.model.active_floating;
+                                    let next = !rt.model.active_floating;
+                                    rt.model.active_floating = next;
                                     rt.model.hold_tile(id, 1500);
                                     rt.emit(SystemControlCommand::ToggleFloating);
+                                    rt.emit_osd(
+                                        OsdKind::WindowMode,
+                                        if next { 100 } else { 0 },
+                                        !next,
+                                        if next { "Window · Floating" } else { "Window · Tiled" },
+                                    );
                                 }
                                 ControlTileId::MuteAudio => {
-                                    rt.model.volume_muted = !rt.model.volume_muted;
+                                    let next = !rt.model.volume_muted;
+                                    rt.model.volume_muted = next;
+                                    let pct = rt.model.volume_percent;
                                     rt.model.hold_tile(id, 1200);
                                     rt.model.hold_volume(1200);
                                     rt.emit(SystemControlCommand::ToggleMute);
+                                    rt.emit_osd(
+                                        OsdKind::Volume,
+                                        pct,
+                                        next,
+                                        if next {
+                                            "Muted".into()
+                                        } else {
+                                            format!("{pct}%")
+                                        },
+                                    );
                                 }
                                 ControlTileId::MicMute => {
-                                    rt.model.mic_muted = !rt.model.mic_muted;
+                                    let next = !rt.model.mic_muted;
+                                    rt.model.mic_muted = next;
                                     rt.model.hold_tile(id, 1200);
                                     rt.emit(SystemControlCommand::ToggleMicMute);
+                                    rt.emit_osd(
+                                        OsdKind::MicMute,
+                                        if next { 0 } else { 100 },
+                                        next,
+                                        if next { "Mic Muted" } else { "Mic Live" },
+                                    );
                                 }
                                 ControlTileId::PowerProfile => {
-                                    rt.model.power_profile = match rt.model.power_profile.as_str() {
-                                        "balanced" => "performance".into(),
-                                        "performance" => "power-saver".into(),
-                                        _ => "balanced".into(),
+                                    let next = match rt.model.power_profile.as_str() {
+                                        "balanced" => "performance",
+                                        "performance" => "power-saver",
+                                        _ => "balanced",
                                     };
+                                    rt.model.power_profile = next.into();
                                     rt.model.hold_tile(id, 1500);
                                     rt.emit(SystemControlCommand::CyclePowerProfile);
+                                    let label = match next {
+                                        "performance" => "Performance",
+                                        "power-saver" => "Power Saver",
+                                        _ => "Balanced",
+                                    };
+                                    rt.emit_osd(
+                                        OsdKind::PowerProfile,
+                                        100,
+                                        next != "performance",
+                                        label,
+                                    );
                                 }
                                 ControlTileId::Caffeine => {
-                                    rt.model.caffeine = !rt.model.caffeine;
+                                    let next = !rt.model.caffeine;
+                                    rt.model.caffeine = next;
+                                    rt.emit_osd(
+                                        OsdKind::Caffeine,
+                                        if next { 100 } else { 0 },
+                                        !next,
+                                        if next { "Keep Awake On" } else { "Keep Awake Off" },
+                                    );
                                 }
                                 ControlTileId::DoNotDisturb => {
-                                    rt.model.dnd = !rt.model.dnd;
+                                    let next = !rt.model.dnd;
+                                    rt.model.dnd = next;
+                                    rt.emit_osd(
+                                        OsdKind::DoNotDisturb,
+                                        if next { 100 } else { 0 },
+                                        !next,
+                                        if next { "DND On" } else { "DND Off" },
+                                    );
                                 }
                                 ControlTileId::Screenshot => {
                                     rt.emit(SystemControlCommand::TakeScreenshot);
@@ -464,9 +553,21 @@ impl SystemControlsSurface {
                         }
                         HitTarget::VolumeMute => {
                             if !rt.model.edit_mode {
-                                rt.model.volume_muted = !rt.model.volume_muted;
+                                let next = !rt.model.volume_muted;
+                                rt.model.volume_muted = next;
+                                let pct = rt.model.volume_percent;
                                 rt.model.hold_volume(800);
                                 rt.emit(SystemControlCommand::ToggleMute);
+                                rt.emit_osd(
+                                    OsdKind::Volume,
+                                    pct,
+                                    next,
+                                    if next {
+                                        "Muted".into()
+                                    } else {
+                                        format!("{pct}%")
+                                    },
+                                );
                             }
                         }
                         HitTarget::VolumeTrack(orient) => {
@@ -478,6 +579,7 @@ impl SystemControlsSurface {
                                 rt.model.volume_muted = false;
                                 rt.model.hold_volume(700);
                                 rt.emit(SystemControlCommand::SetVolume(pct));
+                                rt.emit_osd(OsdKind::Volume, pct, false, format!("{pct}%"));
                             }
                         }
                         HitTarget::BrightnessTrack(orient) => {
@@ -488,6 +590,7 @@ impl SystemControlsSurface {
                                 rt.model.brightness_percent = pct;
                                 rt.model.hold_brightness(700);
                                 rt.emit(SystemControlCommand::SetBrightness(pct));
+                                rt.emit_osd(OsdKind::Brightness, pct, false, format!("{pct}%"));
                             }
                         }
                         HitTarget::PowerToggle => {
@@ -577,6 +680,7 @@ impl SystemControlsSurface {
                                 if pct != rt.model.volume_percent || rt.model.volume_muted {
                                     rt.model.volume_percent = pct;
                                     rt.model.volume_muted = false;
+                                    rt.emit_osd(OsdKind::Volume, pct, false, format!("{pct}%"));
                                     if throttle_ok {
                                         rt.last_slider_emit = Some(now);
                                         rt.emit(SystemControlCommand::SetVolume(pct));
@@ -591,6 +695,7 @@ impl SystemControlsSurface {
                                 rt.model.hold_brightness(1500);
                                 if pct != rt.model.brightness_percent {
                                     rt.model.brightness_percent = pct;
+                                    rt.emit_osd(OsdKind::Brightness, pct, false, format!("{pct}%"));
                                     if throttle_ok {
                                         rt.last_slider_emit = Some(now);
                                         rt.emit(SystemControlCommand::SetBrightness(pct));
@@ -665,6 +770,10 @@ impl SystemControlsSurface {
 
     pub fn set_command_handler(&self, handler: impl Fn(SystemControlCommand) + 'static) {
         self.runtime.borrow_mut().on_command = Some(Rc::new(handler));
+    }
+
+    pub fn set_osd_handler(&self, handler: impl Fn(OsdEvent) + 'static) {
+        self.runtime.borrow_mut().on_osd = Some(Rc::new(handler));
     }
 
     pub fn set_accent_rgb(&self, rgb: [u8; 3]) {
