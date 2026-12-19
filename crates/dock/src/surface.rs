@@ -1,5 +1,5 @@
-use crate::model::DockModel;
-use crate::physics::{DockPhysics, DockRenderFrame};
+use crate::model::{DockAppGroup, DockModel, classes_match, normalize_class};
+use crate::physics::{ADD_BTN_SIZE, DockPhysics, DockRenderFrame};
 use gtk::cairo;
 use gtk::gdk;
 use gtk::gdk::prelude::GdkCairoContextExt;
@@ -8,11 +8,12 @@ use gtk::glib;
 use gtk::pango;
 use gtk::prelude::*;
 use gtk::{
-    Application, ApplicationWindow, DrawingArea, DropTarget, EventControllerMotion, GestureClick,
-    GestureDrag,
+    Application, ApplicationWindow, DrawingArea, DropTarget, EventControllerMotion,
+    EventControllerScroll, EventControllerScrollFlags, GestureClick, GestureDrag,
 };
 use rivet_core::config::{AnimationMode, RivetConfig};
 use rivet_core::fluid::AnchorOrigin;
+use rivet_core::state::{DockState, PinnedDockApp};
 use rivet_dynamic_island::accent::IconAccentCache;
 use rivet_services::compositor::WindowInfo;
 use rivet_services::desktop::{AppRecord, load_applications};
@@ -24,7 +25,12 @@ use std::process::{Command, Stdio};
 use std::rc::Rc;
 
 const SURFACE_WIDTH: i32 = 960;
-const SURFACE_HEIGHT: i32 = 220;
+const SURFACE_HEIGHT: i32 = 340;
+const PICKER_W: f64 = 472.0;
+const PICKER_H: f64 = 236.0;
+const PICKER_COLS: usize = 4;
+const PICKER_CELL_H: f64 = 66.0;
+const PICKER_HEADER_H: f64 = 36.0;
 
 #[derive(Clone, Copy, Debug)]
 struct RectF {
@@ -44,14 +50,21 @@ impl RectF {
 struct DockHitRegions {
     dock_bar: Option<RectF>,
     preview_shelf: Option<RectF>,
+    picker_shelf: Option<RectF>,
+    add_button: Option<RectF>,
+    pin_button: Option<(String, RectF)>,
     icons: Vec<(String, RectF)>,
-    previews: Vec<(String, RectF)>, // (window_address, rect)
+    previews: Vec<(String, RectF)>,      // (window_address, rect)
+    picker_items: Vec<(usize, RectF)>,   // (desktop_apps index, rect)
 }
 
 impl DockHitRegions {
     fn is_clickable(&self, x: f64, y: f64) -> bool {
-        self.icons.iter().any(|(_, r)| r.contains(x, y))
+        self.add_button.is_some_and(|r| r.contains(x, y))
+            || self.pin_button.as_ref().is_some_and(|(_, r)| r.contains(x, y))
+            || self.icons.iter().any(|(_, r)| r.contains(x, y))
             || self.previews.iter().any(|(_, r)| r.contains(x, y))
+            || self.picker_items.iter().any(|(_, r)| r.contains(x, y))
     }
 
     fn icon_at(&self, x: f64, y: f64) -> Option<String> {
@@ -78,6 +91,91 @@ struct DockRuntime {
     last_input_rects: Vec<(i32, i32, i32, i32)>,
     dragging_class: Option<String>,
     on_focus_window: Option<FocusWindowCallback>,
+}
+
+impl DockRuntime {
+    fn save_pinned(&self) {
+        let state = DockState {
+            pinned: self.model.pinned.clone(),
+        };
+        if let Err(err) = state.save() {
+            eprintln!("Rivet Dock: failed to save pinned apps: {err}");
+        }
+    }
+
+    fn toggle_pin_by_class(&mut self, class_key: &str) {
+        let already_pinned = self.model.is_pinned(class_key);
+        let DockRuntime {
+            ref mut model,
+            ref desktop_apps,
+            ref mut accent_cache,
+            ..
+        } = *self;
+        if already_pinned {
+            model.unpin_app(class_key, |k, hint| {
+                let h = hint
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| resolve_icon_hint(k, desktop_apps));
+                accent_cache.resolve(k, &h).accent_rgb
+            });
+        } else {
+            let entry = build_pinned_from_class(class_key, &model.slots, desktop_apps);
+            model.pin_app(entry, |k, hint| {
+                let h = hint
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| resolve_icon_hint(k, desktop_apps));
+                accent_cache.resolve(k, &h).accent_rgb
+            });
+        }
+        self.save_pinned();
+    }
+
+    fn toggle_pin_by_desktop_idx(&mut self, idx: usize) {
+        let Some(app) = self.desktop_apps.get(idx).cloned() else {
+            return;
+        };
+        let key = desktop_app_class_key(&app);
+        let already_pinned = self.model.pinned.iter().any(|p| {
+            p.desktop_id.as_deref() == Some(app.id.as_str()) || classes_match(&p.class_key, &key)
+        });
+        let DockRuntime {
+            ref mut model,
+            ref desktop_apps,
+            ref mut accent_cache,
+            ..
+        } = *self;
+        if already_pinned {
+            let match_key = model
+                .pinned
+                .iter()
+                .find(|p| {
+                    p.desktop_id.as_deref() == Some(app.id.as_str())
+                        || classes_match(&p.class_key, &key)
+                })
+                .map(|p| p.class_key.clone())
+                .unwrap_or(key);
+            model.unpin_app(&match_key, |k, hint| {
+                let h = hint
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| resolve_icon_hint(k, desktop_apps));
+                accent_cache.resolve(k, &h).accent_rgb
+            });
+        } else {
+            let entry = PinnedDockApp {
+                class_key: key.clone(),
+                desktop_id: Some(app.id.clone()),
+                display_name: app.name.clone(),
+                icon_hint: app.icon.clone().unwrap_or(key),
+            };
+            model.pin_app(entry, |k, hint| {
+                let h = hint
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| resolve_icon_hint(k, desktop_apps));
+                accent_cache.resolve(k, &h).accent_rgb
+            });
+        }
+        self.save_pinned();
+    }
 }
 
 #[derive(Clone)]
@@ -113,8 +211,20 @@ impl DockSurface {
         window.set_child(Some(&area));
 
         let anim_mode = config.borrow().animation_mode;
+        let desktop_apps = load_applications();
+        let mut accent_cache = IconAccentCache::default();
+        let mut initial_model = DockModel::default();
+        let saved = DockState::load();
+        if !saved.pinned.is_empty() {
+            initial_model.set_pinned(saved.pinned, |k, hint| {
+                let h = hint
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| resolve_icon_hint(k, &desktop_apps));
+                accent_cache.resolve(k, &h).accent_rgb
+            });
+        }
+
         let mut physics = DockPhysics::new();
-        let initial_model = DockModel::default();
         let last_frame = physics.step(&initial_model, SURFACE_WIDTH as f64, 1.0 / 60.0, anim_mode);
 
         let runtime = Rc::new(RefCell::new(DockRuntime {
@@ -123,8 +233,8 @@ impl DockSurface {
             last_frame,
             last_tick_us: None,
             anim_mode,
-            accent_cache: IconAccentCache::default(),
-            desktop_apps: load_applications(),
+            accent_cache,
+            desktop_apps,
             hits: DockHitRegions::default(),
             pointer_xy: None,
             pointer_cursor: false,
@@ -145,7 +255,7 @@ impl DockSurface {
                 ref mut accent_cache,
                 ..
             } = *rt;
-            draw_dock_and_previews(
+            draw_dock_and_shelves(
                 cr,
                 w as f64,
                 h as f64,
@@ -166,7 +276,7 @@ impl DockSurface {
             ticking: Rc::new(Cell::new(false)),
         };
 
-        // 1. Hover: show window previews above hovered app icon & auto-hide on leave.
+        // 1. Hover: show window previews / favourite tooltip above icon & auto-hide on leave.
         let motion = EventControllerMotion::new();
         {
             let h = handle.clone();
@@ -174,7 +284,9 @@ impl DockSurface {
                 let mut rt = h.runtime.borrow_mut();
                 rt.pointer_xy = Some((x, y));
                 rt.model.hovered_surface = true;
-                if let Some(icon) = rt.hits.icon_at(x, y) {
+                if !rt.model.picker_open
+                    && let Some(icon) = rt.hits.icon_at(x, y)
+                {
                     rt.model.hovered_class = Some(icon);
                 }
                 let clickable = rt.hits.is_clickable(x, y);
@@ -195,13 +307,16 @@ impl DockSurface {
                 rt.pointer_xy = Some((x, y));
                 let on_bar = rt.hits.dock_bar.is_some_and(|r| r.contains(x, y));
                 let on_preview = rt.hits.preview_shelf.is_some_and(|r| r.contains(x, y));
+                let on_picker = rt.hits.picker_shelf.is_some_and(|r| r.contains(x, y));
                 let hovered_icon = rt.hits.icon_at(x, y);
 
                 let prev_hov = rt.model.hovered_class.clone();
-                if let Some(icon) = hovered_icon {
-                    rt.model.hovered_class = Some(icon);
-                } else if !on_preview && on_bar {
-                    rt.model.hovered_class = None;
+                if !rt.model.picker_open {
+                    if let Some(icon) = hovered_icon {
+                        rt.model.hovered_class = Some(icon);
+                    } else if !on_preview && on_bar {
+                        rt.model.hovered_class = None;
+                    }
                 }
                 let hov_changed = rt.model.hovered_class != prev_hov;
 
@@ -216,7 +331,7 @@ impl DockSurface {
                 }
                 if hov_changed {
                     h.wake();
-                } else if on_preview || cursor_changed {
+                } else if on_preview || on_picker || cursor_changed {
                     h.area.queue_draw();
                 }
             });
@@ -228,6 +343,7 @@ impl DockSurface {
                 rt.pointer_xy = None;
                 rt.model.hovered_surface = false;
                 rt.model.hovered_class = None;
+                rt.model.picker_open = false;
                 rt.model.open = false;
                 rt.dragging_class = None;
                 let cursor_changed = rt.pointer_cursor;
@@ -241,12 +357,100 @@ impl DockSurface {
         }
         area.add_controller(motion);
 
-        // 2. Click: focus preview window or focus app's most-recent window.
-        let click = GestureClick::new();
+        // 2. Scroll wheel for the Add Favourite Apps picker shelf.
+        let scroll = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
         {
             let h = handle.clone();
-            click.connect_pressed(move |_, _, x, y| {
-                let (target_addr, clicked_preview) = {
+            scroll.connect_scroll(move |_, _, dy| {
+                let mut rt = h.runtime.borrow_mut();
+                if !rt.model.picker_open {
+                    return glib::Propagation::Proceed;
+                }
+                let max_scroll = picker_max_scroll(rt.desktop_apps.len());
+                rt.model.picker_scroll = (rt.model.picker_scroll + dy * 46.0).clamp(0.0, max_scroll);
+                drop(rt);
+                h.area.queue_draw();
+                glib::Propagation::Stop
+            });
+        }
+        area.add_controller(scroll);
+
+        // 3. Click (left-click: focus/launch/picker/pin-pill; right-click on icon: toggle pin).
+        let click = GestureClick::new();
+        click.set_button(0);
+        {
+            let h = handle.clone();
+            click.connect_pressed(move |gesture, _, x, y| {
+                let button = gesture.current_button();
+                if button == gdk::BUTTON_SECONDARY {
+                    let target_class = h.runtime.borrow().hits.icon_at(x, y);
+                    if let Some(class_key) = target_class {
+                        h.runtime.borrow_mut().toggle_pin_by_class(&class_key);
+                        h.wake();
+                    }
+                    return;
+                }
+                if button != gdk::BUTTON_PRIMARY {
+                    return;
+                }
+
+                // Check `+` button.
+                let hit_add = h
+                    .runtime
+                    .borrow()
+                    .hits
+                    .add_button
+                    .is_some_and(|r| r.contains(x, y));
+                if hit_add {
+                    {
+                        let mut rt = h.runtime.borrow_mut();
+                        rt.model.picker_open = !rt.model.picker_open;
+                        if rt.model.picker_open {
+                            rt.model.hovered_class = None;
+                            rt.model.picker_scroll = 0.0;
+                        }
+                    }
+                    h.wake();
+                    return;
+                }
+
+                // Check Add Favourite picker item click.
+                let hit_picker_idx = h
+                    .runtime
+                    .borrow()
+                    .hits
+                    .picker_items
+                    .iter()
+                    .find(|(_, r)| r.contains(x, y))
+                    .map(|(idx, _)| *idx);
+                if let Some(idx) = hit_picker_idx {
+                    h.runtime.borrow_mut().toggle_pin_by_desktop_idx(idx);
+                    h.wake();
+                    return;
+                }
+
+                // Check Pin / Unpin pill inside hover shelf.
+                let hit_pin = h
+                    .runtime
+                    .borrow()
+                    .hits
+                    .pin_button
+                    .as_ref()
+                    .filter(|(_, r)| r.contains(x, y))
+                    .map(|(k, _)| k.clone());
+                if let Some(class_key) = hit_pin {
+                    h.runtime.borrow_mut().toggle_pin_by_class(&class_key);
+                    h.wake();
+                    return;
+                }
+
+                // Check preview card or dock app icon.
+                enum IconAction {
+                    Focus { addr: String, close_dock: bool },
+                    Launch { group: DockAppGroup, apps: Vec<AppRecord> },
+                    None,
+                }
+                let action = {
                     let rt = h.runtime.borrow();
                     if let Some((addr, _)) = rt
                         .hits
@@ -254,34 +458,53 @@ impl DockSurface {
                         .iter()
                         .find(|(_, r)| r.contains(x, y))
                     {
-                        (Some(addr.clone()), true)
+                        IconAction::Focus {
+                            addr: addr.clone(),
+                            close_dock: true,
+                        }
                     } else if let Some(class_key) = rt.hits.icon_at(x, y) {
-                        let addr = rt
-                            .model
-                            .slots
-                            .iter()
-                            .find(|s| s.class_key == class_key)
-                            .and_then(|s| s.windows.first())
-                            .map(|w| w.address.clone());
-                        (addr, false)
+                        if let Some(group) = rt.model.slots.iter().find(|s| s.class_key == class_key)
+                        {
+                            if let Some(win) = group.windows.first() {
+                                IconAction::Focus {
+                                    addr: win.address.clone(),
+                                    close_dock: false,
+                                }
+                            } else {
+                                IconAction::Launch {
+                                    group: group.clone(),
+                                    apps: rt.desktop_apps.clone(),
+                                }
+                            }
+                        } else {
+                            IconAction::None
+                        }
                     } else {
-                        (None, false)
+                        IconAction::None
                     }
                 };
-                if let Some(addr) = target_addr {
-                    let cb = h.runtime.borrow().on_focus_window.clone();
-                    if let Some(f) = cb {
-                        f(addr);
+
+                match action {
+                    IconAction::Focus { addr, close_dock } => {
+                        let cb = h.runtime.borrow().on_focus_window.clone();
+                        if let Some(f) = cb {
+                            f(addr);
+                        }
+                        if close_dock {
+                            h.close();
+                        }
                     }
-                    if clicked_preview {
+                    IconAction::Launch { group, apps } => {
+                        launch_dock_app(&group, &apps);
                         h.close();
                     }
+                    IconAction::None => {}
                 }
             });
         }
         area.add_controller(click);
 
-        // 3. Drag-to-reorder running application icons.
+        // 4. Drag-to-reorder application icons (persists pinned order).
         let drag = GestureDrag::new();
         {
             let h = handle.clone();
@@ -301,6 +524,7 @@ impl DockSurface {
                         && let Some(target) = rt.hits.icon_at(cur_x, cur_y)
                         && rt.model.reorder_app(&dragged, &target)
                     {
+                        rt.save_pinned();
                         drop(rt);
                         h.wake();
                     }
@@ -315,7 +539,7 @@ impl DockSurface {
         }
         area.add_controller(drag);
 
-        // 4. Wayland External File Drag-and-Drop onto any app icon (PRD §8).
+        // 5. Wayland External File Drag-and-Drop onto any app icon.
         let drop_target = DropTarget::new(gtk::gio::File::static_type(), gdk::DragAction::COPY);
         {
             let h = handle.clone();
@@ -380,8 +604,10 @@ impl DockSurface {
                 ref mut accent_cache,
                 ..
             } = *rt;
-            model.update_windows(windows, |class_key| {
-                let icon_hint = resolve_icon_hint(class_key, desktop_apps);
+            model.update_windows(windows, |class_key, hint| {
+                let icon_hint = hint
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| resolve_icon_hint(class_key, desktop_apps));
                 accent_cache.resolve(class_key, &icon_hint).accent_rgb
             });
             model.open || self.window.is_visible()
@@ -398,9 +624,6 @@ impl DockSurface {
     pub fn open(&self) {
         {
             let mut rt = self.runtime.borrow_mut();
-            if rt.model.slots.is_empty() {
-                return;
-            }
             rt.model.open = true;
         }
         self.wake();
@@ -411,6 +634,7 @@ impl DockSurface {
             let mut rt = self.runtime.borrow_mut();
             rt.model.open = false;
             rt.model.hovered_class = None;
+            rt.model.picker_open = false;
             rt.model.drop_target_class = None;
         }
         self.wake();
@@ -459,7 +683,7 @@ impl DockSurface {
                     .physics
                     .step(&model_copy, SURFACE_WIDTH as f64, dt, anim);
 
-                // Tight dynamic input region (dock bar + preview shelf if hovered).
+                // Tight dynamic input region (dock bar + preview or picker shelf if open).
                 let cx = SURFACE_WIDTH as f64 * 0.5;
                 let vh = SURFACE_HEIGHT as f64;
                 let mut raw_rects: Vec<(i32, i32, i32, i32)> = Vec::new();
@@ -477,7 +701,17 @@ impl DockSurface {
                         shelf.x.floor().max(0.0) as i32,
                         shelf.y.floor().max(0.0) as i32,
                         shelf.w.ceil() as i32,
-                        (shelf.h + 18.0).ceil() as i32, // bridge pointer gap smoothly to dock bar
+                        (shelf.h + 18.0).ceil() as i32,
+                    ));
+                }
+                if frame.picker_alpha > 0.05
+                    && let Some(shelf) = rt.hits.picker_shelf
+                {
+                    raw_rects.push((
+                        shelf.x.floor().max(0.0) as i32,
+                        shelf.y.floor().max(0.0) as i32,
+                        shelf.w.ceil() as i32,
+                        (shelf.h + 18.0).ceil() as i32,
                     ));
                 }
                 let changed = rt.last_input_rects != raw_rects;
@@ -521,7 +755,7 @@ impl DockSurface {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_dock_and_previews(
+fn draw_dock_and_shelves(
     cr: &cairo::Context,
     view_w: f64,
     view_h: f64,
@@ -567,13 +801,17 @@ fn draw_dock_and_previews(
         cr.rectangle(dock_x, dock_y, dock_w, 24.0);
         let _ = cr.fill();
 
-        // Draw every running app icon (active app centered & enlarged).
         let content_alpha = ((dock_h - 18.0) / 36.0).clamp(0.0, 1.0) * frame.dock_alpha;
         if content_alpha > 0.02 {
+            // Draw every running + pinned app icon.
             for icon in &frame.icons {
+                let group = model.slots.iter().find(|s| s.class_key == icon.class_key);
+                let is_running = group.is_some_and(DockAppGroup::is_running);
                 let ix = (icon.cx - icon.size * 0.5).round();
-                let iy = (dock_y + (dock_h - icon.size) * 0.5 - if icon.is_active { 2.0 } else { 0.0 })
-                    .round();
+                let iy = (dock_y
+                    + (dock_h - icon.size) * 0.5
+                    - if icon.is_active { 2.0 } else { 0.0 })
+                .round();
                 let rect = RectF {
                     x: ix - 4.0,
                     y: iy - 4.0,
@@ -585,7 +823,6 @@ fn draw_dock_and_previews(
                 let is_drop = model.drop_target_class.as_deref() == Some(icon.class_key.as_str());
                 let is_hov = model.hovered_class.as_deref() == Some(icon.class_key.as_str());
 
-                // Accent highlight ring for drop target or hovered icon.
                 if is_drop || is_hov {
                     let r = (icon.size * 0.24).clamp(8.0, 14.0);
                     rounded_rect_path(cr, ix - 3.0, iy - 3.0, icon.size + 6.0, icon.size + 6.0, r);
@@ -598,8 +835,15 @@ fn draw_dock_and_previews(
                     let _ = cr.fill();
                 }
 
-                let icon_hint = resolve_icon_hint(&icon.class_key, desktop_apps);
+                let icon_hint = group
+                    .and_then(|g| g.icon_hint.clone())
+                    .unwrap_or_else(|| resolve_icon_hint(&icon.class_key, desktop_apps));
                 let resolved = cache.resolve(&icon.class_key, &icon_hint);
+                let icon_alpha = if is_running || is_hov {
+                    content_alpha
+                } else {
+                    0.86 * content_alpha
+                };
                 draw_app_icon(
                     cr,
                     resolved.pixbuf.as_ref(),
@@ -608,10 +852,13 @@ fn draw_dock_and_previews(
                     iy,
                     icon.size,
                     resolved.accent_rgb,
-                    content_alpha,
+                    icon_alpha,
                 );
 
-                // Dominant accent indicator pill directly under the enlarged active center app.
+                // Status indicator underneath icon:
+                // - Active running app: dominant accent pill bar
+                // - Other running app: 1 dot (or 2 dots if multi-window)
+                // - Closed pinned favourite: no dot
                 if icon.is_active {
                     let pill_w = 22.0;
                     let pill_h = 3.2;
@@ -620,16 +867,10 @@ fn draw_dock_and_previews(
                     pill_path(cr, px, py, pill_w, pill_h);
                     cr.set_source_rgba(ar, ag, ab, 0.96 * content_alpha);
                     let _ = cr.fill();
-                } else {
-                    // Subtle dot under flanking running apps (2 dots if multi-window).
-                    let win_count = model
-                        .slots
-                        .iter()
-                        .find(|s| s.class_key == icon.class_key)
-                        .map(|s| s.windows.len())
-                        .unwrap_or(1);
+                } else if is_running {
+                    let win_count = group.map(|g| g.windows.len()).unwrap_or(1);
                     let py = (view_h - 6.0).round();
-                    cr.set_source_rgba(1.0, 1.0, 1.0, 0.42 * content_alpha);
+                    cr.set_source_rgba(1.0, 1.0, 1.0, 0.45 * content_alpha);
                     if win_count > 1 {
                         cr.arc(icon.cx - 3.2, py, 1.7, 0.0, 2.0 * PI);
                         let _ = cr.fill();
@@ -641,143 +882,589 @@ fn draw_dock_and_previews(
                     }
                 }
             }
+
+            // Subtle divider + `+` Add Favourite button at the right end of the dock bar.
+            if let Some(add_cx) = frame.add_btn_cx {
+                let add_cy = (dock_y + dock_h * 0.5).round();
+                if !frame.icons.is_empty() {
+                    let div_x = (add_cx - ADD_BTN_SIZE * 0.5 - 7.5).round() + 0.5;
+                    cr.set_source_rgba(1.0, 1.0, 1.0, 0.14 * content_alpha);
+                    cr.set_line_width(1.0);
+                    cr.move_to(div_x, add_cy - 10.0);
+                    cr.line_to(div_x, add_cy + 10.0);
+                    let _ = cr.stroke();
+                }
+
+                let btn_rect = RectF {
+                    x: (add_cx - ADD_BTN_SIZE * 0.5).round(),
+                    y: (add_cy - ADD_BTN_SIZE * 0.5).round(),
+                    w: ADD_BTN_SIZE,
+                    h: ADD_BTN_SIZE,
+                };
+                hits.add_button = Some(btn_rect);
+                let btn_hov = pointer_xy.is_some_and(|(px, py)| btn_rect.contains(px, py));
+
+                cr.arc(add_cx.round(), add_cy, ADD_BTN_SIZE * 0.5, 0.0, 2.0 * PI);
+                if model.picker_open {
+                    cr.set_source_rgba(ar, ag, ab, 0.28 * content_alpha);
+                } else {
+                    cr.set_source_rgba(
+                        1.0,
+                        1.0,
+                        1.0,
+                        (if btn_hov { 0.16 } else { 0.08 }) * content_alpha,
+                    );
+                }
+                let _ = cr.fill();
+
+                // Crisp `+` (rotates 45° into `×` when picker is open).
+                cr.save().ok();
+                cr.translate(add_cx.round(), add_cy);
+                if model.picker_open {
+                    cr.rotate(std::f64::consts::FRAC_PI_4);
+                }
+                cr.set_source_rgba(
+                    1.0,
+                    1.0,
+                    1.0,
+                    (if model.picker_open || btn_hov { 0.96 } else { 0.70 }) * content_alpha,
+                );
+                cr.set_line_width(1.6);
+                cr.set_line_cap(cairo::LineCap::Round);
+                cr.move_to(-5.0, 0.0);
+                cr.line_to(5.0, 0.0);
+                cr.move_to(0.0, -5.0);
+                cr.line_to(0.0, 5.0);
+                let _ = cr.stroke();
+                cr.restore().ok();
+            }
         }
         cr.restore().ok();
     }
 
-    // 2. Hover Window Previews shelf directly above the hovered app icon (PRD §8).
+    // 2. Hover Window Previews (for running apps) OR Favourite Tooltip (for closed pinned apps).
     if frame.preview_alpha > 0.03
         && let Some(ref hov_class) = model.hovered_class
         && let Some(group) = model.slots.iter().find(|s| &s.class_key == hov_class)
         && let Some(icon_frame) = frame.icons.iter().find(|i| &i.class_key == hov_class)
     {
         let p_alpha = frame.preview_alpha * frame.dock_alpha;
-        let card_w = 188.0;
-        let card_h = 84.0;
-        let gap = 10.0;
-        let max_cards = group.windows.len().min(4);
-        let shelf_w = max_cards as f64 * card_w + (max_cards.saturating_sub(1)) as f64 * gap + 20.0;
-        let shelf_h = card_h + 20.0;
-        let shelf_x = (icon_frame.cx - shelf_w * 0.5)
-            .clamp(12.0, view_w - shelf_w - 12.0)
-            .round();
-        let shelf_y = (dock_y - shelf_h - 12.0).max(8.0).round();
+        if group.is_running() {
+            draw_running_preview_shelf(
+                cr,
+                view_w,
+                dock_y,
+                group,
+                icon_frame.cx,
+                p_alpha,
+                pointer_xy,
+                desktop_apps,
+                cache,
+                hits,
+            );
+        } else {
+            draw_pinned_tooltip_shelf(
+                cr,
+                view_w,
+                dock_y,
+                group,
+                icon_frame.cx,
+                p_alpha,
+                pointer_xy,
+                hits,
+            );
+        }
+    }
 
-        hits.preview_shelf = Some(RectF {
-            x: shelf_x,
-            y: shelf_y,
-            w: shelf_w,
-            h: shelf_h,
-        });
+    // 3. `+` Add Favourite Apps Picker Shelf.
+    if frame.picker_alpha > 0.03 {
+        let p_alpha = frame.picker_alpha * frame.dock_alpha;
+        draw_favourite_picker_shelf(
+            cr,
+            view_w,
+            dock_y,
+            model,
+            (ar, ag, ab),
+            p_alpha,
+            pointer_xy,
+            desktop_apps,
+            cache,
+            hits,
+        );
+    }
+}
 
-        cr.save().ok();
-        rounded_rect_path(cr, shelf_x, shelf_y, shelf_w, shelf_h, 16.0);
-        cr.set_source_rgba(0.0, 0.0, 0.0, 0.98 * p_alpha);
-        let _ = cr.fill();
+#[allow(clippy::too_many_arguments)]
+fn draw_running_preview_shelf(
+    cr: &cairo::Context,
+    view_w: f64,
+    dock_y: f64,
+    group: &DockAppGroup,
+    icon_cx: f64,
+    p_alpha: f64,
+    pointer_xy: Option<(f64, f64)>,
+    desktop_apps: &[AppRecord],
+    cache: &mut IconAccentCache,
+    hits: &mut DockHitRegions,
+) {
+    let card_w = 188.0;
+    let card_h = 84.0;
+    let gap = 10.0;
+    let header_h = 28.0;
+    let max_cards = group.windows.len().min(4);
+    let shelf_w = (max_cards as f64 * card_w + (max_cards.saturating_sub(1)) as f64 * gap + 20.0)
+        .max(216.0);
+    let shelf_h = header_h + card_h + 16.0;
+    let shelf_x = (icon_cx - shelf_w * 0.5)
+        .clamp(12.0, view_w - shelf_w - 12.0)
+        .round();
+    let shelf_y = (dock_y - shelf_h - 12.0).max(8.0).round();
 
-        rounded_rect_path(cr, shelf_x + 0.5, shelf_y + 0.5, shelf_w - 1.0, shelf_h - 1.0, 16.0);
+    hits.preview_shelf = Some(RectF {
+        x: shelf_x,
+        y: shelf_y,
+        w: shelf_w,
+        h: shelf_h,
+    });
+
+    cr.save().ok();
+    rounded_rect_path(cr, shelf_x, shelf_y, shelf_w, shelf_h, 16.0);
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.98 * p_alpha);
+    let _ = cr.fill();
+
+    rounded_rect_path(
+        cr,
+        shelf_x + 0.5,
+        shelf_y + 0.5,
+        shelf_w - 1.0,
+        shelf_h - 1.0,
+        16.0,
+    );
+    cr.set_source_rgba(
+        group.accent_rgb.0,
+        group.accent_rgb.1,
+        group.accent_rgb.2,
+        0.30 * p_alpha,
+    );
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+
+    // Compact shelf header: App Name + Pin/Unpin pill button.
+    draw_pango_text(
+        cr,
+        &group.display_name,
+        shelf_x + 12.0,
+        shelf_y + 8.0,
+        shelf_w - 86.0,
+        "Inter SemiBold 9",
+        pango::Alignment::Left,
+        (0.90, 0.90, 0.95, p_alpha),
+    );
+    let pin_w = 56.0;
+    let pin_h = 20.0;
+    let pin_x = (shelf_x + shelf_w - pin_w - 10.0).round();
+    let pin_y = (shelf_y + 6.0).round();
+    let pin_rect = RectF {
+        x: pin_x,
+        y: pin_y,
+        w: pin_w,
+        h: pin_h,
+    };
+    hits.pin_button = Some((group.class_key.clone(), pin_rect));
+    let pin_hov = pointer_xy.is_some_and(|(px, py)| pin_rect.contains(px, py));
+    pill_path(cr, pin_x, pin_y, pin_w, pin_h);
+    if group.is_pinned {
         cr.set_source_rgba(
             group.accent_rgb.0,
             group.accent_rgb.1,
             group.accent_rgb.2,
-            0.30 * p_alpha,
+            (if pin_hov { 0.34 } else { 0.22 }) * p_alpha,
         );
-        cr.set_line_width(1.0);
-        let _ = cr.stroke();
+    } else {
+        cr.set_source_rgba(1.0, 1.0, 1.0, (if pin_hov { 0.16 } else { 0.08 }) * p_alpha);
+    }
+    let _ = cr.fill();
+    draw_pango_text(
+        cr,
+        if group.is_pinned { "Unpin" } else { "Pin" },
+        pin_x,
+        pin_y + 3.0,
+        pin_w,
+        "Inter SemiBold 8",
+        pango::Alignment::Center,
+        (0.96, 0.96, 0.99, p_alpha),
+    );
 
-        let icon_hint = resolve_icon_hint(&group.class_key, desktop_apps);
-        let resolved = cache.resolve(&group.class_key, &icon_hint);
-        for (idx, win) in group.windows.iter().take(max_cards).enumerate() {
-            let cx_card = (shelf_x + 10.0 + idx as f64 * (card_w + gap)).round();
-            let cy_card = (shelf_y + 10.0).round();
-            let card_rect = RectF {
-                x: cx_card,
-                y: cy_card,
-                w: card_w,
-                h: card_h,
-            };
-            hits.previews.push((win.address.clone(), card_rect));
-            let hovered = pointer_xy.is_some_and(|(px, py)| card_rect.contains(px, py));
+    let icon_hint = group
+        .icon_hint
+        .clone()
+        .unwrap_or_else(|| resolve_icon_hint(&group.class_key, desktop_apps));
+    let resolved = cache.resolve(&group.class_key, &icon_hint);
+    for (idx, win) in group.windows.iter().take(max_cards).enumerate() {
+        let cx_card = (shelf_x + 10.0 + idx as f64 * (card_w + gap)).round();
+        let cy_card = (shelf_y + header_h + 6.0).round();
+        let card_rect = RectF {
+            x: cx_card,
+            y: cy_card,
+            w: card_w,
+            h: card_h,
+        };
+        hits.previews.push((win.address.clone(), card_rect));
+        let hovered = pointer_xy.is_some_and(|(px, py)| card_rect.contains(px, py));
 
-            rounded_rect_path(cr, cx_card, cy_card, card_w, card_h, 11.0);
-            cr.set_source_rgba(1.0, 1.0, 1.0, (if hovered { 0.14 } else { 0.07 }) * p_alpha);
-            let _ = cr.fill();
+        rounded_rect_path(cr, cx_card, cy_card, card_w, card_h, 11.0);
+        cr.set_source_rgba(
+            1.0,
+            1.0,
+            1.0,
+            (if hovered { 0.14 } else { 0.07 }) * p_alpha,
+        );
+        let _ = cr.fill();
 
-            if win.focus_history_id == 0 {
-                rounded_rect_path(
-                    cr,
-                    cx_card + 0.5,
-                    cy_card + 0.5,
-                    card_w - 1.0,
-                    card_h - 1.0,
-                    11.0,
-                );
-                cr.set_source_rgba(
-                    group.accent_rgb.0,
-                    group.accent_rgb.1,
-                    group.accent_rgb.2,
-                    0.75 * p_alpha,
-                );
-                cr.set_line_width(1.2);
-                let _ = cr.stroke();
-            }
-
-            // App icon + Workspace badge + Window title inside preview card.
-            draw_app_icon(
+        if win.focus_history_id == 0 {
+            rounded_rect_path(
                 cr,
-                resolved.pixbuf.as_ref(),
-                &group.class_key,
-                cx_card + 10.0,
-                cy_card + 10.0,
-                22.0,
-                resolved.accent_rgb,
-                p_alpha,
+                cx_card + 0.5,
+                cy_card + 0.5,
+                card_w - 1.0,
+                card_h - 1.0,
+                11.0,
             );
-            draw_pango_text(
-                cr,
-                &group.display_name,
-                cx_card + 38.0,
-                cy_card + 13.0,
-                card_w - 78.0,
-                "Inter SemiBold 8.5",
-                pango::Alignment::Left,
-                (0.70, 0.70, 0.76, p_alpha),
+            cr.set_source_rgba(
+                group.accent_rgb.0,
+                group.accent_rgb.1,
+                group.accent_rgb.2,
+                0.75 * p_alpha,
             );
-            // Workspace badge pill in top-right of preview card.
-            let ws_x = cx_card + card_w - 30.0;
-            let ws_y = cy_card + 11.0;
-            pill_path(cr, ws_x, ws_y, 20.0, 18.0);
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.12 * p_alpha);
-            let _ = cr.fill();
-            draw_pango_text(
-                cr,
-                &win.workspace_name,
-                ws_x,
-                ws_y + 2.0,
-                20.0,
-                "Inter SemiBold 8",
-                pango::Alignment::Center,
-                (0.92, 0.92, 0.96, p_alpha),
-            );
+            cr.set_line_width(1.2);
+            let _ = cr.stroke();
+        }
 
-            // Crisp window title (up to 2 lines).
-            let title_text = if win.title.trim().is_empty() {
-                group.display_name.as_str()
-            } else {
-                win.title.as_str()
-            };
-            draw_pango_multiline(
-                cr,
-                title_text,
-                cx_card + 10.0,
-                cy_card + 40.0,
-                card_w - 20.0,
-                "Inter Medium 9",
-                (0.97, 0.97, 0.99, p_alpha),
+        draw_app_icon(
+            cr,
+            resolved.pixbuf.as_ref(),
+            &group.class_key,
+            cx_card + 10.0,
+            cy_card + 10.0,
+            22.0,
+            resolved.accent_rgb,
+            p_alpha,
+        );
+        draw_pango_text(
+            cr,
+            &group.display_name,
+            cx_card + 38.0,
+            cy_card + 13.0,
+            card_w - 78.0,
+            "Inter SemiBold 8.5",
+            pango::Alignment::Left,
+            (0.70, 0.70, 0.76, p_alpha),
+        );
+        let ws_x = cx_card + card_w - 30.0;
+        let ws_y = cy_card + 11.0;
+        pill_path(cr, ws_x, ws_y, 20.0, 18.0);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.12 * p_alpha);
+        let _ = cr.fill();
+        draw_pango_text(
+            cr,
+            &win.workspace_name,
+            ws_x,
+            ws_y + 2.0,
+            20.0,
+            "Inter SemiBold 8",
+            pango::Alignment::Center,
+            (0.92, 0.92, 0.96, p_alpha),
+        );
+
+        let title_text = if win.title.trim().is_empty() {
+            group.display_name.as_str()
+        } else {
+            win.title.as_str()
+        };
+        draw_pango_multiline(
+            cr,
+            title_text,
+            cx_card + 10.0,
+            cy_card + 40.0,
+            card_w - 20.0,
+            "Inter Medium 9",
+            (0.97, 0.97, 0.99, p_alpha),
+        );
+    }
+    cr.restore().ok();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_pinned_tooltip_shelf(
+    cr: &cairo::Context,
+    view_w: f64,
+    dock_y: f64,
+    group: &DockAppGroup,
+    icon_cx: f64,
+    p_alpha: f64,
+    pointer_xy: Option<(f64, f64)>,
+    hits: &mut DockHitRegions,
+) {
+    let shelf_w = 186.0;
+    let shelf_h = 34.0;
+    let shelf_x = (icon_cx - shelf_w * 0.5)
+        .clamp(12.0, view_w - shelf_w - 12.0)
+        .round();
+    let shelf_y = (dock_y - shelf_h - 10.0).max(8.0).round();
+
+    hits.preview_shelf = Some(RectF {
+        x: shelf_x,
+        y: shelf_y,
+        w: shelf_w,
+        h: shelf_h,
+    });
+
+    cr.save().ok();
+    pill_path(cr, shelf_x, shelf_y, shelf_w, shelf_h);
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.98 * p_alpha);
+    let _ = cr.fill();
+
+    pill_path(
+        cr,
+        shelf_x + 0.5,
+        shelf_y + 0.5,
+        shelf_w - 1.0,
+        shelf_h - 1.0,
+    );
+    cr.set_source_rgba(
+        group.accent_rgb.0,
+        group.accent_rgb.1,
+        group.accent_rgb.2,
+        0.30 * p_alpha,
+    );
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+
+    draw_pango_text(
+        cr,
+        &group.display_name,
+        shelf_x + 14.0,
+        shelf_y + 9.0,
+        shelf_w - 78.0,
+        "Inter SemiBold 9",
+        pango::Alignment::Left,
+        (0.95, 0.95, 0.98, p_alpha),
+    );
+
+    let pin_w = 52.0;
+    let pin_h = 20.0;
+    let pin_x = (shelf_x + shelf_w - pin_w - 7.0).round();
+    let pin_y = (shelf_y + 7.0).round();
+    let pin_rect = RectF {
+        x: pin_x,
+        y: pin_y,
+        w: pin_w,
+        h: pin_h,
+    };
+    hits.pin_button = Some((group.class_key.clone(), pin_rect));
+    let pin_hov = pointer_xy.is_some_and(|(px, py)| pin_rect.contains(px, py));
+    pill_path(cr, pin_x, pin_y, pin_w, pin_h);
+    cr.set_source_rgba(1.0, 1.0, 1.0, (if pin_hov { 0.18 } else { 0.09 }) * p_alpha);
+    let _ = cr.fill();
+    draw_pango_text(
+        cr,
+        "Unpin",
+        pin_x,
+        pin_y + 3.0,
+        pin_w,
+        "Inter SemiBold 8",
+        pango::Alignment::Center,
+        (0.92, 0.92, 0.96, p_alpha),
+    );
+    cr.restore().ok();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_favourite_picker_shelf(
+    cr: &cairo::Context,
+    view_w: f64,
+    dock_y: f64,
+    model: &DockModel,
+    accent: (f64, f64, f64),
+    p_alpha: f64,
+    pointer_xy: Option<(f64, f64)>,
+    desktop_apps: &[AppRecord],
+    cache: &mut IconAccentCache,
+    hits: &mut DockHitRegions,
+) {
+    let shelf_x = ((view_w - PICKER_W) * 0.5).round();
+    let shelf_y = (dock_y - PICKER_H - 12.0).max(8.0).round();
+    hits.picker_shelf = Some(RectF {
+        x: shelf_x,
+        y: shelf_y,
+        w: PICKER_W,
+        h: PICKER_H,
+    });
+
+    cr.save().ok();
+    rounded_rect_path(cr, shelf_x, shelf_y, PICKER_W, PICKER_H, 18.0);
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.98 * p_alpha);
+    let _ = cr.fill();
+
+    rounded_rect_path(
+        cr,
+        shelf_x + 0.5,
+        shelf_y + 0.5,
+        PICKER_W - 1.0,
+        PICKER_H - 1.0,
+        18.0,
+    );
+    cr.set_source_rgba(accent.0, accent.1, accent.2, 0.30 * p_alpha);
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+
+    // Header
+    draw_pango_text(
+        cr,
+        "Favourite Apps",
+        shelf_x + 16.0,
+        shelf_y + 11.0,
+        200.0,
+        "Inter SemiBold 9.5",
+        pango::Alignment::Left,
+        (0.96, 0.96, 0.99, p_alpha),
+    );
+    draw_pango_text(
+        cr,
+        "Click to pin · Scroll for more",
+        shelf_x + PICKER_W - 216.0,
+        shelf_y + 12.0,
+        200.0,
+        "Inter Medium 8",
+        pango::Alignment::Right,
+        (0.56, 0.56, 0.62, p_alpha),
+    );
+
+    // Subtle divider under header
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.08 * p_alpha);
+    cr.set_line_width(1.0);
+    cr.move_to(shelf_x + 12.0, shelf_y + PICKER_HEADER_H + 0.5);
+    cr.line_to(shelf_x + PICKER_W - 12.0, shelf_y + PICKER_HEADER_H + 0.5);
+    let _ = cr.stroke();
+
+    // Scrollable 4-column app grid (only resolves icons for visible rows to keep RAM minimal).
+    let grid_x = shelf_x + 12.0;
+    let grid_y = shelf_y + PICKER_HEADER_H + 6.0;
+    let grid_w = PICKER_W - 28.0;
+    let grid_h = PICKER_H - PICKER_HEADER_H - 14.0;
+    let gap = 6.0;
+    let cell_w = ((grid_w - gap * (PICKER_COLS as f64 - 1.0)) / PICKER_COLS as f64).floor();
+
+    cr.save().ok();
+    cr.rectangle(grid_x, grid_y, grid_w, grid_h);
+    cr.clip();
+
+    let scroll = model.picker_scroll;
+    for (idx, app) in desktop_apps.iter().enumerate() {
+        let row = idx / PICKER_COLS;
+        let col = idx % PICKER_COLS;
+        let tx = (grid_x + col as f64 * (cell_w + gap)).round();
+        let ty = (grid_y + row as f64 * (PICKER_CELL_H + gap) - scroll).round();
+        if ty + PICKER_CELL_H < grid_y || ty > grid_y + grid_h {
+            continue;
+        }
+
+        let cell_rect = RectF {
+            x: tx,
+            y: ty.max(grid_y),
+            w: cell_w,
+            h: (ty + PICKER_CELL_H).min(grid_y + grid_h) - ty.max(grid_y),
+        };
+        if cell_rect.h > 8.0 {
+            hits.picker_items.push((idx, cell_rect));
+        }
+
+        let key = desktop_app_class_key(app);
+        let is_pinned = model.pinned.iter().any(|p| {
+            p.desktop_id.as_deref() == Some(app.id.as_str()) || classes_match(&p.class_key, &key)
+        });
+        let hovered = pointer_xy.is_some_and(|(px, py)| cell_rect.contains(px, py));
+
+        rounded_rect_path(cr, tx, ty, cell_w, PICKER_CELL_H, 10.0);
+        if is_pinned {
+            cr.set_source_rgba(
+                accent.0,
+                accent.1,
+                accent.2,
+                (if hovered { 0.24 } else { 0.14 }) * p_alpha,
+            );
+        } else {
+            cr.set_source_rgba(
+                1.0,
+                1.0,
+                1.0,
+                (if hovered { 0.12 } else { 0.04 }) * p_alpha,
             );
         }
-        cr.restore().ok();
+        let _ = cr.fill();
+
+        if is_pinned {
+            rounded_rect_path(cr, tx + 0.5, ty + 0.5, cell_w - 1.0, PICKER_CELL_H - 1.0, 10.0);
+            cr.set_source_rgba(accent.0, accent.1, accent.2, 0.55 * p_alpha);
+            cr.set_line_width(1.0);
+            let _ = cr.stroke();
+        }
+
+        let icon_hint = app.icon.as_deref().unwrap_or(&key);
+        let resolved = cache.resolve(&key, icon_hint);
+        let icon_sz = 28.0;
+        draw_app_icon(
+            cr,
+            resolved.pixbuf.as_ref(),
+            &key,
+            (tx + (cell_w - icon_sz) * 0.5).round(),
+            (ty + 9.0).round(),
+            icon_sz,
+            resolved.accent_rgb,
+            p_alpha,
+        );
+
+        draw_pango_text(
+            cr,
+            &app.name,
+            tx + 5.0,
+            ty + 43.0,
+            cell_w - 10.0,
+            "Inter Medium 8",
+            pango::Alignment::Center,
+            (0.92, 0.92, 0.96, p_alpha),
+        );
+
+        // Small accent indicator dot in top-right of pinned tiles.
+        if is_pinned {
+            cr.arc(tx + cell_w - 9.0, ty + 9.0, 3.0, 0.0, 2.0 * PI);
+            cr.set_source_rgba(accent.0, accent.1, accent.2, 0.95 * p_alpha);
+            let _ = cr.fill();
+        }
     }
+    cr.restore().ok();
+
+    // Minimal vertical scrollbar track when content overflows.
+    let max_scroll = picker_max_scroll(desktop_apps.len());
+    if max_scroll > 1.0 {
+        let track_x = (shelf_x + PICKER_W - 9.0).round();
+        let total_h = grid_h + max_scroll;
+        let thumb_h = (grid_h * (grid_h / total_h)).clamp(24.0, grid_h);
+        let frac = (model.picker_scroll / max_scroll).clamp(0.0, 1.0);
+        let thumb_y = grid_y + frac * (grid_h - thumb_h);
+        pill_path(cr, track_x, thumb_y, 3.5, thumb_h);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.28 * p_alpha);
+        let _ = cr.fill();
+    }
+
+    cr.restore().ok();
+}
+
+fn picker_max_scroll(app_count: usize) -> f64 {
+    let rows = app_count.div_ceil(PICKER_COLS);
+    let content_h = rows as f64 * (PICKER_CELL_H + 6.0);
+    let visible_h = PICKER_H - PICKER_HEADER_H - 14.0;
+    (content_h - visible_h).max(0.0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -914,7 +1601,7 @@ fn draw_pango_multiline(
     layout.set_font_description(Some(&pango::FontDescription::from_string(font_desc)));
     layout.set_text(text);
     layout.set_width((max_w.round() * pango::SCALE as f64) as i32);
-    layout.set_height(-2); // Up to 2 wrapped lines with clean ellipsis
+    layout.set_height(-2);
     layout.set_ellipsize(pango::EllipsizeMode::End);
     layout.set_wrap(pango::WrapMode::WordChar);
     cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
@@ -922,16 +1609,15 @@ fn draw_pango_multiline(
     pangocairo::functions::show_layout(cr, &layout);
 }
 
-fn resolve_icon_hint(class_key: &str, apps: &[AppRecord]) -> String {
-    let lower = class_key.trim().to_ascii_lowercase();
-    let short = lower.rsplit('.').next().unwrap_or(&lower);
+fn desktop_app_class_key(app: &AppRecord) -> String {
+    normalize_class(app.id.trim_end_matches(".desktop"))
+}
 
-    // 1. Direct match against installed .desktop records (id, icon name, or app name).
-    for app in apps {
-        let id = app
-            .id
-            .trim_end_matches(".desktop")
-            .to_ascii_lowercase();
+fn find_desktop_app<'a>(class_key: &str, apps: &'a [AppRecord]) -> Option<&'a AppRecord> {
+    let lower = normalize_class(class_key);
+    let short = lower.rsplit('.').next().unwrap_or(&lower);
+    apps.iter().find(|app| {
+        let id = app.id.trim_end_matches(".desktop").to_ascii_lowercase();
         let name_compact: String = app
             .name
             .chars()
@@ -943,20 +1629,55 @@ fn resolve_icon_hint(class_key: &str, apps: &[AppRecord]) -> String {
             .as_deref()
             .unwrap_or_default()
             .to_ascii_lowercase();
-
-        let matched = id == lower
+        id == lower
             || id == short
             || name_compact == short
             || icon_lower == lower
             || icon_lower == short
-            || (short == "vscode" && (id.contains("code") || icon_lower.contains("vscode") || icon_lower.contains("visual-studio-code")))
-            || (lower.starts_with("brave") && (id.contains("brave") || icon_lower.contains("brave")));
-        if matched && let Some(ref ic) = app.icon && !ic.trim().is_empty() {
-            return ic.clone();
-        }
+            || classes_match(&id, &lower)
+    })
+}
+
+fn build_pinned_from_class(
+    class_key: &str,
+    slots: &[DockAppGroup],
+    apps: &[AppRecord],
+) -> PinnedDockApp {
+    if let Some(app) = find_desktop_app(class_key, apps) {
+        return PinnedDockApp {
+            class_key: normalize_class(class_key),
+            desktop_id: Some(app.id.clone()),
+            display_name: app.name.clone(),
+            icon_hint: app
+                .icon
+                .clone()
+                .unwrap_or_else(|| resolve_icon_hint(class_key, apps)),
+        };
+    }
+    let display_name = slots
+        .iter()
+        .find(|s| s.class_key == class_key)
+        .map(|s| s.display_name.clone())
+        .unwrap_or_else(|| class_key.to_string());
+    PinnedDockApp {
+        class_key: normalize_class(class_key),
+        desktop_id: None,
+        display_name,
+        icon_hint: resolve_icon_hint(class_key, apps),
+    }
+}
+
+fn resolve_icon_hint(class_key: &str, apps: &[AppRecord]) -> String {
+    let lower = class_key.trim().to_ascii_lowercase();
+    let short = lower.rsplit('.').next().unwrap_or(&lower);
+
+    if let Some(app) = find_desktop_app(&lower, apps)
+        && let Some(ref ic) = app.icon
+        && !ic.trim().is_empty()
+    {
+        return ic.clone();
     }
 
-    // 2. Fallback common reverse-DNS aliases.
     match short {
         "vscode" | "code-oss" | "code" => "visual-studio-code".into(),
         _ if lower.starts_with("brave") => "brave-browser".into(),
@@ -964,12 +1685,29 @@ fn resolve_icon_hint(class_key: &str, apps: &[AppRecord]) -> String {
     }
 }
 
+fn launch_dock_app(group: &DockAppGroup, apps: &[AppRecord]) {
+    let app = group
+        .desktop_id
+        .as_deref()
+        .and_then(|id| apps.iter().find(|a| a.id == id))
+        .or_else(|| find_desktop_app(&group.class_key, apps));
+    if let Some(app) = app
+        && let Some(info) = gtk::gio::DesktopAppInfo::from_filename(&app.desktop_file)
+    {
+        let _ = info.launch(&[], None::<&gtk::gio::AppLaunchContext>);
+        return;
+    }
+
+    let _ = Command::new(&group.class_key)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
 fn open_files_with_app(class_key: &str, apps: &[AppRecord], files: &[gtk::gio::File]) {
-    if let Some(app) = apps.iter().find(|a| {
-        let id = a.id.trim_end_matches(".desktop").to_ascii_lowercase();
-        let name = a.name.to_ascii_lowercase();
-        id == class_key || id.contains(class_key) || name == class_key
-    }) && let Some(info) = gtk::gio::DesktopAppInfo::from_filename(&app.desktop_file)
+    if let Some(app) = find_desktop_app(class_key, apps)
+        && let Some(info) = gtk::gio::DesktopAppInfo::from_filename(&app.desktop_file)
     {
         let _ = info.launch(files, None::<&gtk::gio::AppLaunchContext>);
         return;

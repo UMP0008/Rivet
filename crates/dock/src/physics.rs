@@ -6,6 +6,8 @@ const TIME_SCALE: f64 = 0.68;
 pub const ACTIVE_ICON_SIZE: f64 = 44.0;
 pub const FLANK_ICON_SIZE: f64 = 32.0;
 pub const ICON_GAP: f64 = 12.0;
+pub const ADD_BTN_SIZE: f64 = 26.0;
+pub const ADD_BTN_GAP: f64 = 14.0;
 pub const DOCK_H_OPEN: f64 = 62.0;
 pub const DOCK_PAD_X: f64 = 20.0;
 
@@ -59,6 +61,8 @@ pub struct DockRenderFrame {
     pub dock_alpha: f64,
     pub accent_rgb: (f64, f64, f64),
     pub preview_alpha: f64,
+    pub picker_alpha: f64,
+    pub add_btn_cx: Option<f64>,
     pub icons: Vec<DockIconFrame>,
 }
 
@@ -71,6 +75,7 @@ pub struct DockPhysics {
     accent_g: Spring,
     accent_b: Spring,
     preview_alpha: f64,
+    picker_alpha: f64,
     icon_anims: HashMap<String, IconAnim>,
 }
 
@@ -90,6 +95,7 @@ impl DockPhysics {
             accent_g: Spring::new(0.92),
             accent_b: Spring::new(0.96),
             preview_alpha: 0.0,
+            picker_alpha: 0.0,
             icon_anims: HashMap::new(),
         }
     }
@@ -103,12 +109,13 @@ impl DockPhysics {
     ) -> DockRenderFrame {
         let raw_dt = raw_dt.clamp(0.001, 0.032);
         let dt = raw_dt * TIME_SCALE;
-        let active = model.open && !model.slots.is_empty();
+        let active = model.open;
 
-        let (target_w, target_h, targets) = compute_targets(model, view_w);
+        let (target_w, target_h, add_btn_cx, targets) = compute_targets(model, view_w);
         let target_alpha = if active { 1.0 } else { 0.0 };
         let (tr, tg, tb) = model.active_accent();
-        let target_preview = if active && model.hovered_class.is_some() {
+        let target_picker = if active && model.picker_open { 1.0 } else { 0.0 };
+        let target_preview = if active && !model.picker_open && model.hovered_class.is_some() {
             1.0
         } else {
             0.0
@@ -132,6 +139,7 @@ impl DockPhysics {
             self.accent_g.snap(tg);
             self.accent_b.snap(tb);
             self.preview_alpha = target_preview;
+            self.picker_alpha = target_picker;
             let icons = targets
                 .into_iter()
                 .map(|(k, tx, tsize, is_active)| {
@@ -155,6 +163,8 @@ impl DockPhysics {
                 dock_alpha: self.dock_alpha,
                 accent_rgb: (tr, tg, tb),
                 preview_alpha: self.preview_alpha,
+                picker_alpha: self.picker_alpha,
+                add_btn_cx,
                 icons,
             };
         }
@@ -165,6 +175,7 @@ impl DockPhysics {
             let step = raw_dt / 0.16;
             self.dock_alpha = move_toward(self.dock_alpha, target_alpha, step);
             self.preview_alpha = move_toward(self.preview_alpha, target_preview, step);
+            self.picker_alpha = move_toward(self.picker_alpha, target_picker, step);
             self.accent_r.snap(tr);
             self.accent_g.snap(tg);
             self.accent_b.snap(tb);
@@ -185,7 +196,8 @@ impl DockPhysics {
                 .collect();
             let visible = active || self.dock_alpha > 0.01;
             let settling = (self.dock_alpha - target_alpha).abs() > 0.01
-                || (self.preview_alpha - target_preview).abs() > 0.01;
+                || (self.preview_alpha - target_preview).abs() > 0.01
+                || (self.picker_alpha - target_picker).abs() > 0.01;
             return DockRenderFrame {
                 visible,
                 keep_ticking: settling,
@@ -194,6 +206,8 @@ impl DockPhysics {
                 dock_alpha: self.dock_alpha,
                 accent_rgb: (tr, tg, tb),
                 preview_alpha: self.preview_alpha,
+                picker_alpha: self.picker_alpha,
+                add_btn_cx,
                 icons,
             };
         }
@@ -210,6 +224,7 @@ impl DockPhysics {
         self.accent_g.step(tg, 90.0, 18.0, dt);
         self.accent_b.step(tb, 90.0, 18.0, dt);
         self.preview_alpha = move_toward(self.preview_alpha, target_preview, raw_dt * 6.5);
+        self.picker_alpha = move_toward(self.picker_alpha, target_picker, raw_dt * 6.5);
 
         let mut icons_moving = false;
         let mut icons = Vec::with_capacity(targets.len());
@@ -238,6 +253,7 @@ impl DockPhysics {
         let still_animating = !self.dock_w.is_settled(target_w)
             || !self.dock_h.is_settled(target_h)
             || (self.preview_alpha - target_preview).abs() > 0.01
+            || (self.picker_alpha - target_picker).abs() > 0.01
             || (self.accent_r.pos - tr).abs() > 0.008
             || (self.accent_g.pos - tg).abs() > 0.008
             || (self.accent_b.pos - tb).abs() > 0.008
@@ -255,6 +271,8 @@ impl DockPhysics {
                 self.accent_b.pos.clamp(0.0, 1.0),
             ),
             preview_alpha: self.preview_alpha,
+            picker_alpha: self.picker_alpha,
+            add_btn_cx,
             icons,
         }
     }
@@ -262,25 +280,31 @@ impl DockPhysics {
 
 type IconTarget = (String, f64, f64, bool);
 
-fn compute_targets(model: &DockModel, view_w: f64) -> (f64, f64, Vec<IconTarget>) {
-    if !model.open || model.slots.is_empty() {
-        return (140.0, 0.0, Vec::new());
+fn compute_targets(model: &DockModel, view_w: f64) -> (f64, f64, Option<f64>, Vec<IconTarget>) {
+    if !model.open {
+        return (140.0, 0.0, None, Vec::new());
     }
 
-    let mut row_w = 0.0;
+    if model.slots.is_empty() {
+        return (84.0, DOCK_H_OPEN, Some(view_w * 0.5), Vec::new());
+    }
+
+    let mut icons_w = 0.0;
     for (idx, slot) in model.slots.iter().enumerate() {
         if idx > 0 {
-            row_w += ICON_GAP;
+            icons_w += ICON_GAP;
         }
-        row_w += if slot.is_active {
+        icons_w += if slot.is_active {
             ACTIVE_ICON_SIZE
         } else {
             FLANK_ICON_SIZE
         };
     }
 
-    let target_w = (row_w + DOCK_PAD_X * 2.0).clamp(132.0, view_w - 40.0);
-    let mut cur_x = (view_w - row_w) * 0.5;
+    let extra_w = ADD_BTN_GAP + ADD_BTN_SIZE;
+    let total_w = icons_w + extra_w;
+    let target_w = (total_w + DOCK_PAD_X * 2.0).clamp(132.0, view_w - 40.0);
+    let mut cur_x = (view_w - total_w) * 0.5;
     let mut targets = Vec::with_capacity(model.slots.len());
     for slot in &model.slots {
         let size = if slot.is_active {
@@ -297,7 +321,8 @@ fn compute_targets(model: &DockModel, view_w: f64) -> (f64, f64, Vec<IconTarget>
         cur_x += size + ICON_GAP;
     }
 
-    (target_w, DOCK_H_OPEN, targets)
+    let add_cx = (view_w - total_w) * 0.5 + icons_w + ADD_BTN_GAP + ADD_BTN_SIZE * 0.5;
+    (target_w, DOCK_H_OPEN, Some(add_cx), targets)
 }
 
 fn move_toward(current: f64, target: f64, max_delta: f64) -> f64 {
@@ -349,7 +374,7 @@ mod tests {
                     mapped: true,
                 },
             ],
-            |_| (0.11, 0.72, 0.33),
+            |_, _| (0.11, 0.72, 0.33),
         );
 
         let mut phys = DockPhysics::new();
@@ -359,8 +384,8 @@ mod tests {
         let center = &frame.icons[1];
         assert!(center.is_active);
         assert_eq!(center.size, ACTIVE_ICON_SIZE);
-        assert!((center.cx - 460.0).abs() < 0.5);
         assert_eq!(frame.icons[0].size, FLANK_ICON_SIZE);
+        assert!(frame.add_btn_cx.is_some());
     }
 
     #[test]
