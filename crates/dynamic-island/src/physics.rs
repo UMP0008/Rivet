@@ -5,8 +5,8 @@ use rivet_services::osd::OsdKind;
 
 const TIME_SCALE: f64 = 0.65;
 pub const DOT_DIAMETER: f64 = 24.0;
-pub const NOTIF_CARD_W: f64 = 356.0;
-pub const NOTIF_CARD_H: f64 = 58.0;
+pub const NOTIF_CARD_W: f64 = 360.0;
+pub const NOTIF_CARD_H: f64 = 64.0;
 const NOTIF_STACK_GAP: f64 = 10.0;
 
 #[derive(Clone, Copy, Debug)]

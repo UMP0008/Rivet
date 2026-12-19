@@ -25,7 +25,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 const SURFACE_WIDTH: i32 = 680;
-const SURFACE_HEIGHT: i32 = 440;
+const SURFACE_HEIGHT: i32 = 520;
 
 #[derive(Clone, Copy, Debug)]
 struct RectF {
@@ -90,6 +90,7 @@ struct IslandRuntime {
     last_tick_us: Option<i64>,
     anim_mode: AnimationMode,
     accent_cache: IconAccentCache,
+    notif_icons: std::collections::HashMap<u64, Option<Pixbuf>>,
     sys_sampler: SysResourceSampler,
     hits: HitRegions,
     pointer_xy: Option<(f64, f64)>,
@@ -150,6 +151,7 @@ impl DynamicIslandSurface {
             last_tick_us: None,
             anim_mode,
             accent_cache: IconAccentCache::default(),
+            notif_icons: std::collections::HashMap::new(),
             sys_sampler: SysResourceSampler::default(),
             hits: HitRegions::default(),
             pointer_xy: None,
@@ -172,6 +174,7 @@ impl DynamicIslandSurface {
                 None
             };
             let mut hits = HitRegions::default();
+            let notif_icons = rt.notif_icons.clone();
             draw_notch_and_stack(
                 cr,
                 w as f64,
@@ -181,6 +184,7 @@ impl DynamicIslandSurface {
                 &frame,
                 pointer_xy,
                 sys_res,
+                &notif_icons,
                 &mut rt.accent_cache,
                 &mut hits,
             );
@@ -304,7 +308,16 @@ impl DynamicIslandSurface {
                         .find(|(_, r)| r.contains(x, y))
                         .copied()
                     {
-                        rt.state.recall_collected(seq, now_ms);
+                        if rt.state.recall_collected(seq, now_ms)
+                            && let Some((new_seq, app_name, app_icon)) = rt
+                                .state
+                                .notifications
+                                .first()
+                                .map(|n| (n.seq, n.app_name.clone(), n.app_icon.clone()))
+                        {
+                            let pb = rt.accent_cache.resolve(&app_name, &app_icon).pixbuf;
+                            rt.notif_icons.insert(new_seq, pb);
+                        }
                     }
                     // 2. Clear all collected dots button
                     else if rt
@@ -515,6 +528,10 @@ impl DynamicIslandSurface {
                 resolved.accent_rgb,
                 now,
             );
+            if let Some(n) = rt.state.notifications.first() {
+                let seq = n.seq;
+                rt.notif_icons.insert(seq, resolved.pixbuf);
+            }
         }
         self.wake();
     }
@@ -635,6 +652,11 @@ impl DynamicIslandSurface {
                 rt.last_tick_us = Some(now_us);
                 let now_ms = rt.now_ms();
                 rt.state.expire_at(now_ms);
+                if !rt.notif_icons.is_empty() {
+                    let active_seqs: Vec<u64> =
+                        rt.state.notifications.iter().map(|n| n.seq).collect();
+                    rt.notif_icons.retain(|seq, _| active_seqs.contains(seq));
+                }
                 let anim = rt.anim_mode;
                 let state_copy = rt.state.clone();
                 let frame = rt.physics.step(&state_copy, now_ms, dt, anim);
@@ -705,6 +727,7 @@ fn draw_notch_and_stack(
     frame: &IslandRenderFrame,
     pointer_xy: Option<(f64, f64)>,
     sys_res: Option<SysResourceSnapshot>,
+    notif_icons: &std::collections::HashMap<u64, Option<Pixbuf>>,
     cache: &mut IconAccentCache,
     hits: &mut HitRegions,
 ) {
@@ -901,8 +924,8 @@ fn draw_notch_and_stack(
             continue;
         }
 
-        let card_x = cx - item.w * 0.5;
-        let card_y = item.y;
+        let card_x = (cx - item.w * 0.5).round();
+        let card_y = item.y.round();
         let (ar, ag, ab) = notif.accent_rgb;
 
         if item.w > 90.0 {
@@ -925,7 +948,7 @@ fn draw_notch_and_stack(
         cr.set_source_rgba(bg_r, bg_g, bg_b, item.surface_alpha);
         let _ = cr.fill();
 
-        if item.content_alpha > 0.02 && item.w > 76.0 {
+        if item.content_alpha > 0.03 && item.w > 130.0 && item.h > 40.0 {
             rounded_rect_path(cr, card_x, card_y, item.w, item.h, item.radius);
             cr.clip();
 
@@ -935,7 +958,7 @@ fn draw_notch_and_stack(
             cr.scale(item.content_scale, item.content_scale);
             cr.translate(-card_cx, -card_cy);
 
-            let resolved = cache.resolve(&notif.app_name, &notif.app_icon);
+            let icon_pb = notif_icons.get(&notif.seq).and_then(|o| o.as_ref());
             draw_notification_content(
                 cr,
                 card_x,
@@ -946,7 +969,7 @@ fn draw_notch_and_stack(
                 &notif.summary,
                 &notif.body,
                 notif.accent_rgb,
-                resolved.pixbuf.as_ref(),
+                icon_pb,
                 item.content_alpha * item.surface_alpha,
             );
         }
@@ -1281,14 +1304,12 @@ fn draw_compact_charging_slot(
     cr.set_line_width(1.0);
     let _ = cr.stroke();
 
-    draw_radial_glow(cr, px + 14.0, cy, 10.5, (r, g, b), 0.36 * alpha);
-    draw_lightning_bolt(cr, px + 14.0, cy, 11.5, (r, g, b, alpha));
     draw_pango_label_centered_y(
         cr,
         &format!("{percent}%"),
-        px + 22.0,
+        px + 6.0,
         cy,
-        (pill_w - 28.0).max(24.0),
+        (pill_w - 12.0).max(24.0),
         "Inter SemiBold 8.5",
         pango::Alignment::Center,
         (0.98, 0.98, 0.99, alpha),
@@ -1815,7 +1836,7 @@ fn draw_charging_content(
         let _ = cr.stroke();
     }
 
-    let pill_w = (w * 0.64).min(224.0);
+    let pill_w = (w * 0.62).min(216.0);
     let pill_h = 28.0;
     let px = x + (w - pill_w) * 0.5;
     let py = y + (h - pill_h) * 0.5;
@@ -1823,29 +1844,14 @@ fn draw_charging_content(
     cr.set_source_rgba(0.0, 0.0, 0.0, 0.66 * frame.notch_alpha);
     let _ = cr.fill();
 
-    draw_radial_glow(
-        cr,
-        px + 18.0,
-        py + pill_h * 0.5,
-        12.0,
-        (r, g, b),
-        0.42 * frame.notch_alpha,
-    );
-    draw_lightning_bolt(
-        cr,
-        px + 18.0,
-        py + pill_h * 0.5,
-        13.0,
-        (r, g, b, frame.notch_alpha),
-    );
-    draw_pango_text(
+    draw_pango_label_centered_y(
         cr,
         message,
-        px + 30.0,
-        py + (pill_h - 15.0) * 0.5,
-        (pill_w - 40.0).max(20.0),
+        px + 10.0,
+        py + pill_h * 0.5,
+        (pill_w - 20.0).max(20.0),
         "Inter SemiBold 9.5",
-        pango::Alignment::Left,
+        pango::Alignment::Center,
         (0.98, 0.98, 0.99, frame.notch_alpha),
     );
 }
@@ -1904,13 +1910,13 @@ fn draw_notification_content(
     }
 
     let text_x = ix + icon_size + 12.0;
-    let max_w = (w - (text_x - x) - 14.0).max(20.0);
+    let max_w = (w - (text_x - x) - 16.0).max(20.0);
     if body.trim().is_empty() {
-        draw_pango_text(
+        draw_pango_label_centered_y(
             cr,
             summary,
             text_x,
-            y + (h - 17.0) * 0.5,
+            y + h * 0.5,
             max_w,
             "Inter SemiBold 10",
             pango::Alignment::Left,
@@ -1921,7 +1927,7 @@ fn draw_notification_content(
             cr,
             summary,
             text_x,
-            y + 11.0,
+            y + 13.0,
             max_w,
             "Inter SemiBold 9.8",
             pango::Alignment::Left,
@@ -1931,11 +1937,11 @@ fn draw_notification_content(
             cr,
             body,
             text_x,
-            y + 30.0,
+            y + 34.0,
             max_w,
             "Inter Regular 8.8",
             pango::Alignment::Left,
-            (0.65, 0.65, 0.71, alpha),
+            (0.66, 0.66, 0.72, alpha),
         );
     }
 }
@@ -2046,33 +2052,7 @@ fn draw_peek_hub_notch(
     );
     cursor_x += 98.0;
 
-    // 3. Live battery status with subtle color glow.
-    if let Some(pct) = state.ambient_battery_percent {
-        draw_slot_divider(cr, cursor_x, y, header_h, alpha);
-        cursor_x += 12.0;
-        let (r, g, b) = battery_color_tier(pct).rgb();
-        draw_radial_glow(cr, cursor_x + 5.0, cy, 10.0, (r, g, b), 0.34 * alpha);
-        if state.ambient_battery_plugged {
-            draw_lightning_bolt(cr, cursor_x + 5.0, cy, 11.5, (r, g, b, alpha));
-        } else {
-            cr.arc(cursor_x + 5.0, cy, 4.0, 0.0, 2.0 * PI);
-            cr.set_source_rgba(r, g, b, alpha);
-            let _ = cr.fill();
-        }
-        draw_pango_label_centered_y(
-            cr,
-            &format!("{pct}%"),
-            cursor_x + 14.0,
-            cy,
-            38.0,
-            "Inter Medium 9",
-            pango::Alignment::Left,
-            (0.92, 0.92, 0.96, alpha),
-        );
-        cursor_x += 56.0;
-    }
-
-    // 4. Notifications summary (right side before clickable collected dots).
+    // 3. Notifications summary (right side before clickable collected dots).
     let right_limit = x + w - dots_reserved_w - 14.0;
     let rem_w = (right_limit - cursor_x).max(0.0);
     if rem_w >= 48.0 {
@@ -2107,7 +2087,7 @@ fn draw_peek_hub_notch(
         );
     }
 
-    // 5. Click-expanded Activity & Resource Details drawer (no volume/brightness/settings here;
+    // 4. Click-expanded Activity & Resource Details drawer (no volume/brightness/settings here;
     //    those live in the Bottom-Right System Controls panel).
     if expand > 0.30 {
         let d_alpha = ((expand - 0.30) / 0.70).clamp(0.0, 1.0) * alpha;
@@ -2121,25 +2101,17 @@ fn draw_peek_hub_notch(
         cr.line_to(inner_x + inner_w, (y + header_h).round() + 0.5);
         let _ = cr.stroke();
 
-        // Row A: Live Battery Bar with subtle color glow.
+        // Row A: Clean Glowing Battery Bar (no lightning icon).
         let bat_y = y + header_h + 10.0;
         let bat_h = 26.0;
         let bat_cy = bat_y + bat_h * 0.5;
         let bat_pct = state.ambient_battery_percent.unwrap_or(100);
         let (br, bg, bb) = battery_color_tier(bat_pct).rgb();
-        draw_radial_glow(cr, inner_x + 9.0, bat_cy, 10.0, (br, bg, bb), 0.34 * d_alpha);
-        if state.ambient_battery_plugged {
-            draw_lightning_bolt(cr, inner_x + 9.0, bat_cy, 12.0, (br, bg, bb, d_alpha));
-        } else {
-            cr.arc(inner_x + 9.0, bat_cy, 4.2, 0.0, 2.0 * PI);
-            cr.set_source_rgba(br, bg, bb, d_alpha);
-            let _ = cr.fill();
-        }
 
-        let status_w = 96.0;
-        let bar_x = inner_x + 24.0;
-        let bar_w = (inner_w - 24.0 - status_w - 10.0).max(60.0);
-        let bar_h = 5.5;
+        let status_w = 98.0;
+        let bar_x = inner_x;
+        let bar_w = (inner_w - status_w - 12.0).max(60.0);
+        let bar_h = 6.0;
         pill_path(cr, bar_x, bat_cy - bar_h * 0.5, bar_w, bar_h);
         cr.set_source_rgba(1.0, 1.0, 1.0, 0.14 * d_alpha);
         let _ = cr.fill();
@@ -2147,8 +2119,13 @@ fn draw_peek_hub_notch(
         let bat_ratio = (bat_pct as f64 / 100.0).clamp(0.0, 1.0);
         if bat_ratio > 0.01 {
             let fw = (bar_w * bat_ratio).max(bar_h);
+            // Soft outer luminance halo around the filled battery bar.
+            pill_path(cr, bar_x - 1.5, bat_cy - bar_h * 0.5 - 1.5, fw + 3.0, bar_h + 3.0);
+            cr.set_source_rgba(br, bg, bb, 0.24 * d_alpha);
+            let _ = cr.fill();
+
             pill_path(cr, bar_x, bat_cy - bar_h * 0.5, fw, bar_h);
-            cr.set_source_rgba(br, bg, bb, 0.94 * d_alpha);
+            cr.set_source_rgba(br, bg, bb, 0.96 * d_alpha);
             let _ = cr.fill();
         }
 
@@ -2169,7 +2146,7 @@ fn draw_peek_hub_notch(
             status_w,
             "Inter Medium 8.5",
             pango::Alignment::Right,
-            (0.84, 0.84, 0.88, d_alpha),
+            (0.86, 0.86, 0.90, d_alpha),
         );
 
         // Row B: Compact System Resources strip (CPU · RAM · Temp).
@@ -2284,6 +2261,7 @@ fn draw_resource_chip(
     }
 }
 
+#[allow(dead_code)]
 fn draw_radial_glow(
     cr: &cairo::Context,
     cx: f64,
@@ -2462,6 +2440,7 @@ fn pill_path(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64) {
     cr.close_path();
 }
 
+#[allow(dead_code)]
 fn draw_lightning_bolt(cr: &cairo::Context, cx: f64, cy: f64, size: f64, rgba: (f64, f64, f64, f64)) {
     let s = size * 0.5;
     cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
