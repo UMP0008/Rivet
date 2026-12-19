@@ -110,10 +110,10 @@ fn default_state_path() -> Option<PathBuf> {
     if let Some(state_home) = std::env::var_os("XDG_STATE_HOME")
         && !state_home.is_empty()
     {
-        return Some(PathBuf::from(state_home).join("dots/finder-state"));
+        return Some(PathBuf::from(state_home).join("rivet/finder-state"));
     }
     let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join(".local/state/dots/finder-state"))
+    Some(PathBuf::from(home).join(".local/state/rivet/finder-state"))
 }
 
 #[cfg(test)]
@@ -152,7 +152,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let path = std::env::temp_dir()
-            .join(format!("dots-state-test-{nanos}"))
+            .join(format!("rivet-state-test-{nanos}"))
             .join("finder-state");
 
         let mut state = FinderState::default();
@@ -176,7 +176,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("dots-core-atomic-state-test-{nanos}"));
+        let dir = std::env::temp_dir().join(format!("rivet-core-atomic-state-test-{nanos}"));
         let path = dir.join("finder-state");
         let mut state = FinderState::default();
         state.toggle_favourite("kitty.desktop");

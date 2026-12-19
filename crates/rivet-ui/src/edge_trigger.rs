@@ -1,4 +1,4 @@
-use dots_core::fluid::AnchorOrigin;
+use rivet_core::fluid::AnchorOrigin;
 use gtk::gdk;
 use gtk::Application;
 use std::rc::Rc;
@@ -129,11 +129,11 @@ fn build_trigger_window(
         .resizable(false)
         .decorated(false)
         .build();
-    win.add_css_class("dots-edge-trigger");
+    win.add_css_class("rivet-edge-trigger");
 
     let strip = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     strip.set_size_request(width, height);
-    strip.add_css_class("dots-edge-trigger");
+    strip.add_css_class("rivet-edge-trigger");
     win.set_child(Some(&strip));
 
     win.init_layer_shell();
@@ -141,7 +141,7 @@ fn build_trigger_window(
     win.set_exclusive_zone(0);
     win.set_keyboard_mode(KeyboardMode::None);
     win.set_monitor(Some(&monitor));
-    win.set_namespace(Some("dots-edge-trigger"));
+    win.set_namespace(Some("rivet-edge-trigger"));
 
     match origin {
         AnchorOrigin::BottomLeft => {

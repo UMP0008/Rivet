@@ -54,54 +54,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dots-app-finder"
-version = "0.1.0"
-dependencies = [
- "dots-core",
- "dots-services",
- "dots-ui",
- "gtk4",
-]
-
-[[package]]
-name = "dots-core"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "toml",
-]
-
-[[package]]
-name = "dots-services"
-version = "0.1.0"
-dependencies = [
- "dots-core",
- "tokio",
-]
-
-[[package]]
-name = "dots-shell"
-version = "0.1.0"
-dependencies = [
- "dots-app-finder",
- "dots-core",
- "dots-services",
- "dots-ui",
- "gtk4",
- "tokio",
-]
-
-[[package]]
-name = "dots-ui"
-version = "0.1.0"
-dependencies = [
- "dots-core",
- "gtk4",
- "gtk4-layer-shell",
-]
-
-[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -608,6 +560,54 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
+]
+
+[[package]]
+name = "rivet-app-finder"
+version = "0.1.0"
+dependencies = [
+ "gtk4",
+ "rivet-core",
+ "rivet-services",
+ "rivet-ui",
+]
+
+[[package]]
+name = "rivet-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
+name = "rivet-services"
+version = "0.1.0"
+dependencies = [
+ "rivet-core",
+ "tokio",
+]
+
+[[package]]
+name = "rivet-shell"
+version = "0.1.0"
+dependencies = [
+ "gtk4",
+ "rivet-app-finder",
+ "rivet-core",
+ "rivet-services",
+ "rivet-ui",
+ "tokio",
+]
+
+[[package]]
+name = "rivet-ui"
+version = "0.1.0"
+dependencies = [
+ "gtk4",
+ "gtk4-layer-shell",
+ "rivet-core",
 ]
 
 [[package]]

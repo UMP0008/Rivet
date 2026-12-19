@@ -1,4 +1,4 @@
-# DOTS
+# RIVET
 ## Desktop Environment — Product & Design Specification
 **Version:** 0.1 — Initial Design Blueprint  
 **Status:** Concept and design decisions  
@@ -10,11 +10,11 @@
 
 # 1. Vision
 
-Dots is a custom, interactive Linux desktop experience built around one central philosophy:
+Rivet is a custom, interactive Linux desktop experience built around one central philosophy:
 
 > **Appear with purpose. Disappear with grace.**
 
-Dots should feel alive, responsive, fluid and personal without constantly demanding the user's attention.
+Rivet should feel alive, responsive, fluid and personal without constantly demanding the user's attention.
 
 It should not look like a reskinned GNOME, KDE or Windows desktop. It should have its own visual identity, interaction language and carefully designed components.
 
@@ -33,7 +33,7 @@ The interface should remain out of the way until the user needs it.
 
 ### Design direction
 
-Dots combines:
+Rivet combines:
 - Material-inspired interaction design.
 - Strong, confident typography.
 - Vibrant solid colours.
@@ -65,7 +65,7 @@ Avoid:
 
 # 3. Desktop layout
 
-Dots should not have a permanently visible traditional taskbar or dock.
+Rivet should not have a permanently visible traditional taskbar or dock.
 
 The desktop consists of four primary interactive regions.
 
@@ -84,7 +84,7 @@ The wallpaper and open application windows should have room to breathe.
 
 # 4. Dynamic Island
 
-The Dynamic Island is one of Dots' signature components.
+The Dynamic Island is one of Rivet' signature components.
 
 It should be hidden when idle and appear when an activity deserves attention.
 
@@ -159,7 +159,7 @@ For example, a notification arriving during music playback must not destroy or r
 
 # 5. Workspace overview
 
-Dots will include a workspace overview inspired by GNOME's overview functionality, but with its own visual design.
+Rivet will include a workspace overview inspired by GNOME's overview functionality, but with its own visual design.
 
 ### Activation
 
@@ -179,7 +179,7 @@ This makes application launching and window navigation accessible from one inter
 
 # 6. Window management
 
-Dots should support both floating and tiling window management.
+Rivet should support both floating and tiling window management.
 
 However, automatic tiling must not be forced on users.
 
@@ -290,7 +290,7 @@ The panel should be accessible through its activation area and keyboard shortcut
 
 # 10. Lock screen
 
-The lock screen should have a distinct identity while remaining consistent with the rest of Dots.
+The lock screen should have a distinct identity while remaining consistent with the rest of Rivet.
 
 ### Visual direction
 
@@ -335,7 +335,7 @@ Private notification content must not be exposed on the lock screen without auth
 
 # 11. Rust and technical architecture
 
-Rust should be the primary programming language for Dots.
+Rust should be the primary programming language for Rivet.
 
 It should handle the custom shell, graphical components, event handling and system integration.
 
@@ -354,7 +354,7 @@ These are initial candidates, not final technical commitments.
 
 ### Existing Linux infrastructure
 
-Dots should reuse established Linux services where possible.
+Rivet should reuse established Linux services where possible.
 
 Examples include:
 
@@ -379,7 +379,7 @@ We should avoid reinventing working system services.
 
 # 12. Performance and hardware support
 
-Dots must not be designed exclusively for expensive hardware.
+Rivet must not be designed exclusively for expensive hardware.
 
 Performance testing should include older hardware.
 
@@ -402,7 +402,7 @@ The desktop should remain usable even when visual effects are disabled.
 
 # 13. Accessibility and usability
 
-Dots should be usable by people with different levels of Linux experience.
+Rivet should be usable by people with different levels of Linux experience.
 
 Planned support:
 
@@ -421,7 +421,7 @@ Advanced users can still have access to deeper configuration.
 
 # 14. Open-source philosophy
 
-Dots is intended to become a public GitHub project.
+Rivet is intended to become a public GitHub project.
 
 The goal is for everyone to enjoy it, use it and eventually contribute to it.
 
@@ -443,7 +443,7 @@ Keep the project modular, with clearly separated components.
 Potential structure:
 
 ```text
-dots/
+rivet/
 ├── crates/
 │   ├── shell/
 │   ├── dynamic-island/
@@ -465,7 +465,7 @@ This is a proposed structure, not a requirement to create every module immediate
 
 # 15. Development philosophy
 
-Dots should be developed incrementally.
+Rivet should be developed incrementally.
 
 We should not ask an AI coding agent to generate the entire desktop environment in one enormous operation.
 
@@ -495,7 +495,7 @@ The following should not be treated as finalized:
 - Accessibility implementation.
 - Final repository and release structure.
 - Packaging and distribution support.
-- Whether Dots eventually supports compositors other than Hyprland.
+- Whether Rivet eventually supports compositors other than Hyprland.
 
 These decisions should be made as development progresses.
 
@@ -503,7 +503,7 @@ These decisions should be made as development progresses.
 
 # Final design philosophy
 
-Dots is not supposed to look like another Linux desktop with a different theme.
+Rivet is not supposed to look like another Linux desktop with a different theme.
 
 It should feel like a coherent environment where every interaction has a purpose.
 
@@ -515,4 +515,4 @@ When the user needs something, it appears immediately.
 
 When the user is working, it gets out of the way.
 
-**DOTS — Appear with purpose. Disappear with grace.**
+**RIVET — Appear with purpose. Disappear with grace.**

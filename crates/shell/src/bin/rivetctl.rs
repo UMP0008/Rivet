@@ -1,5 +1,5 @@
-use dots_core::ipc::{IpcRequest, IpcResponse, RegionId};
-use dots_services::ipc_bus::{default_socket_path, send_request};
+use rivet_core::ipc::{IpcRequest, IpcResponse, RegionId};
+use rivet_services::ipc_bus::{default_socket_path, send_request};
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
@@ -25,7 +25,7 @@ pub fn parse_cli_args(args: &[&str]) -> Result<IpcRequest, String> {
         ["open", region] => Ok(IpcRequest::OpenRegion(parse_region(region)?)),
         ["close", region] => Ok(IpcRequest::CloseRegion(parse_region(region)?)),
         _ => Err(
-            "usage: dotsctl <ping|status|close-all|reload|toggle <region>|open <region>|close <region>>"
+            "usage: rivetctl <ping|status|close-all|reload|toggle <region>|open <region>|close <region>>"
                 .into(),
         ),
     }
@@ -34,10 +34,10 @@ pub fn parse_cli_args(args: &[&str]) -> Result<IpcRequest, String> {
 fn spawn_shell_detached() -> std::io::Result<()> {
     let sibling = std::env::current_exe()
         .ok()
-        .and_then(|p| p.parent().map(|d| d.join("dots-shell")));
+        .and_then(|p| p.parent().map(|d| d.join("rivet-shell")));
     let bin = match sibling {
         Some(path) if path.exists() => path,
-        _ => std::path::PathBuf::from("dots-shell"),
+        _ => std::path::PathBuf::from("rivet-shell"),
     };
     Command::new(bin)
         .stdin(Stdio::null())
@@ -56,7 +56,7 @@ async fn send_with_autostart(path: &Path, req: &IpcRequest) -> Result<IpcRespons
         req,
         IpcRequest::ToggleRegion(_) | IpcRequest::OpenRegion(_)
     ) {
-        spawn_shell_detached().map_err(|err| format!("failed to launch dots-shell: {err}"))?;
+        spawn_shell_detached().map_err(|err| format!("failed to launch rivet-shell: {err}"))?;
         for _ in 0..16 {
             tokio::time::sleep(Duration::from_millis(50)).await;
             if let Ok(IpcResponse::Pong) = send_request(path, &IpcRequest::Ping).await {
@@ -68,7 +68,7 @@ async fn send_with_autostart(path: &Path, req: &IpcRequest) -> Result<IpcRespons
     }
 
     Err(format!(
-        "dots-shell is not responding at {}",
+        "rivet-shell is not responding at {}",
         path.display()
     ))
 }
@@ -90,7 +90,7 @@ fn main() -> ExitCode {
     {
         Ok(rt) => rt,
         Err(err) => {
-            eprintln!("dotsctl: runtime error: {err}");
+            eprintln!("rivetctl: runtime error: {err}");
             return ExitCode::FAILURE;
         }
     };
@@ -107,11 +107,11 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(IpcResponse::Error { message }) => {
-            eprintln!("dotsctl: {message}");
+            eprintln!("rivetctl: {message}");
             ExitCode::FAILURE
         }
         Err(msg) => {
-            eprintln!("dotsctl: {msg}");
+            eprintln!("rivetctl: {msg}");
             ExitCode::FAILURE
         }
     }
@@ -122,7 +122,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_dotsctl_subcommands() {
+    fn parses_rivetctl_subcommands() {
         assert_eq!(
             parse_cli_args(&["toggle", "app-finder"]).unwrap(),
             IpcRequest::ToggleRegion(RegionId::AppFinder)

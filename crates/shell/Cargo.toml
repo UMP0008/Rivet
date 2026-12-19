@@ -1,25 +1,25 @@
 [package]
-name = "dots-shell"
+name = "rivet-shell"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
 
 [features]
 default = ["layer-shell"]
-layer-shell = ["dots-ui/layer-shell", "dots-app-finder/layer-shell"]
+layer-shell = ["rivet-ui/layer-shell", "rivet-app-finder/layer-shell"]
 
 [[bin]]
-name = "dots-shell"
+name = "rivet-shell"
 path = "src/main.rs"
 
 [[bin]]
-name = "dotsctl"
-path = "src/bin/dotsctl.rs"
+name = "rivetctl"
+path = "src/bin/rivetctl.rs"
 
 [dependencies]
-dots-app-finder.workspace = true
-dots-core.workspace = true
-dots-services.workspace = true
-dots-ui.workspace = true
+rivet-app-finder.workspace = true
+rivet-core.workspace = true
+rivet-services.workspace = true
+rivet-ui.workspace = true
 gtk.workspace = true
 tokio.workspace = true

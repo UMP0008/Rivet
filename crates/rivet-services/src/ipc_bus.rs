@@ -1,4 +1,4 @@
-use dots_core::ipc::{IpcRequest, IpcResponse, decode_line, encode_line};
+use rivet_core::ipc::{IpcRequest, IpcResponse, decode_line, encode_line};
 use std::fs;
 use std::future::Future;
 use std::io;
@@ -147,7 +147,7 @@ pub async fn send_request(path: &Path, req: &IpcRequest) -> io::Result<IpcRespon
     if n == 0 {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
-            "dots-shell closed IPC socket without response",
+            "rivet-shell closed IPC socket without response",
         ));
     }
 
@@ -160,7 +160,7 @@ fn current_uid() -> u32 {
 }
 
 fn fallback_socket_path_in(base: &Path) -> PathBuf {
-    base.join(format!("dots-uid-{}", current_uid()))
+    base.join(format!("rivet-uid-{}", current_uid()))
         .join("shell.sock")
 }
 
@@ -168,7 +168,7 @@ pub fn default_socket_path() -> PathBuf {
     if let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR")
         && !runtime_dir.is_empty()
     {
-        return PathBuf::from(runtime_dir).join("dots/shell.sock");
+        return PathBuf::from(runtime_dir).join("rivet/shell.sock");
     }
     fallback_socket_path_in(&std::env::temp_dir())
 }
@@ -176,11 +176,11 @@ pub fn default_socket_path() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dots_core::ipc::{IpcRequest, IpcResponse};
+    use rivet_core::ipc::{IpcRequest, IpcResponse};
 
     #[tokio::test]
     async fn refuses_to_unlink_regular_file_at_socket_path() {
-        let dir = std::env::temp_dir().join(format!("dots-ipc-regfile-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rivet-ipc-regfile-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("shell.sock");
         std::fs::write(&file, b"keep-me").unwrap();
@@ -200,7 +200,7 @@ mod tests {
 
     #[tokio::test]
     async fn recovers_stale_socket_and_detects_live_instance() {
-        let dir = std::env::temp_dir().join(format!("dots-ipc-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rivet-ipc-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let sock = dir.join("shell.sock");
 

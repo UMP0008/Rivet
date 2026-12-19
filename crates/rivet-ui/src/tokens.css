@@ -5,10 +5,10 @@ window {
     outline: none;
 }
 
-.dots-backdrop {
+.rivet-backdrop {
     background-color: rgba(0, 0, 0, 0.004);
 }
 
-.dots-edge-trigger {
+.rivet-edge-trigger {
     background-color: rgba(0, 0, 0, 0.004);
 }

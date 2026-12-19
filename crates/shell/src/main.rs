@@ -1,22 +1,22 @@
-use dots_app_finder::AppFinderSurface;
-use dots_core::config::DotsConfig;
-use dots_core::fluid::AnchorOrigin;
-use dots_core::ipc::{IpcRequest, IpcResponse, RegionId};
-use dots_services::ipc_bus::{BindOutcome, IpcServer, default_socket_path};
-use dots_ui::edge_trigger::spawn_edge_triggers_all_monitors;
-use dots_ui::fluid_surface::{BackdropCatcher, OpenTriggerSource};
-use dots_ui::tokens::install_base_css;
+use rivet_app_finder::AppFinderSurface;
+use rivet_core::config::RivetConfig;
+use rivet_core::fluid::AnchorOrigin;
+use rivet_core::ipc::{IpcRequest, IpcResponse, RegionId};
+use rivet_services::ipc_bus::{BindOutcome, IpcServer, default_socket_path};
+use rivet_ui::edge_trigger::spawn_edge_triggers_all_monitors;
+use rivet_ui::fluid_surface::{BackdropCatcher, OpenTriggerSource};
+use rivet_ui::tokens::install_base_css;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::Application;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-const APP_ID: &str = "dev.dots.Shell";
+const APP_ID: &str = "dev.rivet.Shell";
 
 struct ShellState {
     app: Application,
-    config: Rc<RefCell<DotsConfig>>,
+    config: Rc<RefCell<RivetConfig>>,
     app_finder: AppFinderSurface,
 }
 
@@ -59,7 +59,7 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 IpcResponse::Ok
             }
             IpcRequest::ReloadConfig => {
-                let fresh = DotsConfig::load();
+                let fresh = RivetConfig::load();
                 install_base_css(fresh.high_contrast);
                 shell.app_finder.reload_config(&fresh);
                 *shell.config.borrow_mut() = fresh;
@@ -68,7 +68,7 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
             IpcRequest::ToggleRegion(other)
             | IpcRequest::OpenRegion(other)
             | IpcRequest::CloseRegion(other) => IpcResponse::Error {
-                message: format!("region {other:?} is not yet mounted in dots-shell"),
+                message: format!("region {other:?} is not yet mounted in rivet-shell"),
             },
         }
     })
@@ -83,7 +83,7 @@ fn start_ipc_thread() {
         {
             Ok(rt) => rt,
             Err(err) => {
-                eprintln!("Dots: failed to start IPC runtime: {err}");
+                eprintln!("Rivet: failed to start IPC runtime: {err}");
                 return;
             }
         };
@@ -113,11 +113,11 @@ fn start_ipc_thread() {
                         })
                         .await;
                     if let Err(err) = serve_res {
-                        eprintln!("Dots: IPC server stopped: {err}");
+                        eprintln!("Rivet: IPC server stopped: {err}");
                     }
                 }
                 Err(err) => {
-                    eprintln!("Dots: could not bind {}: {err}", socket_path.display());
+                    eprintln!("Rivet: could not bind {}: {err}", socket_path.display());
                 }
             }
         });
@@ -136,7 +136,7 @@ fn main() -> glib::ExitCode {
         // Keep resident daemon alive even when all surfaces are unmapped/hidden.
         let _hold = Box::leak(Box::new(app.hold()));
 
-        let config = Rc::new(RefCell::new(DotsConfig::load()));
+        let config = Rc::new(RefCell::new(RivetConfig::load()));
         install_base_css(config.borrow().high_contrast);
 
         let backdrop = BackdropCatcher::new(app);

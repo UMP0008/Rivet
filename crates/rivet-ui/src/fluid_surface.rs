@@ -1,5 +1,5 @@
-use dots_core::config::AnimationMode;
-use dots_core::fluid::{AnchorOrigin, FluidContour, FluidSpec};
+use rivet_core::config::AnimationMode;
+use rivet_core::fluid::{AnchorOrigin, FluidContour, FluidSpec};
 use gtk::cairo;
 use gtk::glib;
 use gtk::prelude::*;
@@ -236,15 +236,15 @@ impl BackdropCatcher {
     pub fn new(app: &Application) -> Self {
         let window = ApplicationWindow::builder()
             .application(app)
-            .title("Dots · Backdrop")
+            .title("Rivet · Backdrop")
             .decorated(false)
             .build();
-        window.add_css_class("dots-backdrop");
+        window.add_css_class("rivet-backdrop");
 
         let filler = gtk::Box::new(gtk::Orientation::Vertical, 0);
         filler.set_hexpand(true);
         filler.set_vexpand(true);
-        filler.add_css_class("dots-backdrop");
+        filler.add_css_class("rivet-backdrop");
         window.set_child(Some(&filler));
 
         #[cfg(feature = "layer-shell")]
@@ -254,7 +254,7 @@ impl BackdropCatcher {
                 window.init_layer_shell();
                 window.set_layer(Layer::Top);
                 window.set_exclusive_zone(-1);
-                window.set_namespace(Some("dots-backdrop"));
+                window.set_namespace(Some("rivet-backdrop"));
                 window.set_anchor(Edge::Top, true);
                 window.set_anchor(Edge::Bottom, true);
                 window.set_anchor(Edge::Left, true);

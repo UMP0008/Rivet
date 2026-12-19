@@ -1,15 +1,15 @@
 [package]
-name = "dots-app-finder"
+name = "rivet-app-finder"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
 
 [features]
 default = ["layer-shell"]
-layer-shell = ["dots-ui/layer-shell"]
+layer-shell = ["rivet-ui/layer-shell"]
 
 [dependencies]
-dots-core.workspace = true
-dots-services.workspace = true
-dots-ui.workspace = true
+rivet-core.workspace = true
+rivet-services.workspace = true
+rivet-ui.workspace = true
 gtk.workspace = true

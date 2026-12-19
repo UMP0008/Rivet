@@ -13,14 +13,14 @@ pub enum AnimationMode {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct DotsConfig {
+pub struct RivetConfig {
     pub animation_mode: AnimationMode,
     pub high_contrast: bool,
     pub ui_scale: f64,
     pub edge_dwell_ms: u32,
 }
 
-impl Default for DotsConfig {
+impl Default for RivetConfig {
     fn default() -> Self {
         Self {
             animation_mode: AnimationMode::Full,
@@ -31,7 +31,7 @@ impl Default for DotsConfig {
     }
 }
 
-impl DotsConfig {
+impl RivetConfig {
     pub fn parse_or_default(toml_str: &str) -> (Self, Option<String>) {
         match toml::from_str::<Self>(toml_str) {
             Ok(mut cfg) => {
@@ -41,7 +41,7 @@ impl DotsConfig {
             }
             Err(err) => (
                 Self::default(),
-                Some(format!("invalid dots config, using defaults: {err}")),
+                Some(format!("invalid rivet config, using defaults: {err}")),
             ),
         }
     }
@@ -59,7 +59,7 @@ impl DotsConfig {
         };
         let (cfg, warn) = Self::parse_or_default(&content);
         if let Some(msg) = warn {
-            eprintln!("Dots: {msg}");
+            eprintln!("Rivet: {msg}");
         }
         cfg
     }
@@ -69,10 +69,10 @@ pub fn default_config_path() -> Option<PathBuf> {
     if let Some(config_home) = std::env::var_os("XDG_CONFIG_HOME")
         && !config_home.is_empty()
     {
-        return Some(PathBuf::from(config_home).join("dots/config.toml"));
+        return Some(PathBuf::from(config_home).join("rivet/config.toml"));
     }
     let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join(".config/dots/config.toml"))
+    Some(PathBuf::from(home).join(".config/rivet/config.toml"))
 }
 
 #[cfg(test)]
@@ -81,7 +81,7 @@ mod tests {
 
     #[test]
     fn malformed_toml_falls_back_to_defaults_with_warning() {
-        let (cfg, warn) = DotsConfig::parse_or_default("animation_mode = [broken");
+        let (cfg, warn) = RivetConfig::parse_or_default("animation_mode = [broken");
         assert_eq!(cfg.animation_mode, AnimationMode::Full);
         assert_eq!(cfg.edge_dwell_ms, 140);
         assert!(!cfg.high_contrast);
@@ -90,7 +90,7 @@ mod tests {
 
     #[test]
     fn parses_valid_toml_overrides() {
-        let (cfg, warn) = DotsConfig::parse_or_default(
+        let (cfg, warn) = RivetConfig::parse_or_default(
             "animation_mode = \"reduced\"\nhigh_contrast = true\nedge_dwell_ms = 200\n",
         );
         assert!(warn.is_none());

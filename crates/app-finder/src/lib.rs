@@ -1,8 +1,8 @@
-use dots_core::config::DotsConfig;
-use dots_core::fluid::{AnchorOrigin, FluidSpec};
-use dots_core::state::FinderState;
-use dots_services::desktop::{self, AppRecord};
-use dots_ui::fluid_surface::{
+use rivet_core::config::RivetConfig;
+use rivet_core::fluid::{AnchorOrigin, FluidSpec};
+use rivet_core::state::FinderState;
+use rivet_services::desktop::{self, AppRecord};
+use rivet_ui::fluid_surface::{
     BackdropCatcher, FluidWidget, LayerKeyboardPolicy, OpenTriggerSource,
     apply_settled_input_region, configure_layer_window, set_target_monitor,
 };
@@ -158,7 +158,7 @@ pub struct AppFinderSurface {
 impl AppFinderSurface {
     pub fn mount(
         app: &Application,
-        config: Rc<RefCell<DotsConfig>>,
+        config: Rc<RefCell<RivetConfig>>,
         backdrop: BackdropCatcher,
     ) -> Self {
         install_finder_css();
@@ -173,7 +173,7 @@ impl AppFinderSurface {
         let spec = FluidSpec::bottom_left(PANEL_WIDTH as f64, PANEL_HEIGHT as f64, 24.0);
         let window = ApplicationWindow::builder()
             .application(app)
-            .title("Dots · Application Finder")
+            .title("Rivet · Application Finder")
             .default_width(WINDOW_WIDTH)
             .default_height(WINDOW_HEIGHT)
             .resizable(false)
@@ -183,7 +183,7 @@ impl AppFinderSurface {
             &window,
             AnchorOrigin::BottomLeft,
             LayerKeyboardPolicy::ExclusiveWhenOpen,
-            "dots-app-finder",
+            "rivet-app-finder",
         );
 
         let fluid = FluidWidget::new(
@@ -400,7 +400,7 @@ impl AppFinderSurface {
                         let mut st = state_for_keys.borrow_mut();
                         st.toggle_favourite(app_id.as_str());
                         if let Err(err) = st.save() {
-                            eprintln!("Dots: could not save finder state: {err}");
+                            eprintln!("Rivet: could not save finder state: {err}");
                         }
                         drop(st);
                         refresh_for_keys.populate_preserving_selection(app_id.as_str());
@@ -441,7 +441,7 @@ impl AppFinderSurface {
         self.window.is_visible() && !self.lifecycle.borrow().is_closing()
     }
 
-    pub fn reload_config(&self, cfg: &DotsConfig) {
+    pub fn reload_config(&self, cfg: &RivetConfig) {
         self.fluid.set_animation_mode(cfg.animation_mode);
     }
 }
@@ -607,7 +607,7 @@ impl RefreshContext {
             let mut st = state_for_btn.borrow_mut();
             st.toggle_favourite(&app_id);
             if let Err(err) = st.save() {
-                eprintln!("Dots: could not save finder state: {err}");
+                eprintln!("Rivet: could not save finder state: {err}");
             }
             drop(st);
             refresh_for_btn.populate_preserving_selection(&app_id);
@@ -662,20 +662,20 @@ fn launch_row(apps: &[AppRecord], state: &RefCell<FinderState>, row: &ListBoxRow
     };
     let Some(desktop_app) = gio::DesktopAppInfo::from_filename(&app.desktop_file) else {
         eprintln!(
-            "Dots: could not load desktop entry {}",
+            "Rivet: could not load desktop entry {}",
             app.desktop_file.display()
         );
         return false;
     };
     if let Err(error) = desktop_app.launch(&[], None::<&gio::AppLaunchContext>) {
-        eprintln!("Dots: could not launch {}: {error}", app.name);
+        eprintln!("Rivet: could not launch {}: {error}", app.name);
         return false;
     }
 
     let mut st = state.borrow_mut();
     st.record_launch(&app.id);
     if let Err(error) = st.save() {
-        eprintln!("Dots: could not save finder state: {error}");
+        eprintln!("Rivet: could not save finder state: {error}");
     }
     true
 }

@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Migrate the single-binary DOTS prototype into a modular Cargo workspace hosting a zero-idle-CPU `dots-shell` daemon, a `< 1 ms` `dotsctl` Unix-socket CLI, a generalized 4-edge `FluidContour` + `gtk4-layer-shell` surface engine (with pointer hot-edge dwell activation and `Full / Reduced / Off` motion modes), and the upgraded Bottom-Left Application Finder.
+**Goal:** Migrate the single-binary RIVET prototype into a modular Cargo workspace hosting a zero-idle-CPU `rivet-shell` daemon, a `< 1 ms` `rivetctl` Unix-socket CLI, a generalized 4-edge `FluidContour` + `gtk4-layer-shell` surface engine (with pointer hot-edge dwell activation and `Full / Reduced / Off` motion modes), and the upgraded Bottom-Left Application Finder.
 
-**Architecture:** Pure-Rust domain logic (`dots-core`: config, atomic state persistence, IPC protocol, 4-edge spring/wave physics) and headless system discovery (`dots-services`: XDG `.desktop` scanner & ranked search) sit strictly below GTK 4 + `gtk4-layer-shell` widgets (`dots-ui`, `dots-app-finder`), hosted together inside a single resident `dots-shell` daemon controlled over `$XDG_RUNTIME_DIR/dots/shell.sock` by `dotsctl`.
+**Architecture:** Pure-Rust domain logic (`rivet-core`: config, atomic state persistence, IPC protocol, 4-edge spring/wave physics) and headless system discovery (`rivet-services`: XDG `.desktop` scanner & ranked search) sit strictly below GTK 4 + `gtk4-layer-shell` widgets (`rivet-ui`, `rivet-app-finder`), hosted together inside a single resident `rivet-shell` daemon controlled over `$XDG_RUNTIME_DIR/rivet/shell.sock` by `rivetctl`.
 
 **Tech Stack:** Rust (Edition 2024), `gtk4` (`0.10`), `gtk4-layer-shell` (`0.4+`, linking system `gtk4-layer-shell` 1.3), `cairo-rs`, `tokio` (1.x, `net`, `sync`, `rt`, `io-util`, `macros`), `serde` + `toml` + `serde_json`.
 
@@ -13,15 +13,15 @@
 ## Global Constraints
 
 - **Primary language:** Rust (Edition 2024); target platform: Linux + Hyprland Wayland (`prd.md` header, §11).
-- **Zero GTK in core/services:** `crates/dots-core` and `crates/dots-services` MUST NOT depend on `gtk4` or `gtk4-layer-shell` (`docs/architecture.md` §3).
+- **Zero GTK in core/services:** `crates/rivet-core` and `crates/rivet-services` MUST NOT depend on `gtk4` or `gtk4-layer-shell` (`docs/architecture.md` §3).
 - **Visual rules (`prd.md` §2):** Deep AMOLED `#000000` border-welded fluid surface, off-white `#F2F2F5` typography; avoid neon, gradients, glassmorphism, random decorative dots, thick controls, and generic AI copy.
 - **Hidden on idle & zero polling (`prd.md` §3, §12):** All regions remain hidden (`set_visible(false)` / unmapped) and tick callbacks stop (`ControlFlow::Break`) when settled — `0.0%` idle CPU on Intel HD 520 + 8 GB RAM baseline.
 - **Motion & accessibility (`prd.md` §12, §13):** Support `AnimationMode::{Full, Reduced, Off}`, keyboard-only operation (`↑`, `↓`, `Enter`, `Ctrl+D`, `Esc`), and AT-SPI accessible roles/labels on every interactive widget.
 
 ## Review Focus
 
-1. **Stale `$XDG_RUNTIME_DIR/dots/shell.sock` after `SIGKILL` crash:** Binding the control socket when a dead socket file exists must probe it, unlink if `ECONNREFUSED`, and bind cleanly; if a live `dots-shell` responds to `Ping`, the second daemon exits cleanly rather than panicking (tested in Task 3).
-2. **Malformed `config.toml` or mid-write crash on `state` file:** Invalid config text falls back to `DotsConfig::default()` without panicking, and `FinderState::save_to` writes atomically via sibling `.tmp` + `fs::rename` so favourites/recents cannot be truncated (tested in Task 1).
+1. **Stale `$XDG_RUNTIME_DIR/rivet/shell.sock` after `SIGKILL` crash:** Binding the control socket when a dead socket file exists must probe it, unlink if `ECONNREFUSED`, and bind cleanly; if a live `rivet-shell` responds to `Ping`, the second daemon exits cleanly rather than panicking (tested in Task 3).
+2. **Malformed `config.toml` or mid-write crash on `state` file:** Invalid config text falls back to `RivetConfig::default()` without panicking, and `FinderState::save_to` writes atomically via sibling `.tmp` + `fs::rename` so favourites/recents cannot be truncated (tested in Task 1).
 3. **Rapid re-toggle mid-close & `AnimationMode::{Reduced, Off}`:** Calling `start_open()` while `Closing` reverses smoothly from current spring position/velocity without snapping to `(0, 0)`, while `AnimationMode::Off` reaches settled open/closed state in 1 tick with `0.0` wave amplitude (tested in Task 2).
 4. **Running under headless CI or without Wayland layer-shell support:** `FluidLayerSurface` checks `gtk4_layer_shell::is_supported()` at runtime and falls back to an undecorated `ApplicationWindow` rather than aborting (handled & smoke-tested in Task 4).
 5. **Accidental pointer corner brush & outside-click dismissal on `zwlr-layer-shell-v1`:** `EdgeTrigger` requires pointer dwell for `dwell_ms` (`140 ms` default) and cancels immediately on pointer leave; opening an interactive panel maps a transparent `Layer::Top` `BackdropCatcher` beneath `Layer::Overlay` for reliable click-outside dismissal, and dwell-opened panels auto-retract on pointer-leave unless upgraded to pinned by typing (tested in Tasks 4 & 5).
@@ -30,61 +30,61 @@
 
 ### File Structure Map
 
-- **Modify:** `Cargo.toml` — Workspace manifest (`crates/*`) with shared workspace dependencies; retires root `[package]` in Task 6 once `dots-shell` & `dotsctl` replace `src/`.
-- **Create:** `crates/dots-core/Cargo.toml`, `crates/dots-core/src/lib.rs`
-  - `crates/dots-core/src/config.rs` — `DotsConfig` (`AnimationMode`, `HighContrast`, `ui_scale`, `edge_dwell_ms`), TOML parser with graceful fallback.
-  - `crates/dots-core/src/state.rs` — `FinderState` (`favourites`, `recent`), migrated from `src/state.rs` with atomic temp-file save.
-  - `crates/dots-core/src/fluid.rs` — Pure-Rust 4-edge `AnchorOrigin`, `Spring`, `FluidContour` math & polygon point generator (`ContourPoint`), `AnimationMode` handling (no Cairo/GTK dependency).
-  - `crates/dots-core/src/ipc.rs` — `RegionId`, `IpcRequest`, `IpcResponse` line-delimited JSON codec.
-- **Create:** `crates/dots-services/Cargo.toml`, `crates/dots-services/src/lib.rs`
-  - `crates/dots-services/src/desktop.rs` — Migrated & preserved from `src/desktop.rs` (`AppRecord`, `load_applications`, `load_applications_from`, `search_apps`).
-  - `crates/dots-services/src/ipc_bus.rs` — Tokio Unix domain socket server (`IpcServer` with stale-socket recovery) & client (`send_request`).
-- **Create:** `crates/dots-ui/Cargo.toml`, `crates/dots-ui/src/lib.rs`
-  - `crates/dots-ui/src/tokens.css` — Shared AMOLED/high-contrast CSS tokens.
-  - `crates/dots-ui/src/fluid_surface.rs` — GTK 4 `DrawingArea` rendering `dots_core::fluid::FluidContour` + `gtk4-layer-shell` anchor/fallback helper (`configure_region_window`).
-  - `crates/dots-ui/src/edge_trigger.rs` — Pure dwell timer state machine + 2 px transparent `gtk4-layer-shell` edge activation strip.
+- **Modify:** `Cargo.toml` — Workspace manifest (`crates/*`) with shared workspace dependencies; retires root `[package]` in Task 6 once `rivet-shell` & `rivetctl` replace `src/`.
+- **Create:** `crates/rivet-core/Cargo.toml`, `crates/rivet-core/src/lib.rs`
+  - `crates/rivet-core/src/config.rs` — `RivetConfig` (`AnimationMode`, `HighContrast`, `ui_scale`, `edge_dwell_ms`), TOML parser with graceful fallback.
+  - `crates/rivet-core/src/state.rs` — `FinderState` (`favourites`, `recent`), migrated from `src/state.rs` with atomic temp-file save.
+  - `crates/rivet-core/src/fluid.rs` — Pure-Rust 4-edge `AnchorOrigin`, `Spring`, `FluidContour` math & polygon point generator (`ContourPoint`), `AnimationMode` handling (no Cairo/GTK dependency).
+  - `crates/rivet-core/src/ipc.rs` — `RegionId`, `IpcRequest`, `IpcResponse` line-delimited JSON codec.
+- **Create:** `crates/rivet-services/Cargo.toml`, `crates/rivet-services/src/lib.rs`
+  - `crates/rivet-services/src/desktop.rs` — Migrated & preserved from `src/desktop.rs` (`AppRecord`, `load_applications`, `load_applications_from`, `search_apps`).
+  - `crates/rivet-services/src/ipc_bus.rs` — Tokio Unix domain socket server (`IpcServer` with stale-socket recovery) & client (`send_request`).
+- **Create:** `crates/rivet-ui/Cargo.toml`, `crates/rivet-ui/src/lib.rs`
+  - `crates/rivet-ui/src/tokens.css` — Shared AMOLED/high-contrast CSS tokens.
+  - `crates/rivet-ui/src/fluid_surface.rs` — GTK 4 `DrawingArea` rendering `rivet_core::fluid::FluidContour` + `gtk4-layer-shell` anchor/fallback helper (`configure_region_window`).
+  - `crates/rivet-ui/src/edge_trigger.rs` — Pure dwell timer state machine + 2 px transparent `gtk4-layer-shell` edge activation strip.
 - **Create:** `crates/app-finder/Cargo.toml`, `crates/app-finder/src/lib.rs`, `crates/app-finder/src/style.css` — `AppFinderController` reusable bottom-left layer-shell component with AT-SPI roles/labels + optional standalone dev binary (`crates/app-finder/src/main.rs`).
-- **Create:** `crates/shell/Cargo.toml`, `crates/shell/src/main.rs` (`dots-shell` binary), `crates/shell/src/bin/dotsctl.rs` (`dotsctl` CLI binary).
-- **Modify:** `config/hyprland-application-finder.lua`, `README.md`, `scripts/verify-phase1.sh` — Updated Hyprland `exec-once = dots-shell` + `dotsctl toggle app-finder` bind (no hardcoded pixel window rule needed!).
+- **Create:** `crates/shell/Cargo.toml`, `crates/shell/src/main.rs` (`rivet-shell` binary), `crates/shell/src/bin/rivetctl.rs` (`rivetctl` CLI binary).
+- **Modify:** `config/hyprland-application-finder.lua`, `README.md`, `scripts/verify-phase1.sh` — Updated Hyprland `exec-once = rivet-shell` + `rivetctl toggle app-finder` bind (no hardcoded pixel window rule needed!).
 
 ---
 
-### Task 1: Workspace Bootstrap & `dots-core` (Config, Atomic State, IPC Codec)
+### Task 1: Workspace Bootstrap & `rivet-core` (Config, Atomic State, IPC Codec)
 
 **Files:**
 - Modify: `Cargo.toml`
-- Create: `crates/dots-core/Cargo.toml`
-- Create: `crates/dots-core/src/lib.rs`
-- Create: `crates/dots-core/src/config.rs`
-- Create: `crates/dots-core/src/state.rs`
-- Create: `crates/dots-core/src/ipc.rs`
+- Create: `crates/rivet-core/Cargo.toml`
+- Create: `crates/rivet-core/src/lib.rs`
+- Create: `crates/rivet-core/src/config.rs`
+- Create: `crates/rivet-core/src/state.rs`
+- Create: `crates/rivet-core/src/ipc.rs`
 
 **Interfaces:**
 - Consumes: none (foundation crate; zero GTK dependency).
 - Produces:
-  - `dots_core::config::{AnimationMode, DotsConfig}` with `DotsConfig::parse_or_default(toml_str: &str) -> (DotsConfig, Option<String>)` and `DotsConfig::load() -> DotsConfig`
-  - `dots_core::state::FinderState` (`load()`, `load_from(&Path)`, `save()`, `save_to(&Path)`, `is_favourite(&str) -> bool`, `toggle_favourite(&str) -> bool`, `record_launch(&str)`)
-  - `dots_core::ipc::{RegionId, IpcRequest, IpcResponse, encode_line, decode_line}`
+  - `rivet_core::config::{AnimationMode, RivetConfig}` with `RivetConfig::parse_or_default(toml_str: &str) -> (RivetConfig, Option<String>)` and `RivetConfig::load() -> RivetConfig`
+  - `rivet_core::state::FinderState` (`load()`, `load_from(&Path)`, `save()`, `save_to(&Path)`, `is_favourite(&str) -> bool`, `toggle_favourite(&str) -> bool`, `record_launch(&str)`)
+  - `rivet_core::ipc::{RegionId, IpcRequest, IpcResponse, encode_line, decode_line}`
 
-- [ ] **Step 1: Add `[workspace]` section to `Cargo.toml` and scaffold `crates/dots-core` with failing unit tests**
+- [ ] **Step 1: Add `[workspace]` section to `Cargo.toml` and scaffold `crates/rivet-core` with failing unit tests**
 
-Add `[workspace]` (`members = ["crates/dots-core"]`, `[workspace.dependencies]` for `serde = { version = "1", features = ["derive"] }`, `serde_json = "1"`, `toml = "0.8"`) to `Cargo.toml`. Create `crates/dots-core/src/{lib.rs,config.rs,state.rs,ipc.rs}` with tests:
+Add `[workspace]` (`members = ["crates/rivet-core"]`, `[workspace.dependencies]` for `serde = { version = "1", features = ["derive"] }`, `serde_json = "1"`, `toml = "0.8"`) to `Cargo.toml`. Create `crates/rivet-core/src/{lib.rs,config.rs,state.rs,ipc.rs}` with tests:
 
 ```rust
-// crates/dots-core/src/config.rs
+// crates/rivet-core/src/config.rs
 #[test]
 fn malformed_toml_falls_back_to_defaults_with_warning() {
-    let (cfg, warn) = DotsConfig::parse_or_default("animation_mode = [broken");
+    let (cfg, warn) = RivetConfig::parse_or_default("animation_mode = [broken");
     assert_eq!(cfg.animation_mode, AnimationMode::Full);
     assert_eq!(cfg.edge_dwell_ms, 140);
     assert!(!cfg.high_contrast);
     assert!(warn.is_some());
 }
 
-// crates/dots-core/src/state.rs
+// crates/rivet-core/src/state.rs
 #[test]
 fn atomic_save_leaves_no_tmp_file_and_preserves_round_trip() {
-    let dir = std::env::temp_dir().join("dots-core-atomic-state-test");
+    let dir = std::env::temp_dir().join("rivet-core-atomic-state-test");
     let path = dir.join("finder-state");
     let mut state = FinderState::default();
     state.toggle_favourite("kitty.desktop");
@@ -95,7 +95,7 @@ fn atomic_save_leaves_no_tmp_file_and_preserves_round_trip() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-// crates/dots-core/src/ipc.rs
+// crates/rivet-core/src/ipc.rs
 #[test]
 fn ipc_request_and_response_round_trip_single_json_line() {
     let line = encode_line(&IpcRequest::ToggleRegion(RegionId::AppFinder)).unwrap();
@@ -105,9 +105,9 @@ fn ipc_request_and_response_round_trip_single_json_line() {
 }
 ```
 
-- [ ] **Step 2: Run `cargo test -p dots-core` to verify failure**
+- [ ] **Step 2: Run `cargo test -p rivet-core` to verify failure**
 
-Run: `cargo test -p dots-core`
+Run: `cargo test -p rivet-core`
 Expected: FAIL (unimplemented structs/functions).
 
 - [ ] **Step 3: Implement `config.rs`, `state.rs` (migrating all 3 existing tests from `src/state.rs` + atomic `.tmp` + `fs::rename`), and `ipc.rs`**
@@ -116,30 +116,30 @@ Expected: FAIL (unimplemented structs/functions).
 `IpcRequest` variants: `Ping`, `Status`, `ToggleRegion(RegionId)`, `OpenRegion(RegionId)`, `CloseRegion(RegionId)`, `CloseAll`, `ReloadConfig`.  
 `IpcResponse` variants: `Pong`, `Ok`, `Status { visible_regions: Vec<RegionId> }`, `Error { message: String }`.
 
-- [ ] **Step 4: Run tests to verify `dots-core` passes**
+- [ ] **Step 4: Run tests to verify `rivet-core` passes**
 
-Run: `cargo test -p dots-core`
+Run: `cargo test -p rivet-core`
 Expected: PASS (6 tests passed, 0 warnings).
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add Cargo.toml Cargo.lock crates/dots-core
+git add Cargo.toml Cargo.lock crates/rivet-core
 git commit -m "feat(core): bootstrap workspace with config, atomic state, and IPC codec"
 ```
 
 ---
 
-### Task 2: Pure-Rust 4-Edge `FluidContour` Physics Engine in `dots-core`
+### Task 2: Pure-Rust 4-Edge `FluidContour` Physics Engine in `rivet-core`
 
 **Files:**
-- Create: `crates/dots-core/src/fluid.rs`
-- Modify: `crates/dots-core/src/lib.rs`
+- Create: `crates/rivet-core/src/fluid.rs`
+- Modify: `crates/rivet-core/src/lib.rs`
 
 **Interfaces:**
-- Consumes: `dots_core::config::AnimationMode`
+- Consumes: `rivet_core::config::AnimationMode`
 - Produces:
-  - `dots_core::fluid::{AnchorOrigin, ContourMode, ContourPoint, FluidSpec, FluidContour}`
+  - `rivet_core::fluid::{AnchorOrigin, ContourMode, ContourPoint, FluidSpec, FluidContour}`
   - `AnchorOrigin`: `BottomLeft | BottomCenter | BottomRight | TopCenter`
   - `FluidContour::new(spec: FluidSpec) -> Self`
   - `FluidContour::start_open(&mut self, anim: AnimationMode)`
@@ -198,54 +198,54 @@ fn all_four_anchors_weld_cleanly_to_their_screen_edges() {
 }
 ```
 
-- [ ] **Step 2: Run `cargo test -p dots-core fluid` to verify failure**
+- [ ] **Step 2: Run `cargo test -p rivet-core fluid` to verify failure**
 
-Run: `cargo test -p dots-core fluid`
+Run: `cargo test -p rivet-core fluid`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement `FluidContour` in `crates/dots-core/src/fluid.rs`**
+- [ ] **Step 3: Implement `FluidContour` in `crates/rivet-core/src/fluid.rs`**
 
 Extract the spring & continuous arc-length traveling-wave physics from `src/fluid.rs`, parameterizing polygon generation across `BottomLeft` (free top + right edges, 1 rounded corner), `BottomRight` (free top + left edges, 1 rounded corner), `BottomCenter` (free left + top + right edges, 2 rounded top corners), and `TopCenter` (free left + bottom + right edges, 2 rounded bottom corners). In `AnimationMode::Reduced`, set `wave_amp = 0.0` and animate linear/critically-damped opacity over `140 ms` at full target bounds.
 
 - [ ] **Step 4: Run tests to verify `FluidContour` passes**
 
-Run: `cargo test -p dots-core`
-Expected: PASS (all `dots-core` tests including `bounded_radius` pass).
+Run: `cargo test -p rivet-core`
+Expected: PASS (all `rivet-core` tests including `bounded_radius` pass).
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add crates/dots-core
+git add crates/rivet-core
 git commit -m "feat(core): add 4-edge FluidContour physics engine with Reduced/Off motion modes"
 ```
 
 ---
 
-### Task 3: `dots-services` Crate — XDG Desktop Discovery & Resilient Unix IPC Bus
+### Task 3: `rivet-services` Crate — XDG Desktop Discovery & Resilient Unix IPC Bus
 
 **Files:**
 - Modify: `Cargo.toml`
-- Create: `crates/dots-services/Cargo.toml`
-- Create: `crates/dots-services/src/lib.rs`
-- Create: `crates/dots-services/src/desktop.rs`
-- Create: `crates/dots-services/src/ipc_bus.rs`
+- Create: `crates/rivet-services/Cargo.toml`
+- Create: `crates/rivet-services/src/lib.rs`
+- Create: `crates/rivet-services/src/desktop.rs`
+- Create: `crates/rivet-services/src/ipc_bus.rs`
 
 **Interfaces:**
-- Consumes: `dots_core::ipc::{IpcRequest, IpcResponse}`
+- Consumes: `rivet_core::ipc::{IpcRequest, IpcResponse}`
 - Produces:
-  - `dots_services::desktop::{AppRecord, load_applications, load_applications_from, search_apps}`
-  - `dots_services::ipc_bus::{BindOutcome, IpcServer, send_request, default_socket_path}`
+  - `rivet_services::desktop::{AppRecord, load_applications, load_applications_from, search_apps}`
+  - `rivet_services::ipc_bus::{BindOutcome, IpcServer, send_request, default_socket_path}`
   - `BindOutcome`: `Bound(IpcServer) | AlreadyRunning`
   - `IpcServer::bind_or_detect_running(path: &Path) -> io::Result<BindOutcome>`
   - `send_request(path: &Path, req: &IpcRequest) -> io::Result<IpcResponse>`
 
-- [ ] **Step 1: Scaffold `crates/dots-services` (depends on `dots-core` and `tokio`) and write failing IPC stale-socket & round-trip tests**
+- [ ] **Step 1: Scaffold `crates/rivet-services` (depends on `rivet-core` and `tokio`) and write failing IPC stale-socket & round-trip tests**
 
 ```rust
-// crates/dots-services/src/ipc_bus.rs
+// crates/rivet-services/src/ipc_bus.rs
 #[tokio::test]
 async fn recovers_stale_socket_and_detects_live_instance() {
-    let dir = std::env::temp_dir().join(format!("dots-ipc-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rivet-ipc-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let sock = dir.join("shell.sock");
 
@@ -279,49 +279,49 @@ async fn recovers_stale_socket_and_detects_live_instance() {
 }
 ```
 
-- [ ] **Step 2: Run `cargo test -p dots-services` to verify failure**
+- [ ] **Step 2: Run `cargo test -p rivet-services` to verify failure**
 
-Run: `cargo test -p dots-services`
+Run: `cargo test -p rivet-services`
 Expected: FAIL.
 
-- [ ] **Step 3: Migrate `src/desktop.rs` (with its 4 unit tests) into `crates/dots-services/src/desktop.rs` and implement `ipc_bus.rs`**
+- [ ] **Step 3: Migrate `src/desktop.rs` (with its 4 unit tests) into `crates/rivet-services/src/desktop.rs` and implement `ipc_bus.rs`**
 
 In `bind_or_detect_running(path)`: create parent dir (`0o700`); if `path.exists()`, attempt `send_request(path, &IpcRequest::Ping)` with a `150 ms` timeout — if `Ok(IpcResponse::Pong)`, return `Ok(BindOutcome::AlreadyRunning)`; otherwise `fs::remove_file(path)` and bind `tokio::net::UnixListener`.
 
 - [ ] **Step 4: Run tests across workspace**
 
-Run: `cargo test -p dots-core -p dots-services`
+Run: `cargo test -p rivet-core -p rivet-services`
 Expected: PASS (all desktop + IPC + core tests pass with zero GTK dependency).
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add Cargo.toml Cargo.lock crates/dots-services
+git add Cargo.toml Cargo.lock crates/rivet-services
 git commit -m "feat(services): add XDG desktop discovery and Unix IPC bus with stale-socket recovery"
 ```
 
 ---
 
-### Task 4: `dots-ui` Crate — `FluidLayerSurface`, Layer-Shell Fallback & Dwell `EdgeTrigger`
+### Task 4: `rivet-ui` Crate — `FluidLayerSurface`, Layer-Shell Fallback & Dwell `EdgeTrigger`
 
 **Files:**
 - Modify: `Cargo.toml`
-- Create: `crates/dots-ui/Cargo.toml`
-- Create: `crates/dots-ui/src/lib.rs`
-- Create: `crates/dots-ui/src/tokens.css`
-- Create: `crates/dots-ui/src/fluid_surface.rs`
-- Create: `crates/dots-ui/src/edge_trigger.rs`
+- Create: `crates/rivet-ui/Cargo.toml`
+- Create: `crates/rivet-ui/src/lib.rs`
+- Create: `crates/rivet-ui/src/tokens.css`
+- Create: `crates/rivet-ui/src/fluid_surface.rs`
+- Create: `crates/rivet-ui/src/edge_trigger.rs`
 
 **Interfaces:**
-- Consumes: `dots_core::config::{AnimationMode, DotsConfig}`, `dots_core::fluid::{AnchorOrigin, FluidContour, FluidSpec}`
+- Consumes: `rivet_core::config::{AnimationMode, RivetConfig}`, `rivet_core::fluid::{AnchorOrigin, FluidContour, FluidSpec}`
 - Produces:
-  - `dots_ui::tokens::install_base_css(high_contrast: bool)`
-  - `dots_ui::fluid_surface::{FluidWidget, BackdropCatcher, OpenTriggerSource, configure_layer_window, set_target_monitor, LayerKeyboardPolicy}`
-  - `dots_ui::edge_trigger::{DwellGate, spawn_edge_triggers_all_monitors}`
+  - `rivet_ui::tokens::install_base_css(high_contrast: bool)`
+  - `rivet_ui::fluid_surface::{FluidWidget, BackdropCatcher, OpenTriggerSource, configure_layer_window, set_target_monitor, LayerKeyboardPolicy}`
+  - `rivet_ui::edge_trigger::{DwellGate, spawn_edge_triggers_all_monitors}`
 
 - [ ] **Step 1: Verify `gtk4-layer-shell` system library & write failing `DwellGate` unit tests**
 
-Check `pkg-config --exists gtk4-layer-shell` (if missing on host, prompt user once to install `sudo pacman -S gtk4-layer-shell` or gate behind Cargo feature `layer-shell` enabled by default when present — check before building). Write pure-Rust `DwellGate` tests in `crates/dots-ui/src/edge_trigger.rs`:
+Check `pkg-config --exists gtk4-layer-shell` (if missing on host, prompt user once to install `sudo pacman -S gtk4-layer-shell` or gate behind Cargo feature `layer-shell` enabled by default when present — check before building). Write pure-Rust `DwellGate` tests in `crates/rivet-ui/src/edge_trigger.rs`:
 
 ```rust
 #[test]
@@ -335,9 +335,9 @@ fn pointer_leave_cancels_pending_dwell_generation() {
 }
 ```
 
-- [ ] **Step 2: Run `cargo test -p dots-ui` to verify failure**
+- [ ] **Step 2: Run `cargo test -p rivet-ui` to verify failure**
 
-Run: `cargo test -p dots-ui`
+Run: `cargo test -p rivet-ui`
 Expected: FAIL.
 
 - [ ] **Step 3: Implement `FluidWidget`, `configure_layer_window`, `DwellGate` & `spawn_edge_trigger`**
@@ -347,15 +347,15 @@ Expected: FAIL.
 - `BackdropCatcher`: single reusable transparent fullscreen `Layer::Top` (`KeyboardMode::None`) surface mapped on the active monitor immediately below `Layer::Overlay` panels so clicking anywhere outside an open panel reliably invokes `on_dismiss`.
 - `spawn_edge_triggers_all_monitors(app, origin, width, height, dwell_ms, on_activate)`: attaches a 2 px transparent `Layer::Top` `KeyboardMode::None` strip on every monitor in `gdk::Display::monitors()` (watching `items-changed` for monitor hotplug) using `EventControllerMotion` + `DwellGate`.
 
-- [ ] **Step 4: Run `cargo test -p dots-ui` and `cargo check -p dots-ui`**
+- [ ] **Step 4: Run `cargo test -p rivet-ui` and `cargo check -p rivet-ui`**
 
-Run: `cargo test -p dots-ui`
+Run: `cargo test -p rivet-ui`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add Cargo.toml Cargo.lock crates/dots-ui
+git add Cargo.toml Cargo.lock crates/rivet-ui
 git commit -m "feat(ui): add layer-shell FluidWidget, graceful fallback, and dwell EdgeTrigger"
 ```
 
@@ -371,9 +371,9 @@ git commit -m "feat(ui): add layer-shell FluidWidget, graceful fallback, and dwe
 - Create: `crates/app-finder/src/main.rs`
 
 **Interfaces:**
-- Consumes: `dots_core::{config::DotsConfig, fluid::{AnchorOrigin, FluidSpec}, state::FinderState}`, `dots_services::desktop::{AppRecord, load_applications, search_apps}`, `dots_ui::fluid_surface::{FluidWidget, LayerKeyboardPolicy, configure_layer_window}`
+- Consumes: `rivet_core::{config::RivetConfig, fluid::{AnchorOrigin, FluidSpec}, state::FinderState}`, `rivet_services::desktop::{AppRecord, load_applications, search_apps}`, `rivet_ui::fluid_surface::{FluidWidget, LayerKeyboardPolicy, configure_layer_window}`
 - Produces:
-  - `dots_app_finder::AppFinderSurface` with methods `mount(app: &gtk::Application, config: Rc<RefCell<DotsConfig>>, backdrop: BackdropCatcher) -> Self`, `open(&self, source: OpenTriggerSource, monitor: Option<&gtk::gdk::Monitor>)`, `close(&self)`, `toggle(&self, monitor: Option<&gtk::gdk::Monitor>)`, `is_open(&self) -> bool`, `reload_config(&self, cfg: &DotsConfig)`
+  - `rivet_app_finder::AppFinderSurface` with methods `mount(app: &gtk::Application, config: Rc<RefCell<RivetConfig>>, backdrop: BackdropCatcher) -> Self`, `open(&self, source: OpenTriggerSource, monitor: Option<&gtk::gdk::Monitor>)`, `close(&self)`, `toggle(&self, monitor: Option<&gtk::gdk::Monitor>)`, `is_open(&self) -> bool`, `reload_config(&self, cfg: &RivetConfig)`
 
 - [ ] **Step 1: Write unit tests for `AppFinderSurface` view-model section builder (Favourites / Recent / All / Search deduplication)**
 
@@ -389,18 +389,18 @@ fn empty_query_groups_favourites_then_unpinned_recents_then_all() {
 }
 ```
 
-- [ ] **Step 2: Run `cargo test -p dots-app-finder` to verify failure**
+- [ ] **Step 2: Run `cargo test -p rivet-app-finder` to verify failure**
 
-Run: `cargo test -p dots-app-finder`
+Run: `cargo test -p rivet-app-finder`
 Expected: FAIL.
 
 - [ ] **Step 3: Implement `AppFinderSurface` in `crates/app-finder/src/lib.rs` and standalone dev runner in `src/main.rs`**
 
-Port UI from `src/ui.rs` + `src/style.css` onto `FluidWidget` + `configure_layer_window(..., AnchorOrigin::BottomLeft, LayerKeyboardPolicy::ExclusiveWhenOpen, "dots-app-finder")`. Add AT-SPI properties (`update_property(&[gtk::accessible::Property::Label(...)])`) to the search entry, list box, and pin/unpin star buttons. Wire `BackdropCatcher` for click-outside dismissal, and when opened with `OpenTriggerSource::EdgeDwell`, auto-retract `350 ms` after pointer leave unless the user types into Search (which pins the session open).
+Port UI from `src/ui.rs` + `src/style.css` onto `FluidWidget` + `configure_layer_window(..., AnchorOrigin::BottomLeft, LayerKeyboardPolicy::ExclusiveWhenOpen, "rivet-app-finder")`. Add AT-SPI properties (`update_property(&[gtk::accessible::Property::Label(...)])`) to the search entry, list box, and pin/unpin star buttons. Wire `BackdropCatcher` for click-outside dismissal, and when opened with `OpenTriggerSource::EdgeDwell`, auto-retract `350 ms` after pointer leave unless the user types into Search (which pins the session open).
 
-- [ ] **Step 4: Run `cargo test -p dots-app-finder`**
+- [ ] **Step 4: Run `cargo test -p rivet-app-finder`**
 
-Run: `cargo test -p dots-app-finder`
+Run: `cargo test -p rivet-app-finder`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -412,27 +412,27 @@ git commit -m "feat(app-finder): extract layer-shell AppFinderSurface crate with
 
 ---
 
-### Task 6: `dots-shell` Resident Daemon, `dotsctl` Fast CLI & Hyprland Integration Cleanup
+### Task 6: `rivet-shell` Resident Daemon, `rivetctl` Fast CLI & Hyprland Integration Cleanup
 
 **Files:**
 - Modify: `Cargo.toml` (remove legacy root `[package]` and `src/`, making root a pure workspace)
 - Delete: `src/main.rs`, `src/ui.rs`, `src/fluid.rs`, `src/desktop.rs`, `src/state.rs`, `src/style.css`
 - Create: `crates/shell/Cargo.toml`
-- Create: `crates/shell/src/main.rs` (`dots-shell` binary, plus backward-compat `dots` alias/subcommand)
-- Create: `crates/shell/src/bin/dotsctl.rs` (`dotsctl` CLI binary)
+- Create: `crates/shell/src/main.rs` (`rivet-shell` binary, plus backward-compat `dots` alias/subcommand)
+- Create: `crates/shell/src/bin/rivetctl.rs` (`rivetctl` CLI binary)
 - Modify: `config/hyprland-application-finder.lua`
 - Modify: `README.md`
 
 **Interfaces:**
-- Consumes: `dots_core::{config::DotsConfig, ipc::{IpcRequest, IpcResponse, RegionId}}`, `dots_services::ipc_bus::{BindOutcome, IpcServer, default_socket_path, send_request}`, `dots_ui::{edge_trigger::spawn_edge_triggers_all_monitors, fluid_surface::{BackdropCatcher, OpenTriggerSource}, tokens::install_base_css}`, `dots_app_finder::AppFinderSurface`
+- Consumes: `rivet_core::{config::RivetConfig, ipc::{IpcRequest, IpcResponse, RegionId}}`, `rivet_services::ipc_bus::{BindOutcome, IpcServer, default_socket_path, send_request}`, `rivet_ui::{edge_trigger::spawn_edge_triggers_all_monitors, fluid_surface::{BackdropCatcher, OpenTriggerSource}, tokens::install_base_css}`, `rivet_app_finder::AppFinderSurface`
 - Produces:
-  - Installed binaries: `dots-shell` and `dotsctl` (`dotsctl toggle app-finder`, `dotsctl open app-finder`, `dotsctl close-all`, `dotsctl status`, `dotsctl ping`, `dotsctl reload`)
+  - Installed binaries: `rivet-shell` and `rivetctl` (`rivetctl toggle app-finder`, `rivetctl open app-finder`, `rivetctl close-all`, `rivetctl status`, `rivetctl ping`, `rivetctl reload`)
 
 - [ ] **Step 1: Write CLI argument parser & IPC integration test in `crates/shell`**
 
 ```rust
 #[test]
-fn parses_dotsctl_subcommands() {
+fn parses_rivetctl_subcommands() {
     assert_eq!(
         parse_cli_args(&["toggle", "app-finder"]).unwrap(),
         IpcRequest::ToggleRegion(RegionId::AppFinder)
@@ -442,25 +442,25 @@ fn parses_dotsctl_subcommands() {
 }
 ```
 
-- [ ] **Step 2: Run `cargo test -p dots-shell` to verify failure**
+- [ ] **Step 2: Run `cargo test -p rivet-shell` to verify failure**
 
-Run: `cargo test -p dots-shell`
+Run: `cargo test -p rivet-shell`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement `dots-shell` and `dotsctl`, remove legacy root `src/`, and update `config/hyprland-application-finder.lua` + `README.md`**
+- [ ] **Step 3: Implement `rivet-shell` and `rivetctl`, remove legacy root `src/`, and update `config/hyprland-application-finder.lua` + `README.md`**
 
-- `dots-shell`: starts a background single-threaded Tokio runtime running `IpcServer::bind_or_detect_running` and forwards incoming `IpcRequest`s over `glib::MainContext::default().spawn_local` / `async_channel` to the GTK 4 main thread, where `AppFinderSurface` and the bottom-left `spawn_edge_trigger` (`140×2 px`, `140 ms` dwell) live.
-- `dotsctl`: pure Tokio/std Unix socket client (zero GTK link!) — if `dots-shell` is not running when `dotsctl toggle ...` is invoked, auto-spawns `dots-shell` detached, waits up to `800 ms` for `Ping -> Pong`, and delivers the toggle request so keybinds work even without `exec-once`!
-- Update `config/hyprland-application-finder.lua` to use `dotsctl toggle app-finder` and `exec-once` `dots-shell` (removing obsolete floating pixel coordinates).
+- `rivet-shell`: starts a background single-threaded Tokio runtime running `IpcServer::bind_or_detect_running` and forwards incoming `IpcRequest`s over `glib::MainContext::default().spawn_local` / `async_channel` to the GTK 4 main thread, where `AppFinderSurface` and the bottom-left `spawn_edge_trigger` (`140×2 px`, `140 ms` dwell) live.
+- `rivetctl`: pure Tokio/std Unix socket client (zero GTK link!) — if `rivet-shell` is not running when `rivetctl toggle ...` is invoked, auto-spawns `rivet-shell` detached, waits up to `800 ms` for `Ping -> Pong`, and delivers the toggle request so keybinds work even without `exec-once`!
+- Update `config/hyprland-application-finder.lua` to use `rivetctl toggle app-finder` and `exec-once` `rivet-shell` (removing obsolete floating pixel coordinates).
 
 - [ ] **Step 4: Run full workspace verification**
 
 Run: `WAYLAND_DISPLAY="" cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings && cargo build --workspace --release`
-Expected: PASS (all unit & async IPC tests pass headlessly; clippy reports 0 warnings; `target/release/dots-shell` and `target/release/dotsctl` build cleanly).
+Expected: PASS (all unit & async IPC tests pass headlessly; clippy reports 0 warnings; `target/release/rivet-shell` and `target/release/rivetctl` build cleanly).
 
 - [ ] **Step 5: Commit**
 
 ```bash
 git add -A
-git commit -m "feat(shell): ship dots-shell layer-shell host and dotsctl sub-millisecond IPC CLI"
+git commit -m "feat(shell): ship rivet-shell layer-shell host and rivetctl sub-millisecond IPC CLI"
 ```

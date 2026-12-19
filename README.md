@@ -1,18 +1,18 @@
-# Dots
+# Rivet
 
-Dots is a custom Linux desktop shell built in Rust for Hyprland, guided by one rule:
+Rivet is a custom Linux desktop shell built in Rust for Hyprland, guided by one rule:
 
 > **Appear with purpose. Disappear with grace.**
 
-See [`prd.md`](prd.md) for the product specification, [`docs/architecture.md`](docs/architecture.md) for the system architecture, and [`docs/plans/2026-12-19-dots-master-roadmap.md`](docs/plans/2026-12-19-dots-master-roadmap.md) for the 8-phase build roadmap.
+See [`prd.md`](prd.md) for the product specification, [`docs/architecture.md`](docs/architecture.md) for the system architecture, and [`docs/plans/2026-12-19-rivet-master-roadmap.md`](docs/plans/2026-12-19-rivet-master-roadmap.md) for the 8-phase build roadmap.
 
 ## Workspace layout
 
-- `crates/dots-core` — Pure-Rust configuration, atomic state persistence, IPC codec, and 4-edge `FluidContour` spring/wave physics (zero GTK dependency).
-- `crates/dots-services` — Headless async services: XDG `.desktop` discovery & ranked search, resilient Unix-socket IPC bus (zero GTK dependency).
-- `crates/dots-ui` — Shared GTK 4 fluid surface widget, `gtk4-layer-shell` anchoring (optional `layer-shell` feature with graceful fallback), click-outside `BackdropCatcher`, and dwell `EdgeTrigger`.
+- `crates/rivet-core` — Pure-Rust configuration, atomic state persistence, IPC codec, and 4-edge `FluidContour` spring/wave physics (zero GTK dependency).
+- `crates/rivet-services` — Headless async services: XDG `.desktop` discovery & ranked search, resilient Unix-socket IPC bus (zero GTK dependency).
+- `crates/rivet-ui` — Shared GTK 4 fluid surface widget, `gtk4-layer-shell` anchoring (optional `layer-shell` feature with graceful fallback), click-outside `BackdropCatcher`, and dwell `EdgeTrigger`.
 - `crates/app-finder` — Bottom-left Application Finder (`AppFinderSurface`) with Favourites, Recent, All, ranked search, and AT-SPI accessibility labels.
-- `crates/shell` — Resident `dots-shell` daemon and sub-millisecond `dotsctl` IPC CLI.
+- `crates/shell` — Resident `rivet-shell` daemon and sub-millisecond `rivetctl` IPC CLI.
 
 ## Build & Run
 
@@ -24,13 +24,13 @@ cargo install --path crates/shell
 cargo install --path crates/shell --features layer-shell
 ```
 
-Run the resident shell or trigger the Application Finder directly (`dotsctl` auto-starts `dots-shell` if not yet running):
+Run the resident shell or trigger the Application Finder directly (`rivetctl` auto-starts `rivet-shell` if not yet running):
 
 ```sh
-dotsctl toggle app-finder
-dotsctl status
-dotsctl close-all
-dotsctl reload
+rivetctl toggle app-finder
+rivetctl status
+rivetctl close-all
+rivetctl reload
 ```
 
 Bind `Super+Shift+A` in Hyprland using [`config/hyprland-application-finder.lua`](config/hyprland-application-finder.lua).

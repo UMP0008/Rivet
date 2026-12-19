@@ -1,14 +1,14 @@
-use dots_app_finder::AppFinderSurface;
-use dots_core::config::DotsConfig;
-use dots_ui::fluid_surface::BackdropCatcher;
-use dots_ui::tokens::install_base_css;
+use rivet_app_finder::AppFinderSurface;
+use rivet_core::config::RivetConfig;
+use rivet_ui::fluid_surface::BackdropCatcher;
+use rivet_ui::tokens::install_base_css;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::Application;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-const APP_ID: &str = "dev.dots.ApplicationFinder";
+const APP_ID: &str = "dev.rivet.ApplicationFinder";
 
 fn main() -> glib::ExitCode {
     let application = Application::builder().application_id(APP_ID).build();
@@ -20,7 +20,7 @@ fn main() -> glib::ExitCode {
             return;
         }
         let _hold = Box::leak(Box::new(app.hold()));
-        let cfg = Rc::new(RefCell::new(DotsConfig::load()));
+        let cfg = Rc::new(RefCell::new(RivetConfig::load()));
         install_base_css(cfg.borrow().high_contrast);
         let backdrop = BackdropCatcher::new(app);
         let finder = AppFinderSurface::mount(app, cfg, backdrop);
