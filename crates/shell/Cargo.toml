@@ -5,7 +5,7 @@ edition = "2024"
 license = "MIT"
 
 [features]
-default = []
+default = ["layer-shell"]
 layer-shell = ["dots-ui/layer-shell", "dots-app-finder/layer-shell"]
 
 [[bin]]

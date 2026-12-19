@@ -148,7 +148,7 @@ fn main() -> glib::ExitCode {
             app,
             AnchorOrigin::BottomLeft,
             140,
-            2,
+            4,
             dwell_ms,
             Rc::new(move |monitor| {
                 if !finder_for_edge.is_open() {

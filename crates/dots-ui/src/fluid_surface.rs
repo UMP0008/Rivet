@@ -241,6 +241,12 @@ impl BackdropCatcher {
             .build();
         window.add_css_class("dots-backdrop");
 
+        let filler = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        filler.set_hexpand(true);
+        filler.set_vexpand(true);
+        filler.add_css_class("dots-backdrop");
+        window.set_child(Some(&filler));
+
         #[cfg(feature = "layer-shell")]
         {
             use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
@@ -278,7 +284,7 @@ impl BackdropCatcher {
             use gtk4_layer_shell::LayerShell;
             if gtk4_layer_shell::is_supported() && self.window.is_layer_window() {
                 self.window.set_monitor(monitor);
-                self.window.set_visible(true);
+                self.window.present();
             }
         }
         #[cfg(not(feature = "layer-shell"))]

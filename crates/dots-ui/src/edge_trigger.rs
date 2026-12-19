@@ -130,8 +130,14 @@ fn build_trigger_window(
         .decorated(false)
         .build();
     win.add_css_class("dots-edge-trigger");
+
+    let strip = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    strip.set_size_request(width, height);
+    strip.add_css_class("dots-edge-trigger");
+    win.set_child(Some(&strip));
+
     win.init_layer_shell();
-    win.set_layer(Layer::Top);
+    win.set_layer(Layer::Overlay);
     win.set_exclusive_zone(0);
     win.set_keyboard_mode(KeyboardMode::None);
     win.set_monitor(Some(&monitor));
