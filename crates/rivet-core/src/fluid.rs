@@ -202,7 +202,7 @@ impl FluidContour {
                 }
                 let coverage =
                     (self.width.pos / self.spec.target_w).min(self.height.pos / self.spec.target_h);
-                ((coverage - 0.55) / 0.35).clamp(0.0, 1.0)
+                ((coverage - 0.72) / 0.28).clamp(0.0, 1.0)
             }
         }
     }
@@ -297,13 +297,31 @@ impl FluidContour {
                 true
             }
             ContourMode::Closing => {
-                self.width.step(0.0, 290.0, 30.0, dt);
-                self.height.step(0.0, 320.0, 34.0, dt);
-                self.radius.step(140.0, 240.0, 28.0, dt);
-                self.wave_amp *= (-10.0 * dt).exp();
-                self.wave_phase += 12.0 * dt;
+                // Exact staged mirror of Opening: pull back fluidly into the screen corner
+                // without cutting off mid-flight.
+                let (tw, th, tr, kw, kh, damp) = if self.elapsed < 0.055 {
+                    (target_w * 0.88, target_h * 0.55, 90.0, 290.0, 220.0, 28.0)
+                } else if self.elapsed < 0.11 {
+                    (target_w * 0.65, target_h * 0.22, 120.0, 220.0, 130.0, 25.0)
+                } else {
+                    (0.0, 0.0, 140.0, 340.0, 320.0, 32.0)
+                };
 
-                if self.elapsed > 0.22 || (self.width.pos < 2.0 && self.height.pos < 2.0) {
+                let prev_vw = self.width.vel;
+                let prev_vh = self.height.vel;
+                self.width.step(tw, kw, damp, dt);
+                self.height.step(th, kh, damp, dt);
+                self.radius.step(tr, 290.0, 30.0, dt);
+
+                let accel_mag = ((self.width.vel - prev_vw).abs()
+                    + (self.height.vel - prev_vh).abs())
+                    * 0.00022;
+                self.wave_amp = (self.wave_amp + accel_mag).min(1.6);
+                self.wave_amp *= (-8.5 * dt).exp();
+                self.wave_phase += 11.0 * dt;
+                self.ripple_bias = self.width.pos.clamp(0.0, 18.0) * 0.015;
+
+                if (self.width.pos < 1.5 && self.height.pos < 1.5) || self.elapsed > 0.72 {
                     self.width = Spring::new(0.0);
                     self.height = Spring::new(0.0);
                     self.wave_amp = 0.0;

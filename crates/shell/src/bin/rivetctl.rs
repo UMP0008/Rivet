@@ -8,6 +8,7 @@ fn parse_region(name: &str) -> Result<RegionId, String> {
     match name {
         "app-finder" | "finder" => Ok(RegionId::AppFinder),
         "dynamic-island" | "island" => Ok(RegionId::DynamicIsland),
+        "wallpaper" | "wallpapers" | "wallpaper-switcher" => Ok(RegionId::WallpaperSwitcher),
         "dock" => Ok(RegionId::Dock),
         "system-controls" | "controls" => Ok(RegionId::SystemControls),
         "overview" => Ok(RegionId::Overview),
@@ -24,8 +25,56 @@ pub fn parse_cli_args(args: &[&str]) -> Result<IpcRequest, String> {
         ["toggle", region] => Ok(IpcRequest::ToggleRegion(parse_region(region)?)),
         ["open", region] => Ok(IpcRequest::OpenRegion(parse_region(region)?)),
         ["close", region] => Ok(IpcRequest::CloseRegion(parse_region(region)?)),
+        ["notify", "--app", app, summary] => Ok(IpcRequest::Notify {
+            app_name: (*app).into(),
+            summary: (*summary).into(),
+            body: String::new(),
+        }),
+        ["notify", "--app", app, summary, body] => Ok(IpcRequest::Notify {
+            app_name: (*app).into(),
+            summary: (*summary).into(),
+            body: (*body).into(),
+        }),
+        ["notify", summary] => Ok(IpcRequest::Notify {
+            app_name: "Rivet".into(),
+            summary: (*summary).into(),
+            body: String::new(),
+        }),
+        ["notify", summary, body] => Ok(IpcRequest::Notify {
+            app_name: "Rivet".into(),
+            summary: (*summary).into(),
+            body: (*body).into(),
+        }),
+        ["island", "charge", pct] => {
+            let percent = pct
+                .parse::<u8>()
+                .map_err(|_| format!("invalid battery percent '{pct}' (expected 0..=100)"))?;
+            Ok(IpcRequest::IslandCharge {
+                percent: percent.min(100),
+                plugged: true,
+            })
+        }
+        ["island", "workspace", id_str] => {
+            let id = id_str.parse::<i32>().unwrap_or(0);
+            Ok(IpcRequest::IslandWorkspace {
+                id,
+                name: (*id_str).into(),
+            })
+        }
+        ["island", "workspace", id_str, name] => {
+            let id = id_str.parse::<i32>().unwrap_or(0);
+            Ok(IpcRequest::IslandWorkspace {
+                id,
+                name: (*name).into(),
+            })
+        }
+        ["island", "media", title, artist] => Ok(IpcRequest::IslandMedia {
+            title: (*title).into(),
+            artist: (*artist).into(),
+        }),
+        ["island", "clear"] => Ok(IpcRequest::IslandClear),
         _ => Err(
-            "usage: rivetctl <ping|status|close-all|reload|toggle <region>|open <region>|close <region>>"
+            "usage: rivetctl <ping|status|close-all|reload|toggle <region>|open <region>|close <region>|notify <summary> [body]|island <charge <pct>|workspace <id> [name]|media <title> <artist>|clear>>"
                 .into(),
         ),
     }
@@ -54,7 +103,12 @@ async fn send_with_autostart(path: &Path, req: &IpcRequest) -> Result<IpcRespons
 
     if matches!(
         req,
-        IpcRequest::ToggleRegion(_) | IpcRequest::OpenRegion(_)
+        IpcRequest::ToggleRegion(_)
+            | IpcRequest::OpenRegion(_)
+            | IpcRequest::Notify { .. }
+            | IpcRequest::IslandWorkspace { .. }
+            | IpcRequest::IslandCharge { .. }
+            | IpcRequest::IslandMedia { .. }
     ) {
         spawn_shell_detached().map_err(|err| format!("failed to launch rivet-shell: {err}"))?;
         for _ in 0..16 {
@@ -120,6 +174,43 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_island_and_notify_subcommands() {
+        assert_eq!(
+            parse_cli_args(&["notify", "Build", "Passed"]).unwrap(),
+            IpcRequest::Notify {
+                app_name: "Rivet".into(),
+                summary: "Build".into(),
+                body: "Passed".into(),
+            }
+        );
+        assert_eq!(
+            parse_cli_args(&["island", "charge", "72"]).unwrap(),
+            IpcRequest::IslandCharge {
+                percent: 72,
+                plugged: true,
+            }
+        );
+        assert_eq!(
+            parse_cli_args(&["island", "workspace", "3"]).unwrap(),
+            IpcRequest::IslandWorkspace {
+                id: 3,
+                name: "3".into(),
+            }
+        );
+        assert_eq!(
+            parse_cli_args(&["island", "media", "Softly", "Karan Aujla"]).unwrap(),
+            IpcRequest::IslandMedia {
+                title: "Softly".into(),
+                artist: "Karan Aujla".into(),
+            }
+        );
+        assert_eq!(
+            parse_cli_args(&["island", "clear"]).unwrap(),
+            IpcRequest::IslandClear
+        );
+    }
 
     #[test]
     fn parses_rivetctl_subcommands() {

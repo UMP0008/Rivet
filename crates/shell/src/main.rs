@@ -1,14 +1,25 @@
+use gtk::Application;
+use gtk::glib;
+use gtk::prelude::*;
 use rivet_app_finder::AppFinderSurface;
 use rivet_core::config::RivetConfig;
 use rivet_core::fluid::AnchorOrigin;
 use rivet_core::ipc::{IpcRequest, IpcResponse, RegionId};
+use rivet_core::state::ThemeState;
+use rivet_dynamic_island::DynamicIslandSurface;
+use rivet_wallpaper_switcher::WallpaperSwitcherSurface;
+use rivet_services::audio_viz::spawn_audio_visualizer;
+use rivet_services::compositor::{CompositorEvent, HyprlandBackend};
+use rivet_services::connectivity::{ConnectivityEvent, spawn_connectivity_watcher};
 use rivet_services::ipc_bus::{BindOutcome, IpcServer, default_socket_path};
+use rivet_services::lyrics::fetch_synced_lyrics;
+use rivet_services::media::{MediaCommand, MediaPlaybackStatus, spawn_mpris_watcher};
+use rivet_services::notifications::{NotificationServerStatus, spawn_notification_server};
+use rivet_services::osd::{OsdEvent, OsdKind, spawn_osd_watchers};
+use rivet_services::power::{PowerEvent, spawn_upower_watcher};
 use rivet_ui::edge_trigger::spawn_edge_triggers_all_monitors;
 use rivet_ui::fluid_surface::{BackdropCatcher, OpenTriggerSource};
-use rivet_ui::tokens::install_base_css;
-use gtk::glib;
-use gtk::prelude::*;
-use gtk::Application;
+use rivet_ui::tokens::{install_accent_css, install_base_css};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -18,10 +29,20 @@ struct ShellState {
     app: Application,
     config: Rc<RefCell<RivetConfig>>,
     app_finder: AppFinderSurface,
+    dynamic_island: DynamicIslandSurface,
+    wallpaper_switcher: WallpaperSwitcherSurface,
 }
 
 thread_local! {
     static SHELL: RefCell<Option<ShellState>> = const { RefCell::new(None) };
+}
+
+fn with_island(f: impl FnOnce(&DynamicIslandSurface)) {
+    SHELL.with(|cell| {
+        if let Some(shell) = cell.borrow().as_ref() {
+            f(&shell.dynamic_island);
+        }
+    });
 }
 
 fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
@@ -40,6 +61,12 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 if shell.app_finder.is_open() {
                     visible_regions.push(RegionId::AppFinder);
                 }
+                if shell.dynamic_island.is_active() {
+                    visible_regions.push(RegionId::DynamicIsland);
+                }
+                if shell.wallpaper_switcher.is_open() {
+                    visible_regions.push(RegionId::WallpaperSwitcher);
+                }
                 IpcResponse::Status { visible_regions }
             }
             IpcRequest::ToggleRegion(RegionId::AppFinder) => {
@@ -54,15 +81,61 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 shell.app_finder.close();
                 IpcResponse::Ok
             }
+            IpcRequest::ToggleRegion(RegionId::WallpaperSwitcher) => {
+                shell.wallpaper_switcher.toggle(None);
+                IpcResponse::Ok
+            }
+            IpcRequest::OpenRegion(RegionId::WallpaperSwitcher) => {
+                shell.wallpaper_switcher.open(None);
+                IpcResponse::Ok
+            }
+            IpcRequest::CloseRegion(RegionId::WallpaperSwitcher) => {
+                shell.wallpaper_switcher.close();
+                IpcResponse::Ok
+            }
+            IpcRequest::CloseRegion(RegionId::DynamicIsland) => {
+                shell.dynamic_island.clear();
+                IpcResponse::Ok
+            }
             IpcRequest::CloseAll => {
                 shell.app_finder.close();
+                shell.wallpaper_switcher.close();
+                shell.dynamic_island.clear();
                 IpcResponse::Ok
             }
             IpcRequest::ReloadConfig => {
                 let fresh = RivetConfig::load();
                 install_base_css(fresh.high_contrast);
                 shell.app_finder.reload_config(&fresh);
+                shell.dynamic_island.reload_config(&fresh);
+                shell.wallpaper_switcher.reload_config(&fresh);
                 *shell.config.borrow_mut() = fresh;
+                IpcResponse::Ok
+            }
+            IpcRequest::Notify {
+                app_name,
+                summary,
+                body,
+            } => {
+                shell
+                    .dynamic_island
+                    .on_notification(app_name.clone(), app_name, summary, body);
+                IpcResponse::Ok
+            }
+            IpcRequest::IslandWorkspace { id, name } => {
+                shell.dynamic_island.on_workspace_switch(id, name);
+                IpcResponse::Ok
+            }
+            IpcRequest::IslandCharge { percent, plugged } => {
+                shell.dynamic_island.on_charging(percent, plugged);
+                IpcResponse::Ok
+            }
+            IpcRequest::IslandMedia { title, artist } => {
+                shell.dynamic_island.on_media(title, artist);
+                IpcResponse::Ok
+            }
+            IpcRequest::IslandClear => {
+                shell.dynamic_island.clear();
                 IpcResponse::Ok
             }
             IpcRequest::ToggleRegion(other)
@@ -74,7 +147,10 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
     })
 }
 
-fn start_ipc_thread() {
+fn start_background_services(
+    replace_notifications: bool,
+    media_cmd_rx: tokio::sync::mpsc::Receiver<MediaCommand>,
+) {
     let socket_path = default_socket_path();
     std::thread::spawn(move || {
         let rt = match tokio::runtime::Builder::new_current_thread()
@@ -83,13 +159,13 @@ fn start_ipc_thread() {
         {
             Ok(rt) => rt,
             Err(err) => {
-                eprintln!("Rivet: failed to start IPC runtime: {err}");
+                eprintln!("Rivet: failed to start background runtime: {err}");
                 return;
             }
         };
 
         rt.block_on(async move {
-            match IpcServer::bind_or_detect_running(&socket_path).await {
+            let server = match IpcServer::bind_or_detect_running(&socket_path).await {
                 Ok(BindOutcome::AlreadyRunning) => {
                     glib::MainContext::default().invoke(|| {
                         SHELL.with(|cell| {
@@ -98,36 +174,286 @@ fn start_ipc_thread() {
                             }
                         });
                     });
+                    return;
                 }
-                Ok(BindOutcome::Bound(server)) => {
-                    let serve_res = server
-                        .serve(|req| async move {
-                            let (tx, rx) = tokio::sync::oneshot::channel();
-                            glib::MainContext::default().invoke(move || {
-                                let resp = handle_request_on_gtk_thread(req);
-                                let _ = tx.send(resp);
-                            });
-                            rx.await.unwrap_or_else(|_| IpcResponse::Error {
-                                message: "shell UI thread dropped IPC request".into(),
-                            })
-                        })
-                        .await;
-                    if let Err(err) = serve_res {
-                        eprintln!("Rivet: IPC server stopped: {err}");
-                    }
-                }
+                Ok(BindOutcome::Bound(server)) => server,
                 Err(err) => {
                     eprintln!("Rivet: could not bind {}: {err}", socket_path.display());
+                    return;
                 }
+            };
+
+            // 1. Hyprland compositor event stream (.socket2.sock) -> Workspace switching.
+            if let Some(hypr) = HyprlandBackend::from_env() {
+                let (ws_tx, mut ws_rx) = tokio::sync::mpsc::channel(32);
+                hypr.spawn_event_stream(ws_tx);
+                tokio::spawn(async move {
+                    while let Some(ev) = ws_rx.recv().await {
+                        if let CompositorEvent::WorkspaceChanged { id, name } = ev {
+                            glib::MainContext::default().invoke(move || {
+                                with_island(|island| island.on_workspace_switch(id, name));
+                            });
+                        }
+                    }
+                });
+            }
+
+            // 2. UPower D-Bus DisplayDevice watcher -> Charging wave + shake animation.
+            {
+                let (pwr_tx, mut pwr_rx) = tokio::sync::mpsc::channel(16);
+                spawn_upower_watcher(pwr_tx);
+                tokio::spawn(async move {
+                    while let Some(ev) = pwr_rx.recv().await {
+                        match ev {
+                            PowerEvent::ChargerConnected { percent } => {
+                                glib::MainContext::default().invoke(move || {
+                                    with_island(|island| island.on_charging(percent, true));
+                                });
+                            }
+                            PowerEvent::ChargerDisconnected { percent } => {
+                                glib::MainContext::default().invoke(move || {
+                                    with_island(|island| island.on_charging(percent, false));
+                                });
+                            }
+                            PowerEvent::BatteryUpdated { percent, charging } => {
+                                glib::MainContext::default().invoke(move || {
+                                    with_island(|island| {
+                                        island.set_ambient_battery(percent, charging);
+                                    });
+                                });
+                            }
+                        }
+                    }
+                });
+            }
+
+            // 3. Coexistence-safe org.freedesktop.Notifications D-Bus server.
+            {
+                let (notif_tx, mut notif_rx) = tokio::sync::mpsc::channel(32);
+                match spawn_notification_server(replace_notifications, notif_tx).await {
+                    NotificationServerStatus::PrimaryOwned => {}
+                    NotificationServerStatus::CoexistenceFallback(reason) => {
+                        eprintln!("Rivet: notification coexistence mode: {reason}");
+                    }
+                }
+                tokio::spawn(async move {
+                    while let Some(n) = notif_rx.recv().await {
+                        glib::MainContext::default().invoke(move || {
+                            with_island(|island| {
+                                island.on_notification(n.app_name, n.app_icon, n.summary, n.body);
+                            });
+                        });
+                    }
+                });
+            }
+
+            // 4. Live MPRIS2 media watcher + on-demand PipeWire audio visualizer + synced lyrics.
+            {
+                let (media_tx, mut media_rx) = tokio::sync::mpsc::channel(16);
+                let (viz_active_tx, viz_active_rx) = tokio::sync::watch::channel(false);
+                let (viz_levels_tx, mut viz_levels_rx) = tokio::sync::mpsc::channel(4);
+
+                spawn_mpris_watcher(media_tx, media_cmd_rx);
+                spawn_audio_visualizer(viz_active_rx, viz_levels_tx);
+
+                tokio::spawn(async move {
+                    while let Some(bars) = viz_levels_rx.recv().await {
+                        glib::MainContext::default().invoke(move || {
+                            with_island(|island| island.on_viz_bars(bars));
+                        });
+                    }
+                });
+
+                tokio::spawn(async move {
+                    let mut last_track_key: Option<(String, String)> = None;
+                    let mut last_status: Option<MediaPlaybackStatus> = None;
+                    let mut last_pos_ms: Option<(u64, std::time::Instant)> = None;
+                    while let Some(maybe_snap) = media_rx.recv().await {
+                        match maybe_snap {
+                            Some(snap) => {
+                                let playing = snap.status == MediaPlaybackStatus::Playing;
+                                let _ = viz_active_tx.send(playing);
+
+                                // Detect Play / Pause / Next / Fast-Forward / Rewind Fn-key actions
+                                // and flash a crisp transient OSD in the notch.
+                                let track_key = (snap.title.clone(), snap.artist.clone());
+                                let now_inst = std::time::Instant::now();
+                                let mut media_osd: Option<OsdEvent> = None;
+                                if let Some(ref prev_key) = last_track_key {
+                                    if *prev_key != track_key {
+                                        media_osd = Some(OsdEvent {
+                                            kind: OsdKind::MediaNext,
+                                            percent: 100,
+                                            muted: false,
+                                            label: snap.title.clone(),
+                                        });
+                                    } else if let Some(prev_st) = last_status
+                                        && prev_st != snap.status
+                                    {
+                                        media_osd = Some(OsdEvent {
+                                            kind: if playing {
+                                                OsdKind::MediaPlay
+                                            } else {
+                                                OsdKind::MediaPause
+                                            },
+                                            percent: if playing { 100 } else { 0 },
+                                            muted: !playing,
+                                            label: if playing {
+                                                "Playing".into()
+                                            } else {
+                                                "Paused".into()
+                                            },
+                                        });
+                                    } else if let Some((prev_p, prev_t)) = last_pos_ms {
+                                        let expected = if playing {
+                                            prev_p.saturating_add(prev_t.elapsed().as_millis() as u64)
+                                        } else {
+                                            prev_p
+                                        };
+                                        let diff = snap.position_ms as i64 - expected as i64;
+                                        if diff.abs() > 3_200 {
+                                            let secs = snap.position_ms / 1_000;
+                                            let ts = format!("{}:{:02}", secs / 60, secs % 60);
+                                            media_osd = Some(OsdEvent {
+                                                kind: if diff > 0 {
+                                                    OsdKind::MediaForward
+                                                } else {
+                                                    OsdKind::MediaRewind
+                                                },
+                                                percent: 100,
+                                                muted: false,
+                                                label: if diff > 0 {
+                                                    format!("Forward · {ts}")
+                                                } else {
+                                                    format!("Rewind · {ts}")
+                                                },
+                                            });
+                                        }
+                                    }
+                                }
+                                last_status = Some(snap.status);
+                                last_pos_ms = Some((snap.position_ms, now_inst));
+
+                                if last_track_key.as_ref() != Some(&track_key) {
+                                    last_track_key = Some(track_key);
+                                    let l_title = snap.title.clone();
+                                    let l_artist = snap.artist.clone();
+                                    let l_dur = snap.duration_ms;
+                                    tokio::spawn(async move {
+                                        let lyrics =
+                                            fetch_synced_lyrics(&l_title, &l_artist, l_dur).await;
+                                        glib::MainContext::default().invoke(move || {
+                                            with_island(|island| {
+                                                island.on_media_lyrics(&l_title, &l_artist, lyrics);
+                                            });
+                                        });
+                                    });
+                                }
+
+                                glib::MainContext::default().invoke(move || {
+                                    with_island(|island| {
+                                        island.on_media_snapshot(
+                                            snap.title,
+                                            snap.artist,
+                                            snap.art_path,
+                                            snap.duration_ms,
+                                            snap.position_ms,
+                                            playing,
+                                        );
+                                        if let Some(osd) = media_osd {
+                                            island.on_osd(osd);
+                                        }
+                                    });
+                                });
+                            }
+                            None => {
+                                last_track_key = None;
+                                last_status = None;
+                                last_pos_ms = None;
+                                let _ = viz_active_tx.send(false);
+                                glib::MainContext::default().invoke(|| {
+                                    with_island(|island| island.on_media_cleared());
+                                });
+                            }
+                        }
+                    }
+                });
+            }
+
+            // 5. Hardware / Fn-key OSD watchers + zero-subprocess BlueZ & NetworkManager connectivity.
+            {
+                let (osd_tx, mut osd_rx) = tokio::sync::mpsc::channel(16);
+                spawn_osd_watchers(osd_tx);
+                tokio::spawn(async move {
+                    while let Some(ev) = osd_rx.recv().await {
+                        glib::MainContext::default().invoke(move || {
+                            with_island(|island| island.on_osd(ev));
+                        });
+                    }
+                });
+
+                let (conn_tx, mut conn_rx) = tokio::sync::mpsc::channel(16);
+                spawn_connectivity_watcher(conn_tx);
+                tokio::spawn(async move {
+                    while let Some(ev) = conn_rx.recv().await {
+                        let osd = match ev {
+                            ConnectivityEvent::WifiConnected { ssid } => OsdEvent {
+                                kind: OsdKind::Wifi,
+                                percent: 100,
+                                muted: false,
+                                label: ssid,
+                            },
+                            ConnectivityEvent::WifiDisconnected => OsdEvent {
+                                kind: OsdKind::Wifi,
+                                percent: 0,
+                                muted: true,
+                                label: "Wi-Fi Off".into(),
+                            },
+                            ConnectivityEvent::BluetoothConnected { name } => OsdEvent {
+                                kind: OsdKind::Bluetooth,
+                                percent: 100,
+                                muted: false,
+                                label: name,
+                            },
+                            ConnectivityEvent::BluetoothDisconnected { name } => OsdEvent {
+                                kind: OsdKind::Bluetooth,
+                                percent: 0,
+                                muted: true,
+                                label: format!("{name} Off"),
+                            },
+                        };
+                        glib::MainContext::default().invoke(move || {
+                            with_island(|island| island.on_osd(osd));
+                        });
+                    }
+                });
+            }
+
+            // 6. Unix control socket server for rivetctl.
+            let serve_res = server
+                .serve(|req| async move {
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    glib::MainContext::default().invoke(move || {
+                        let resp = handle_request_on_gtk_thread(req);
+                        let _ = tx.send(resp);
+                    });
+                    rx.await.unwrap_or_else(|_| IpcResponse::Error {
+                        message: "shell UI thread dropped IPC request".into(),
+                    })
+                })
+                .await;
+            if let Err(err) = serve_res {
+                eprintln!("Rivet: IPC server stopped: {err}");
             }
         });
     });
 }
 
 fn main() -> glib::ExitCode {
+    let replace_notifications = std::env::args().any(|a| a == "--replace-notifications");
     let application = Application::builder().application_id(APP_ID).build();
 
-    application.connect_activate(|app| {
+    application.connect_activate(move |app| {
         let already_mounted = SHELL.with(|cell| cell.borrow().is_some());
         if already_mounted {
             return;
@@ -137,10 +463,38 @@ fn main() -> glib::ExitCode {
         let _hold = Box::leak(Box::new(app.hold()));
 
         let config = Rc::new(RefCell::new(RivetConfig::load()));
+        let theme_state = ThemeState::load();
         install_base_css(config.borrow().high_contrast);
+        install_accent_css(theme_state.accent_rgb);
 
         let backdrop = BackdropCatcher::new(app);
-        let app_finder = AppFinderSurface::mount(app, config.clone(), backdrop);
+        let app_finder = AppFinderSurface::mount(app, config.clone(), backdrop.clone());
+        let dynamic_island = DynamicIslandSurface::mount(app, config.clone());
+        if let Some(rgb) = theme_state.accent_rgb {
+            dynamic_island.set_accent_rgb(rgb);
+        }
+
+        let island_for_accent = dynamic_island.clone();
+        let wallpaper_switcher = WallpaperSwitcherSurface::mount(
+            app,
+            config.clone(),
+            backdrop,
+            theme_state,
+            move |wall_path, accent_rgb| {
+                install_accent_css(Some(accent_rgb));
+                island_for_accent.set_accent_rgb(accent_rgb);
+                let saved = ThemeState {
+                    active_wallpaper: wall_path,
+                    accent_rgb: Some(accent_rgb),
+                };
+                let _ = saved.save();
+            },
+        );
+
+        let (media_cmd_tx, media_cmd_rx) = tokio::sync::mpsc::channel(16);
+        dynamic_island.set_media_command_handler(move |cmd| {
+            let _ = media_cmd_tx.try_send(cmd);
+        });
 
         let finder_for_edge = app_finder.clone();
         let dwell_ms = config.borrow().edge_dwell_ms;
@@ -157,16 +511,32 @@ fn main() -> glib::ExitCode {
             }),
         );
 
+        // Top-middle edge trigger: hovering the top bezel while idle reveals the activities/notifications hub.
+        let island_for_top_edge = dynamic_island.clone();
+        spawn_edge_triggers_all_monitors(
+            app,
+            AnchorOrigin::TopCenter,
+            220,
+            4,
+            80,
+            Rc::new(move |_| {
+                island_for_top_edge.on_peek_open();
+            }),
+        );
+
         SHELL.with(|cell| {
             *cell.borrow_mut() = Some(ShellState {
                 app: app.clone(),
                 config,
                 app_finder,
+                dynamic_island,
+                wallpaper_switcher,
             });
         });
 
-        start_ipc_thread();
+        start_background_services(replace_notifications, media_cmd_rx);
     });
 
-    application.run()
+    // Pass empty args to GTK so custom flags like `--replace-notifications` aren't rejected.
+    application.run_with_args(&[] as &[&str])
 }

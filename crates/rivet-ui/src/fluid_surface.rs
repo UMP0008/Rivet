@@ -180,7 +180,13 @@ pub fn configure_layer_window(
         if gtk4_layer_shell::is_supported() {
             window.init_layer_shell();
             window.set_layer(Layer::Overlay);
-            window.set_exclusive_zone(0);
+            // TopCenter notch welds to the physical y = 0 monitor bezel, ignoring other bars.
+            let zone = if origin == AnchorOrigin::TopCenter {
+                -1
+            } else {
+                0
+            };
+            window.set_exclusive_zone(zone);
             window.set_namespace(Some(namespace));
             match origin {
                 AnchorOrigin::BottomLeft => {

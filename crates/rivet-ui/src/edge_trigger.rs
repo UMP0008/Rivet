@@ -138,7 +138,8 @@ fn build_trigger_window(
 
     win.init_layer_shell();
     win.set_layer(Layer::Overlay);
-    win.set_exclusive_zone(0);
+    // Ignore other bars' exclusive zones so triggers sit flush on the physical screen bezel.
+    win.set_exclusive_zone(-1);
     win.set_keyboard_mode(KeyboardMode::None);
     win.set_monitor(Some(&monitor));
     win.set_namespace(Some("rivet-edge-trigger"));
