@@ -77,13 +77,13 @@ impl WallpaperSwitcherSurface {
             .build();
         configure_layer_window(
             &window,
-            AnchorOrigin::BottomCenter,
+            AnchorOrigin::TopCenter,
             LayerKeyboardPolicy::ExclusiveWhenOpen,
             "rivet-wallpaper-switcher",
         );
 
         let spec = FluidSpec {
-            origin: AnchorOrigin::BottomCenter,
+            origin: AnchorOrigin::TopCenter,
             target_w: PANEL_W,
             target_h: PANEL_H,
             corner_radius: PANEL_RADIUS,
