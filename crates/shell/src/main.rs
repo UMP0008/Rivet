@@ -70,6 +70,13 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
             | IpcRequest::CloseRegion(other) => IpcResponse::Error {
                 message: format!("region {other:?} is not yet mounted in rivet-shell"),
             },
+            IpcRequest::Notify { .. }
+            | IpcRequest::IslandWorkspace { .. }
+            | IpcRequest::IslandCharge { .. }
+            | IpcRequest::IslandMedia { .. }
+            | IpcRequest::IslandClear => IpcResponse::Error {
+                message: "dynamic-island is not yet mounted in rivet-shell".into(),
+            },
         }
     })
 }

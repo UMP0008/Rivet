@@ -20,6 +20,24 @@ pub enum IpcRequest {
     CloseRegion(RegionId),
     CloseAll,
     ReloadConfig,
+    Notify {
+        app_name: String,
+        summary: String,
+        body: String,
+    },
+    IslandWorkspace {
+        id: i32,
+        name: String,
+    },
+    IslandCharge {
+        percent: u8,
+        plugged: bool,
+    },
+    IslandMedia {
+        title: String,
+        artist: String,
+    },
+    IslandClear,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +62,34 @@ pub fn decode_line<T: for<'de> Deserialize<'de>>(line: &str) -> serde_json::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn island_ipc_requests_round_trip() {
+        for req in [
+            IpcRequest::Notify {
+                app_name: "Mail".into(),
+                summary: "New message".into(),
+                body: "Hello".into(),
+            },
+            IpcRequest::IslandWorkspace {
+                id: 3,
+                name: "3".into(),
+            },
+            IpcRequest::IslandCharge {
+                percent: 72,
+                plugged: true,
+            },
+            IpcRequest::IslandMedia {
+                title: "Softly".into(),
+                artist: "Karan Aujla".into(),
+            },
+            IpcRequest::IslandClear,
+        ] {
+            let line = encode_line(&req).unwrap();
+            let decoded: IpcRequest = decode_line(&line).unwrap();
+            assert_eq!(decoded, req);
+        }
+    }
 
     #[test]
     fn ipc_request_and_response_round_trip_single_json_line() {
