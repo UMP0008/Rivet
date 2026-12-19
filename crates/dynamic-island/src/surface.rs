@@ -51,6 +51,18 @@ struct HitRegions {
     media_progress: Option<RectF>,
 }
 
+impl HitRegions {
+    fn is_clickable(&self, x: f64, y: f64) -> bool {
+        self.collected_dots.iter().any(|(_, r)| r.contains(x, y))
+            || self.clear_collected_btn.is_some_and(|r| r.contains(x, y))
+            || self.notif_cards.iter().any(|(_, r)| r.contains(x, y))
+            || self.media_prev.is_some_and(|r| r.contains(x, y))
+            || self.media_play_pause.is_some_and(|r| r.contains(x, y))
+            || self.media_next.is_some_and(|r| r.contains(x, y))
+            || self.media_progress.is_some_and(|r| r.contains(x, y))
+    }
+}
+
 type MediaCmdCallback = Rc<dyn Fn(MediaCommand)>;
 
 struct IslandRuntime {
@@ -63,6 +75,7 @@ struct IslandRuntime {
     accent_cache: IconAccentCache,
     hits: HitRegions,
     pointer_xy: Option<(f64, f64)>,
+    pointer_cursor: bool,
     on_media_cmd: Option<MediaCmdCallback>,
 }
 
@@ -119,6 +132,7 @@ impl DynamicIslandSurface {
             accent_cache: IconAccentCache::default(),
             hits: HitRegions::default(),
             pointer_xy: None,
+            pointer_cursor: false,
             on_media_cmd: None,
         }));
 
@@ -168,7 +182,15 @@ impl DynamicIslandSurface {
                     .iter()
                     .find(|(_, r)| r.contains(x, y))
                     .map(|(seq, _)| *seq);
+                let clickable = rt.hits.is_clickable(x, y);
+                let cursor_changed = rt.pointer_cursor != clickable;
+                rt.pointer_cursor = clickable;
                 drop(rt);
+                if cursor_changed {
+                    handle
+                        .area
+                        .set_cursor_from_name(if clickable { Some("pointer") } else { None });
+                }
                 handle.wake();
             });
         }
@@ -188,7 +210,15 @@ impl DynamicIslandSurface {
                     .iter()
                     .find(|(_, r)| r.contains(x, y))
                     .map(|(seq, _)| *seq);
+                let clickable = rt.hits.is_clickable(x, y);
+                let cursor_changed = rt.pointer_cursor != clickable;
+                rt.pointer_cursor = clickable;
                 drop(rt);
+                if cursor_changed {
+                    handle
+                        .area
+                        .set_cursor_from_name(if clickable { Some("pointer") } else { None });
+                }
                 if hover_changed {
                     handle.wake();
                 } else {
@@ -204,7 +234,12 @@ impl DynamicIslandSurface {
                 rt.state.hovered = false;
                 rt.state.pinned_expanded = false;
                 rt.state.hovered_dot_seq = None;
+                let cursor_changed = rt.pointer_cursor;
+                rt.pointer_cursor = false;
                 drop(rt);
+                if cursor_changed {
+                    handle.area.set_cursor_from_name(None);
+                }
                 handle.wake();
             });
         }
