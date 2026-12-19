@@ -6,8 +6,11 @@ use rivet_core::config::RivetConfig;
 use rivet_core::fluid::AnchorOrigin;
 use rivet_core::ipc::{IpcRequest, IpcResponse, RegionId};
 use rivet_dynamic_island::DynamicIslandSurface;
+use rivet_services::audio_viz::spawn_audio_visualizer;
 use rivet_services::compositor::{CompositorEvent, HyprlandBackend};
 use rivet_services::ipc_bus::{BindOutcome, IpcServer, default_socket_path};
+use rivet_services::lyrics::fetch_synced_lyrics;
+use rivet_services::media::{MediaCommand, MediaPlaybackStatus, spawn_mpris_watcher};
 use rivet_services::notifications::{NotificationServerStatus, spawn_notification_server};
 use rivet_services::power::{PowerEvent, spawn_upower_watcher};
 use rivet_ui::edge_trigger::spawn_edge_triggers_all_monitors;
@@ -122,7 +125,10 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
     })
 }
 
-fn start_background_services(replace_notifications: bool) {
+fn start_background_services(
+    replace_notifications: bool,
+    media_cmd_rx: tokio::sync::mpsc::Receiver<MediaCommand>,
+) {
     let socket_path = default_socket_path();
     std::thread::spawn(move || {
         let rt = match tokio::runtime::Builder::new_current_thread()
@@ -213,7 +219,74 @@ fn start_background_services(replace_notifications: bool) {
                 });
             }
 
-            // 4. Unix control socket server for rivetctl.
+            // 4. Live MPRIS2 media watcher + on-demand PipeWire audio visualizer + synced lyrics.
+            {
+                let (media_tx, mut media_rx) = tokio::sync::mpsc::channel(16);
+                let (viz_active_tx, viz_active_rx) = tokio::sync::watch::channel(false);
+                let (viz_levels_tx, mut viz_levels_rx) = tokio::sync::mpsc::channel(4);
+
+                spawn_mpris_watcher(media_tx, media_cmd_rx);
+                spawn_audio_visualizer(viz_active_rx, viz_levels_tx);
+
+                tokio::spawn(async move {
+                    while let Some(bars) = viz_levels_rx.recv().await {
+                        glib::MainContext::default().invoke(move || {
+                            with_island(|island| island.on_viz_bars(bars));
+                        });
+                    }
+                });
+
+                tokio::spawn(async move {
+                    let mut last_track_key: Option<(String, String)> = None;
+                    while let Some(maybe_snap) = media_rx.recv().await {
+                        match maybe_snap {
+                            Some(snap) => {
+                                let playing = snap.status == MediaPlaybackStatus::Playing;
+                                let _ = viz_active_tx.send(playing);
+
+                                let track_key = (snap.title.clone(), snap.artist.clone());
+                                if last_track_key.as_ref() != Some(&track_key) {
+                                    last_track_key = Some(track_key);
+                                    let l_title = snap.title.clone();
+                                    let l_artist = snap.artist.clone();
+                                    let l_dur = snap.duration_ms;
+                                    tokio::spawn(async move {
+                                        let lyrics =
+                                            fetch_synced_lyrics(&l_title, &l_artist, l_dur).await;
+                                        glib::MainContext::default().invoke(move || {
+                                            with_island(|island| {
+                                                island.on_media_lyrics(&l_title, &l_artist, lyrics);
+                                            });
+                                        });
+                                    });
+                                }
+
+                                glib::MainContext::default().invoke(move || {
+                                    with_island(|island| {
+                                        island.on_media_snapshot(
+                                            snap.title,
+                                            snap.artist,
+                                            snap.art_path,
+                                            snap.duration_ms,
+                                            snap.position_ms,
+                                            playing,
+                                        );
+                                    });
+                                });
+                            }
+                            None => {
+                                last_track_key = None;
+                                let _ = viz_active_tx.send(false);
+                                glib::MainContext::default().invoke(|| {
+                                    with_island(|island| island.on_media_cleared());
+                                });
+                            }
+                        }
+                    }
+                });
+            }
+
+            // 5. Unix control socket server for rivetctl.
             let serve_res = server
                 .serve(|req| async move {
                     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -253,6 +326,11 @@ fn main() -> glib::ExitCode {
         let app_finder = AppFinderSurface::mount(app, config.clone(), backdrop);
         let dynamic_island = DynamicIslandSurface::mount(app, config.clone());
 
+        let (media_cmd_tx, media_cmd_rx) = tokio::sync::mpsc::channel(32);
+        dynamic_island.set_media_command_handler(move |cmd| {
+            let _ = media_cmd_tx.try_send(cmd);
+        });
+
         let finder_for_edge = app_finder.clone();
         let dwell_ms = config.borrow().edge_dwell_ms;
         spawn_edge_triggers_all_monitors(
@@ -277,7 +355,7 @@ fn main() -> glib::ExitCode {
             });
         });
 
-        start_background_services(replace_notifications);
+        start_background_services(replace_notifications, media_cmd_rx);
     });
 
     // Pass empty args to GTK so custom flags like `--replace-notifications` aren't rejected.

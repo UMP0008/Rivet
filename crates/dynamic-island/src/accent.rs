@@ -60,26 +60,55 @@ pub fn dominant_vibrant_rgb(pixels: &[u8], channels: usize) -> Option<(f64, f64,
     ))
 }
 
+#[derive(Clone)]
+pub struct ResolvedAppIcon {
+    pub accent_rgb: (f64, f64, f64),
+    pub pixbuf: Option<Pixbuf>,
+}
+
 #[derive(Default)]
 pub struct IconAccentCache {
-    cache: HashMap<String, (f64, f64, f64)>,
+    cache: HashMap<String, ResolvedAppIcon>,
+    art_cache: HashMap<String, Option<Pixbuf>>,
 }
 
 impl IconAccentCache {
-    pub fn resolve(&mut self, app_name: &str, app_icon: &str) -> (f64, f64, f64) {
-        let key = format!("{}|{}", app_icon.trim().to_lowercase(), app_name.trim().to_lowercase());
-        if let Some(&rgb) = self.cache.get(&key) {
-            return rgb;
+    pub fn resolve(&mut self, app_name: &str, app_icon: &str) -> ResolvedAppIcon {
+        let key = format!(
+            "{}|{}",
+            app_icon.trim().to_lowercase(),
+            app_name.trim().to_lowercase()
+        );
+        if let Some(entry) = self.cache.get(&key) {
+            return entry.clone();
         }
 
-        let rgb = sample_from_icon_candidates(app_icon, app_name)
+        let pixbuf = load_app_icon_pixbuf(app_icon, app_name, 48);
+        let accent_rgb = pixbuf
+            .as_ref()
+            .and_then(sample_pixbuf_rgb)
             .unwrap_or_else(|| fallback_palette_rgb(app_name));
-        self.cache.insert(key, rgb);
-        rgb
+
+        let resolved = ResolvedAppIcon { accent_rgb, pixbuf };
+        self.cache.insert(key, resolved.clone());
+        resolved
+    }
+
+    pub fn load_art(&mut self, path: &str) -> Option<Pixbuf> {
+        if let Some(cached) = self.art_cache.get(path) {
+            return cached.clone();
+        }
+        let raw = path.strip_prefix("file://").unwrap_or(path);
+        let pb = Pixbuf::from_file_at_scale(raw, 96, 96, true).ok();
+        if self.art_cache.len() > 24 {
+            self.art_cache.clear();
+        }
+        self.art_cache.insert(path.to_string(), pb.clone());
+        pb
     }
 }
 
-fn sample_from_icon_candidates(app_icon: &str, app_name: &str) -> Option<(f64, f64, f64)> {
+fn load_app_icon_pixbuf(app_icon: &str, app_name: &str, size: i32) -> Option<Pixbuf> {
     let mut candidates = Vec::new();
     let icon_trim = app_icon.trim();
     if !icon_trim.is_empty() {
@@ -96,38 +125,35 @@ fn sample_from_icon_candidates(app_icon: &str, app_name: &str) -> Option<(f64, f
     let theme = gdk::Display::default().map(|d| gtk::IconTheme::for_display(&d));
 
     for cand in candidates {
-        // Direct file path icon (e.g. /usr/share/pixmaps/... or file://...)
         let raw_path = cand.strip_prefix("file://").unwrap_or(&cand);
         if Path::new(raw_path).is_file()
-            && let Some(rgb) = sample_pixbuf_file(Path::new(raw_path))
+            && let Ok(pb) = Pixbuf::from_file_at_scale(raw_path, size, size, true)
         {
-            return Some(rgb);
+            return Some(pb);
         }
-        // Freedesktop icon theme lookup
         if let Some(ref icon_theme) = theme
             && icon_theme.has_icon(&cand)
         {
             let paintable = icon_theme.lookup_icon(
                 &cand,
                 &[],
-                32,
+                size,
                 1,
                 gtk::TextDirection::None,
                 gtk::IconLookupFlags::empty(),
             );
             if let Some(file) = paintable.file()
                 && let Some(path) = file.path()
-                && let Some(rgb) = sample_pixbuf_file(&path)
+                && let Ok(pb) = Pixbuf::from_file_at_scale(&path, size, size, true)
             {
-                return Some(rgb);
+                return Some(pb);
             }
         }
     }
     None
 }
 
-fn sample_pixbuf_file(path: &Path) -> Option<(f64, f64, f64)> {
-    let pixbuf = Pixbuf::from_file_at_scale(path, 32, 32, true).ok()?;
+fn sample_pixbuf_rgb(pixbuf: &Pixbuf) -> Option<(f64, f64, f64)> {
     let channels = pixbuf.n_channels() as usize;
     let pixels = unsafe { pixbuf.pixels() };
     dominant_vibrant_rgb(pixels, channels)
@@ -154,11 +180,10 @@ mod tests {
 
     #[test]
     fn extracts_vibrant_app_color_and_ignores_black_white_background() {
-        // 4 pixels: black, white, transparent, and Spotify green (#1DB954).
         let pixels: [u8; 16] = [
-            0, 0, 0, 255,       // black (ignored)
-            255, 255, 255, 255, // white (ignored)
-            255, 0, 0, 0,       // transparent red (ignored)
+            0, 0, 0, 255,
+            255, 255, 255, 255,
+            255, 0, 0, 0,
             0x1d, 0xb9, 0x54, 255,
         ];
         let (r, g, b) = dominant_vibrant_rgb(&pixels, 4).expect("color extracted");

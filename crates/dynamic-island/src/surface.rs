@@ -1,20 +1,57 @@
 use crate::accent::IconAccentCache;
-use crate::model::{IslandState, NotificationPhase, PrimaryActivity, battery_color_tier};
+use crate::model::{
+    CollectedNotification, IslandState, MediaSummary, NotificationPhase, PrimaryActivity,
+    battery_color_tier, format_time_mm_ss,
+};
 use crate::physics::{IslandPhysics, IslandRenderFrame};
 use gtk::cairo;
+use gtk::gdk::prelude::GdkCairoContextExt;
+use gtk::gdk_pixbuf::Pixbuf;
 use gtk::glib;
+use gtk::pango;
 use gtk::prelude::*;
-use gtk::{Application, ApplicationWindow, DrawingArea, EventControllerMotion};
+use gtk::{Application, ApplicationWindow, DrawingArea, EventControllerMotion, GestureClick};
 use rivet_core::config::{AnimationMode, RivetConfig};
 use rivet_core::fluid::AnchorOrigin;
+use rivet_services::audio_viz::VIZ_BANDS;
+use rivet_services::lyrics::SyncedLyrics;
+use rivet_services::media::MediaCommand;
 use rivet_ui::fluid_surface::{LayerKeyboardPolicy, configure_layer_window};
 use std::cell::{Cell, RefCell};
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::rc::Rc;
 use std::time::Instant;
 
-const SURFACE_WIDTH: i32 = 440;
-const SURFACE_HEIGHT: i32 = 340;
+const SURFACE_WIDTH: i32 = 480;
+const SURFACE_HEIGHT: i32 = 440;
+
+#[derive(Clone, Copy, Debug)]
+struct RectF {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+impl RectF {
+    fn contains(self, px: f64, py: f64) -> bool {
+        px >= self.x && px <= self.x + self.w && py >= self.y && py <= self.y + self.h
+    }
+}
+
+#[derive(Default)]
+struct HitRegions {
+    notch: Option<RectF>,
+    collected_dots: Vec<(u64, RectF)>,
+    clear_collected_btn: Option<RectF>,
+    notif_cards: Vec<(u64, RectF)>,
+    media_prev: Option<RectF>,
+    media_play_pause: Option<RectF>,
+    media_next: Option<RectF>,
+    media_progress: Option<RectF>,
+}
+
+type MediaCmdCallback = Rc<dyn Fn(MediaCommand)>;
 
 struct IslandRuntime {
     epoch: Instant,
@@ -24,6 +61,9 @@ struct IslandRuntime {
     last_tick_us: Option<i64>,
     anim_mode: AnimationMode,
     accent_cache: IconAccentCache,
+    hits: HitRegions,
+    pointer_xy: Option<(f64, f64)>,
+    on_media_cmd: Option<MediaCmdCallback>,
 }
 
 impl IslandRuntime {
@@ -77,31 +117,176 @@ impl DynamicIslandSurface {
             last_tick_us: None,
             anim_mode,
             accent_cache: IconAccentCache::default(),
+            hits: HitRegions::default(),
+            pointer_xy: None,
+            on_media_cmd: None,
         }));
 
         let rt_draw = runtime.clone();
         area.set_draw_func(move |_, cr, w, h| {
-            let rt = rt_draw.borrow();
-            draw_notch_and_stack(cr, w as f64, h as f64, &rt.state, &rt.last_frame);
+            let mut rt = rt_draw.borrow_mut();
+            let now_ms = rt.now_ms();
+            let state = rt.state.clone();
+            let frame = rt.last_frame.clone();
+            let pointer_xy = rt.pointer_xy;
+            let mut hits = HitRegions::default();
+            draw_notch_and_stack(
+                cr,
+                w as f64,
+                h as f64,
+                now_ms,
+                &state,
+                &frame,
+                pointer_xy,
+                &mut rt.accent_cache,
+                &mut hits,
+            );
+            rt.hits = hits;
         });
 
+        let surface_handle = Self {
+            window,
+            area: area.clone(),
+            runtime: runtime.clone(),
+            ticking: Rc::new(Cell::new(false)),
+        };
+
+        // Interactive hover: smoothly expands details & tracks hovered collected dot.
         let motion = EventControllerMotion::new();
-        let rt_enter = runtime.clone();
-        motion.connect_enter(move |_, _, _| {
-            rt_enter.borrow_mut().state.hovered = true;
-        });
-        let rt_leave = runtime.clone();
-        motion.connect_leave(move |_| {
-            rt_leave.borrow_mut().state.hovered = false;
-        });
+        {
+            let handle = surface_handle.clone();
+            motion.connect_enter(move |_, x, y| {
+                let mut rt = handle.runtime.borrow_mut();
+                rt.pointer_xy = Some((x, y));
+                rt.state.hovered = true;
+                rt.state.hovered_dot_seq = rt
+                    .hits
+                    .collected_dots
+                    .iter()
+                    .find(|(_, r)| r.contains(x, y))
+                    .map(|(seq, _)| *seq);
+                drop(rt);
+                handle.wake();
+            });
+        }
+        {
+            let handle = surface_handle.clone();
+            motion.connect_motion(move |_, x, y| {
+                let mut rt = handle.runtime.borrow_mut();
+                rt.pointer_xy = Some((x, y));
+                let dot = rt
+                    .hits
+                    .collected_dots
+                    .iter()
+                    .find(|(_, r)| r.contains(x, y))
+                    .map(|(seq, _)| *seq);
+                if rt.state.hovered_dot_seq != dot {
+                    rt.state.hovered_dot_seq = dot;
+                    drop(rt);
+                    handle.area.queue_draw();
+                } else {
+                    drop(rt);
+                    handle.area.queue_draw();
+                }
+            });
+        }
+        {
+            let handle = surface_handle.clone();
+            motion.connect_leave(move |_| {
+                let mut rt = handle.runtime.borrow_mut();
+                rt.pointer_xy = None;
+                rt.state.hovered = false;
+                rt.state.hovered_dot_seq = None;
+                drop(rt);
+                handle.wake();
+            });
+        }
         area.add_controller(motion);
 
-        Self {
-            window,
-            area,
-            runtime,
-            ticking: Rc::new(Cell::new(false)),
+        // Interactive click: collected dots, media controls, seek bar, notification cards, notch pin.
+        let click = GestureClick::new();
+        {
+            let handle = surface_handle.clone();
+            click.connect_pressed(move |_, _, x, y| {
+                let mut media_action: Option<(MediaCmdCallback, MediaCommand)> = None;
+                {
+                    let mut rt = handle.runtime.borrow_mut();
+                    let now_ms = rt.now_ms();
+
+                    // 1. Collected notification dot on right side of notch -> recall with full tear-off animation!
+                    if let Some((seq, _)) = rt
+                        .hits
+                        .collected_dots
+                        .iter()
+                        .find(|(_, r)| r.contains(x, y))
+                        .copied()
+                    {
+                        rt.state.recall_collected(seq, now_ms);
+                    }
+                    // 2. Clear all collected dots button
+                    else if rt
+                        .hits
+                        .clear_collected_btn
+                        .is_some_and(|r| r.contains(x, y))
+                    {
+                        rt.state.clear_collected();
+                    }
+                    // 3. Active notification card -> smooth dismiss
+                    else if let Some((seq, _)) = rt
+                        .hits
+                        .notif_cards
+                        .iter()
+                        .find(|(_, r)| r.contains(x, y))
+                        .copied()
+                    {
+                        rt.state.dismiss_notification(seq, now_ms);
+                    }
+                    // 4. Media controls & seekable progress bar
+                    else if rt.hits.media_prev.is_some_and(|r| r.contains(x, y)) {
+                        if let Some(cb) = rt.on_media_cmd.clone() {
+                            media_action = Some((cb, MediaCommand::Previous));
+                        }
+                    } else if rt.hits.media_play_pause.is_some_and(|r| r.contains(x, y)) {
+                        if let Some(cb) = rt.on_media_cmd.clone() {
+                            media_action = Some((cb, MediaCommand::PlayPause));
+                        }
+                    } else if rt.hits.media_next.is_some_and(|r| r.contains(x, y)) {
+                        if let Some(cb) = rt.on_media_cmd.clone() {
+                            media_action = Some((cb, MediaCommand::Next));
+                        }
+                    } else if let Some(bar) = rt.hits.media_progress
+                        && bar.contains(x, y)
+                    {
+                        let ratio = ((x - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0);
+                        if let Some(ref mut media) = rt.state.persistent_media
+                            && media.duration_ms > 0
+                        {
+                            media.position_ms = (ratio * media.duration_ms as f64) as u64;
+                            media.position_updated_at_ms = now_ms;
+                        }
+                        if let Some(cb) = rt.on_media_cmd.clone() {
+                            media_action = Some((cb, MediaCommand::SeekRatio(ratio)));
+                        }
+                    }
+                    // 5. Clicking the notch body toggles pinned expanded details.
+                    else if rt.hits.notch.is_some_and(|r| r.contains(x, y)) {
+                        rt.state.pinned_expanded = !rt.state.pinned_expanded;
+                    }
+                }
+
+                if let Some((cb, cmd)) = media_action {
+                    cb(cmd);
+                }
+                handle.wake();
+            });
         }
+        area.add_controller(click);
+
+        surface_handle
+    }
+
+    pub fn set_media_command_handler(&self, handler: impl Fn(MediaCommand) + 'static) {
+        self.runtime.borrow_mut().on_media_cmd = Some(Rc::new(handler));
     }
 
     pub fn on_workspace_switch(&self, id: i32, name: String) {
@@ -123,9 +308,15 @@ impl DynamicIslandSurface {
         {
             let mut rt = self.runtime.borrow_mut();
             let now = rt.now_ms();
-            let accent_rgb = rt.accent_cache.resolve(&app_name, &app_icon);
-            rt.state
-                .push_notification(app_name, summary, body, accent_rgb, now);
+            let resolved = rt.accent_cache.resolve(&app_name, &app_icon);
+            rt.state.push_notification(
+                app_name,
+                app_icon,
+                summary,
+                body,
+                resolved.accent_rgb,
+                now,
+            );
         }
         self.wake();
     }
@@ -145,9 +336,62 @@ impl DynamicIslandSurface {
     pub fn on_media(&self, title: String, artist: String) {
         {
             let mut rt = self.runtime.borrow_mut();
-            rt.state.set_media(title, artist);
+            let now = rt.now_ms();
+            rt.state.set_media_simple(title, artist, now);
         }
         self.wake();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_media_snapshot(
+        &self,
+        title: String,
+        artist: String,
+        art_path: Option<String>,
+        duration_ms: u64,
+        position_ms: u64,
+        playing: bool,
+    ) {
+        {
+            let mut rt = self.runtime.borrow_mut();
+            let now = rt.now_ms();
+            rt.state.update_media_full(
+                title,
+                artist,
+                art_path,
+                duration_ms,
+                position_ms,
+                playing,
+                now,
+            );
+        }
+        self.wake();
+    }
+
+    pub fn on_media_cleared(&self) {
+        {
+            let mut rt = self.runtime.borrow_mut();
+            rt.state.clear_media();
+        }
+        self.wake();
+    }
+
+    pub fn on_media_lyrics(&self, title: &str, artist: &str, lyrics: Option<SyncedLyrics>) {
+        {
+            let mut rt = self.runtime.borrow_mut();
+            rt.state.set_media_lyrics(title, artist, lyrics);
+        }
+        self.wake();
+    }
+
+    pub fn on_viz_bars(&self, bars: [f64; VIZ_BANDS]) {
+        {
+            let mut rt = self.runtime.borrow_mut();
+            rt.state.set_viz_bars(bars);
+        }
+        if self.window.is_visible() {
+            self.ensure_ticking();
+        }
     }
 
     pub fn clear(&self) {
@@ -183,7 +427,7 @@ impl DynamicIslandSurface {
         let ticking = self.ticking.clone();
         let window = self.window.clone();
         self.area.add_tick_callback(move |widget, frame_clock| {
-            let (visible, keep_ticking, input_h) = {
+            let (visible, keep_ticking, region_rects) = {
                 let mut rt = runtime.borrow_mut();
                 let now_us = frame_clock.frame_time();
                 let dt = match rt.last_tick_us {
@@ -196,20 +440,38 @@ impl DynamicIslandSurface {
                 let anim = rt.anim_mode;
                 let state_copy = rt.state.clone();
                 let frame = rt.physics.step(&state_copy, now_ms, dt, anim);
-                let max_notif_bottom = frame
-                    .notif_items
-                    .iter()
-                    .map(|n| n.y + n.h)
-                    .fold(0.0_f64, f64::max);
-                let h = frame.notch_h.max(max_notif_bottom).ceil() as i32;
+
+                // Compute exact tight input region rects (notch + visible notification cards).
+                let cx = SURFACE_WIDTH as f64 * 0.5;
+                let mut rects = Vec::new();
+                if frame.notch_h >= 2.0 {
+                    let nx = (cx - frame.notch_w * 0.5 - 14.0).floor().max(0.0) as i32;
+                    let nw = (frame.notch_w + 28.0).ceil() as i32;
+                    let nh = (frame.notch_h + 6.0).ceil() as i32;
+                    rects.push(cairo::RectangleInt::new(nx, 0, nw, nh));
+                }
+                for item in &frame.notif_items {
+                    if item.w >= 8.0 && item.h >= 8.0 && item.surface_alpha > 0.05 {
+                        let ix = (cx - item.w * 0.5).floor().max(0.0) as i32;
+                        let iy = item.y.floor().max(0.0) as i32;
+                        rects.push(cairo::RectangleInt::new(
+                            ix,
+                            iy,
+                            item.w.ceil() as i32,
+                            item.h.ceil() as i32,
+                        ));
+                    }
+                }
                 rt.last_frame = frame;
-                (rt.last_frame.visible, rt.last_frame.keep_ticking, h)
+                (rt.last_frame.visible, rt.last_frame.keep_ticking, rects)
             };
 
-            // Keep input region tight around active notch/notifications so clicks below pass through.
             if let Some(surface) = window.surface() {
-                let rect = cairo::RectangleInt::new(0, 0, SURFACE_WIDTH, input_h.max(1));
-                surface.set_input_region(&cairo::Region::create_rectangle(&rect));
+                let region = cairo::Region::create();
+                for rect in region_rects {
+                    let _ = region.union_rectangle(&rect);
+                }
+                surface.set_input_region(&region);
             }
 
             widget.queue_draw();
@@ -230,29 +492,33 @@ impl DynamicIslandSurface {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_notch_and_stack(
     cr: &cairo::Context,
     view_w: f64,
     _view_h: f64,
+    now_ms: u64,
     state: &IslandState,
     frame: &IslandRenderFrame,
+    pointer_xy: Option<(f64, f64)>,
+    cache: &mut IconAccentCache,
+    hits: &mut HitRegions,
 ) {
     if !frame.visible || frame.notch_alpha <= 0.01 {
         return;
     }
 
-    let has_main = state.has_main_activity();
     let cx = view_w * 0.5;
     let notch_w = frame.notch_w;
     let notch_h = frame.notch_h;
     let notch_x = cx - notch_w * 0.5 + frame.shake_x;
 
-    // 1. Draw bottom-middle liquid blob tear-off / re-absorption bridges (everything stays dead-center!).
+    // 1. Dead-centered bottom-middle liquid blob bridge for tearing/re-absorbing droplets.
     for item in &frame.notif_items {
         let Some(notif) = state.notifications.iter().find(|n| n.seq == item.seq) else {
             continue;
         };
-        if item.w < 6.0 || item.h < 6.0 || item.surface_alpha <= 0.02 {
+        if item.w < 5.0 || item.h < 5.0 || item.surface_alpha <= 0.02 {
             continue;
         }
         let is_bridging = matches!(
@@ -262,8 +528,7 @@ fn draw_notch_and_stack(
         if is_bridging {
             let dot_cy = item.y + item.h * 0.5;
             let dist = (dot_cy - notch_h).max(0.0);
-            if dist < 44.0 {
-                // Blend bridge color from AMOLED black at the notch toward the app icon droplet color.
+            if dist < 38.0 {
                 let (ar, ag, ab) = notif.accent_rgb;
                 let tint = (item.dot_fill * 0.55).clamp(0.0, 1.0);
                 draw_vertical_metaball(
@@ -271,77 +536,131 @@ fn draw_notch_and_stack(
                     cx,
                     (notch_h - 4.0).max(0.0),
                     dot_cy,
-                    item.w * 0.42,
-                    (ar * tint, ag * tint, ab * tint, item.surface_alpha * frame.notch_alpha),
+                    item.w * 0.44,
+                    (
+                        ar * tint,
+                        ag * tint,
+                        ab * tint,
+                        item.surface_alpha * frame.notch_alpha,
+                    ),
                 );
             }
         }
     }
 
-    // 2. Draw AMOLED black notch welded flush to y = 0 with inverted concave top bezel shoulders.
+    // 2. Top-bezel welded AMOLED black notch at y = 0.
     if notch_h >= 2.0 {
+        hits.notch = Some(RectF {
+            x: notch_x - 10.0,
+            y: 0.0,
+            w: notch_w + 20.0,
+            h: notch_h,
+        });
+
         cr.save().ok();
         notch_path(cr, notch_x, notch_w, notch_h);
         cr.set_source_rgba(0.0, 0.0, 0.0, frame.notch_alpha);
         let _ = cr.fill();
 
-        if has_main {
-            notch_path(cr, notch_x, notch_w, notch_h);
-            cr.clip();
+        notch_path(cr, notch_x, notch_w, notch_h);
+        cr.clip();
 
-            if let Some(ref primary) = state.transient_primary {
-                match primary {
-                    PrimaryActivity::WorkspaceSwitch { id, name, .. } => {
-                        draw_workspace_content(
-                            cr,
-                            notch_x,
-                            0.0,
-                            notch_w,
-                            notch_h,
-                            *id,
-                            name,
-                            frame.notch_alpha,
-                        );
-                    }
-                    PrimaryActivity::Charging {
-                        percent, message, ..
-                    } => {
-                        draw_charging_content(
-                            cr,
-                            notch_x,
-                            0.0,
-                            notch_w,
-                            notch_h,
-                            *percent,
-                            message,
-                            frame,
-                        );
-                    }
+        let dots_reserved_w = if !state.collected_notifications.is_empty() {
+            14.0 + state.collected_notifications.len() as f64 * 14.0
+        } else {
+            0.0
+        };
+
+        if let Some(ref primary) = state.transient_primary {
+            match primary {
+                PrimaryActivity::WorkspaceSwitch { id, name, .. } => {
+                    draw_workspace_content(
+                        cr,
+                        notch_x,
+                        0.0,
+                        notch_w - dots_reserved_w,
+                        notch_h,
+                        *id,
+                        name,
+                        state.is_expanded_detail(),
+                        frame.notch_alpha,
+                    );
                 }
-            } else if let Some(ref media) = state.persistent_media {
-                draw_media_content(
-                    cr,
-                    notch_x,
-                    0.0,
-                    notch_w,
-                    notch_h,
-                    &media.title,
-                    &media.artist,
-                    frame,
-                );
+                PrimaryActivity::Charging {
+                    percent, message, ..
+                } => {
+                    draw_charging_content(
+                        cr,
+                        notch_x,
+                        0.0,
+                        notch_w,
+                        notch_h,
+                        *percent,
+                        message,
+                        frame,
+                    );
+                }
             }
+        } else if let Some(ref media) = state.persistent_media {
+            draw_media_content(
+                cr,
+                notch_x,
+                0.0,
+                notch_w,
+                notch_h,
+                now_ms,
+                media,
+                frame,
+                dots_reserved_w,
+                pointer_xy,
+                cache,
+                hits,
+            );
+        } else if !state.collected_notifications.is_empty() {
+            draw_collected_idle_notch(
+                cr,
+                notch_x,
+                0.0,
+                notch_w,
+                notch_h,
+                state,
+                frame.notch_alpha,
+                hits,
+            );
         }
+
+        // Draw collected unread notification dots neatly on the right side of the notch.
+        if !state.collected_notifications.is_empty()
+            && !matches!(state.transient_primary, Some(PrimaryActivity::Charging { .. }))
+        {
+            let dots_cy = if state.persistent_media.is_some()
+                && state.transient_primary.is_none()
+                && frame.media_expand > 0.35
+            {
+                28.0
+            } else {
+                notch_h * 0.5
+            };
+            draw_collected_dots_right(
+                cr,
+                notch_x + notch_w - 14.0,
+                dots_cy,
+                &state.collected_notifications,
+                state.hovered_dot_seq,
+                frame.notch_alpha,
+                hits,
+            );
+        }
+
         cr.restore().ok();
     }
 
-    // 3. Draw every notification dead-centered below the notch:
-    //    Solid app-icon-colored circular droplet -> iOS app-open morph into AMOLED card ->
-    //    FIFO stack -> iOS app-close morph back into solid app-icon-colored droplet -> melts back into notch.
+    // 3. Dead-centered FIFO notification cards below the notch.
     for item in &frame.notif_items {
         let Some(notif) = state.notifications.iter().find(|n| n.seq == item.seq) else {
             continue;
         };
-        if item.w < 6.0 || item.h < 6.0 || item.surface_alpha <= 0.02 {
+        if item.w < 5.0 || item.h < 5.0 || item.surface_alpha <= 0.02 {
             continue;
         }
 
@@ -349,9 +668,20 @@ fn draw_notch_and_stack(
         let card_y = item.y;
         let (ar, ag, ab) = notif.accent_rgb;
 
+        if item.w > 90.0 {
+            hits.notif_cards.push((
+                notif.seq,
+                RectF {
+                    x: card_x,
+                    y: card_y,
+                    w: item.w,
+                    h: item.h,
+                },
+            ));
+        }
+
         cr.save().ok();
         rounded_rect_path(cr, card_x, card_y, item.w, item.h, item.radius);
-        // Smoothly morph background from 100% app-icon color (when a dot) to pure AMOLED #000000 (when expanded).
         let bg_r = ar * item.dot_fill;
         let bg_g = ag * item.dot_fill;
         let bg_b = ab * item.dot_fill;
@@ -368,15 +698,18 @@ fn draw_notch_and_stack(
             cr.scale(item.content_scale, item.content_scale);
             cr.translate(-card_cx, -card_cy);
 
+            let resolved = cache.resolve(&notif.app_name, &notif.app_icon);
             draw_notification_content(
                 cr,
                 card_x,
                 card_y,
                 item.w,
                 item.h,
+                &notif.app_name,
                 &notif.summary,
                 &notif.body,
                 notif.accent_rgb,
+                resolved.pixbuf.as_ref(),
                 item.content_alpha * item.surface_alpha,
             );
         }
@@ -384,88 +717,413 @@ fn draw_notch_and_stack(
     }
 }
 
-fn rounded_rect_path(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, radius: f64) {
-    let r = radius.min(w * 0.5).min(h * 0.5).max(1.0);
-    cr.new_sub_path();
-    cr.arc(x + w - r, y + r, r, -FRAC_PI_2, 0.0);
-    cr.arc(x + w - r, y + h - r, r, 0.0, FRAC_PI_2);
-    cr.arc(x + r, y + h - r, r, FRAC_PI_2, PI);
-    cr.arc(x + r, y + r, r, PI, 3.0 * FRAC_PI_2);
-    cr.close_path();
+#[allow(clippy::too_many_arguments)]
+fn draw_collected_idle_notch(
+    cr: &cairo::Context,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    state: &IslandState,
+    alpha: f64,
+    hits: &mut HitRegions,
+) {
+    let count = state.collected_notifications.len();
+    if state.is_expanded_detail() && w > 170.0 {
+        let preview = state
+            .hovered_dot_seq
+            .and_then(|seq| state.collected_notifications.iter().find(|c| c.seq == seq))
+            .map(|c| format!("{} · {}", c.app_name, c.summary))
+            .unwrap_or_else(|| {
+                if count == 1 {
+                    "1 unread · click dot".into()
+                } else {
+                    format!("{count} unread · click dot")
+                }
+            });
+
+        // Subtle clear button on far left when hovered.
+        let btn_x = x + 12.0;
+        let btn_y = y + (h - 20.0) * 0.5;
+        let btn_rect = RectF {
+            x: btn_x,
+            y: btn_y,
+            w: 20.0,
+            h: 20.0,
+        };
+        hits.clear_collected_btn = Some(btn_rect);
+        pill_path(cr, btn_x, btn_y, 20.0, 20.0);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.12 * alpha);
+        let _ = cr.fill();
+        draw_pango_text(
+            cr,
+            "×",
+            btn_x,
+            btn_y + 1.0,
+            20.0,
+            "Inter Medium 11",
+            pango::Alignment::Center,
+            (0.82, 0.82, 0.86, alpha),
+        );
+
+        let dots_w = 16.0 + count as f64 * 14.0;
+        draw_pango_text(
+            cr,
+            &preview,
+            x + 38.0,
+            y + (h - 15.0) * 0.5,
+            (w - 46.0 - dots_w).max(20.0),
+            "Inter Medium 9.5",
+            pango::Alignment::Left,
+            (0.92, 0.92, 0.95, alpha),
+        );
+    } else {
+        // Minimal count label on left when compact.
+        draw_pango_text(
+            cr,
+            &count.to_string(),
+            x + 14.0,
+            y + (h - 14.0) * 0.5,
+            24.0,
+            "JetBrains Mono SemiBold 8.5",
+            pango::Alignment::Left,
+            (0.72, 0.72, 0.78, alpha),
+        );
+    }
 }
 
-/// Smooth concave cubic-Bézier liquid blob bridge tearing straight down from the bottom-middle of the notch.
-fn draw_vertical_metaball(
+fn draw_collected_dots_right(
     cr: &cairo::Context,
-    cx: f64,
-    top_y: f64,
-    dot_cy: f64,
-    half_w: f64,
-    rgba: (f64, f64, f64, f64),
+    right_anchor_x: f64,
+    cy: f64,
+    dots: &[CollectedNotification],
+    hovered_seq: Option<u64>,
+    alpha: f64,
+    hits: &mut HitRegions,
 ) {
-    let dist = (dot_cy - top_y).max(0.0);
-    let tension = (1.0 - (dist / 44.0)).clamp(0.0, 1.0);
-    if tension <= 0.02 {
-        return;
-    }
-    let my = (top_y + dot_cy) * 0.5;
-    let waist = half_w * (0.18 + 0.58 * tension);
+    let spacing = 14.0;
+    for (idx, dot) in dots.iter().enumerate() {
+        let cx = right_anchor_x - idx as f64 * spacing;
+        let is_hovered = hovered_seq == Some(dot.seq);
+        let r = if is_hovered { 5.4 } else { 4.3 };
 
-    cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
+        hits.collected_dots.push((
+            dot.seq,
+            RectF {
+                x: cx - 7.5,
+                y: cy - 9.0,
+                w: 15.0,
+                h: 18.0,
+            },
+        ));
+
+        if is_hovered {
+            cr.arc(cx, cy, r + 2.2, 0.0, 2.0 * PI);
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.25 * alpha);
+            let _ = cr.fill();
+        }
+        cr.arc(cx, cy, r, 0.0, 2.0 * PI);
+        cr.set_source_rgba(dot.accent_rgb.0, dot.accent_rgb.1, dot.accent_rgb.2, alpha);
+        let _ = cr.fill();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_media_content(
+    cr: &cairo::Context,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    now_ms: u64,
+    media: &MediaSummary,
+    frame: &IslandRenderFrame,
+    dots_reserved_w: f64,
+    pointer_xy: Option<(f64, f64)>,
+    cache: &mut IconAccentCache,
+    hits: &mut HitRegions,
+) {
+    let expand = frame.media_expand;
+    let alpha = frame.notch_alpha;
+    let art_pb = media.art_path.as_deref().and_then(|p| cache.load_art(p));
+
+    // Smoothly interpolate artwork size & position from compact (30x30) to expanded (44x44).
+    let art_size = 30.0 + 14.0 * expand;
+    let art_x = x + 12.0 + 4.0 * expand;
+    let art_y = y + (46.0 - 30.0) * 0.5 * (1.0 - expand) + 12.0 * expand;
+    draw_rounded_pixbuf_or_placeholder(
+        cr,
+        art_pb.as_ref(),
+        art_x,
+        art_y,
+        art_size,
+        art_size,
+        8.0 + 2.0 * expand,
+        (0.16, 0.16, 0.20),
+        alpha,
+    );
+
+    // Track title + artist beside artwork.
+    let text_x = art_x + art_size + 11.0;
+    let viz_w = 34.0;
+    let text_w = (w - (text_x - x) - viz_w - dots_reserved_w - 18.0).max(40.0);
+    let title_y = art_y + 1.0 + 3.0 * expand;
+    let artist_y = art_y + 16.0 + 6.0 * expand;
+
+    draw_pango_text(
+        cr,
+        &media.title,
+        text_x,
+        title_y,
+        text_w,
+        if expand > 0.5 {
+            "Inter SemiBold 10.5"
+        } else {
+            "Inter SemiBold 9.5"
+        },
+        pango::Alignment::Left,
+        (0.97, 0.97, 0.99, alpha),
+    );
+    draw_pango_text(
+        cr,
+        &media.artist,
+        text_x,
+        artist_y,
+        text_w,
+        if expand > 0.5 {
+            "Inter Regular 9"
+        } else {
+            "Inter Regular 8.5"
+        },
+        pango::Alignment::Left,
+        (0.60, 0.60, 0.66, alpha),
+    );
+
+    // Real 5-band audio-reactive visualizer on right (left of any collected dots).
+    let viz_right = x + w - 14.0 - dots_reserved_w;
+    let viz_x = viz_right - 26.0;
+    let viz_cy = art_y + art_size * 0.5;
+    draw_real_visualizer(cr, viz_x, viz_cy, &frame.viz_bars, media.playing, alpha);
+
+    // Expanded detail drawer: live synchronized lyrics + seekable duration bar + media controls!
+    if expand > 0.15 {
+        let detail_alpha = ((expand - 0.15) / 0.85).clamp(0.0, 1.0) * alpha;
+        let inner_x = x + 16.0;
+        let inner_w = (w - 32.0).max(80.0);
+        let pos_ms = media.estimated_position_ms(now_ms);
+
+        // Optional animated synced lyrics viewport.
+        let mut cursor_y = art_y + art_size + 8.0;
+        if let Some(ref lyrics) = media.lyrics
+            && let Some(win) = lyrics.window_at(pos_ms)
+        {
+            let lyrics_h = 46.0;
+            // Subtle vertical lift as a fresh lyric line enters.
+            let lift = (1.0 - (win.line_progress * 6.0).min(1.0)) * 3.5;
+
+            if let Some(prev) = win.prev {
+                draw_pango_text(
+                    cr,
+                    prev,
+                    inner_x,
+                    cursor_y - 1.0,
+                    inner_w,
+                    "Inter Regular 8",
+                    pango::Alignment::Center,
+                    (1.0, 1.0, 1.0, 0.34 * detail_alpha),
+                );
+            }
+            if let Some(curr) = win.current {
+                draw_pango_text(
+                    cr,
+                    curr,
+                    inner_x,
+                    cursor_y + 13.0 + lift,
+                    inner_w,
+                    "Inter SemiBold 9.5",
+                    pango::Alignment::Center,
+                    (1.0, 1.0, 1.0, 0.98 * detail_alpha),
+                );
+            }
+            if let Some(next) = win.next {
+                draw_pango_text(
+                    cr,
+                    next,
+                    inner_x,
+                    cursor_y + 30.0,
+                    inner_w,
+                    "Inter Regular 8",
+                    pango::Alignment::Center,
+                    (1.0, 1.0, 1.0, 0.36 * detail_alpha),
+                );
+            }
+            cursor_y += lyrics_h + 4.0;
+        } else {
+            cursor_y += 6.0;
+        }
+
+        // Seekable duration bar + tabular JetBrains Mono elapsed/total timing.
+        let time_w = 38.0;
+        let bar_x = inner_x + time_w + 6.0;
+        let bar_w = (inner_w - time_w * 2.0 - 12.0).max(40.0);
+        let bar_cy = cursor_y + 7.0;
+
+        let bar_hit = RectF {
+            x: bar_x,
+            y: bar_cy - 8.0,
+            w: bar_w,
+            h: 16.0,
+        };
+        hits.media_progress = Some(bar_hit);
+        let bar_hovered = pointer_xy.is_some_and(|(px, py)| bar_hit.contains(px, py));
+        let bar_h = if bar_hovered { 5.5 } else { 4.0 };
+
+        draw_pango_text(
+            cr,
+            &format_time_mm_ss(pos_ms),
+            inner_x,
+            bar_cy - 6.0,
+            time_w,
+            "JetBrains Mono Medium 8",
+            pango::Alignment::Left,
+            (0.66, 0.66, 0.72, detail_alpha),
+        );
+        draw_pango_text(
+            cr,
+            &format_time_mm_ss(media.duration_ms),
+            inner_x + inner_w - time_w,
+            bar_cy - 6.0,
+            time_w,
+            "JetBrains Mono Medium 8",
+            pango::Alignment::Right,
+            (0.66, 0.66, 0.72, detail_alpha),
+        );
+
+        pill_path(cr, bar_x, bar_cy - bar_h * 0.5, bar_w, bar_h);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.18 * detail_alpha);
+        let _ = cr.fill();
+
+        let ratio = media.progress_ratio(now_ms);
+        let fill_w = (bar_w * ratio).max(bar_h);
+        pill_path(cr, bar_x, bar_cy - bar_h * 0.5, fill_w, bar_h);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.94 * detail_alpha);
+        let _ = cr.fill();
+
+        // Interactive vector media controls: Previous | Play/Pause | Next.
+        let ctrl_cy = (h - 24.0).max(bar_cy + 24.0);
+        let mid_x = x + w * 0.5;
+        let btn_size = 32.0;
+
+        let prev_rect = RectF {
+            x: mid_x - 62.0 - btn_size * 0.5,
+            y: ctrl_cy - btn_size * 0.5,
+            w: btn_size,
+            h: btn_size,
+        };
+        let play_rect = RectF {
+            x: mid_x - 18.0,
+            y: ctrl_cy - 18.0,
+            w: 36.0,
+            h: 36.0,
+        };
+        let next_rect = RectF {
+            x: mid_x + 62.0 - btn_size * 0.5,
+            y: ctrl_cy - btn_size * 0.5,
+            w: btn_size,
+            h: btn_size,
+        };
+        hits.media_prev = Some(prev_rect);
+        hits.media_play_pause = Some(play_rect);
+        hits.media_next = Some(next_rect);
+
+        let prev_hov = pointer_xy.is_some_and(|(px, py)| prev_rect.contains(px, py));
+        let play_hov = pointer_xy.is_some_and(|(px, py)| play_rect.contains(px, py));
+        let next_hov = pointer_xy.is_some_and(|(px, py)| next_rect.contains(px, py));
+
+        if prev_hov {
+            pill_path(cr, prev_rect.x, prev_rect.y, prev_rect.w, prev_rect.h);
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.12 * detail_alpha);
+            let _ = cr.fill();
+        }
+        draw_skip_icon(cr, mid_x - 62.0, ctrl_cy, false, detail_alpha);
+
+        pill_path(cr, play_rect.x, play_rect.y, play_rect.w, play_rect.h);
+        cr.set_source_rgba(
+            1.0,
+            1.0,
+            1.0,
+            (if play_hov { 0.22 } else { 0.14 }) * detail_alpha,
+        );
+        let _ = cr.fill();
+        draw_play_pause_icon(cr, mid_x, ctrl_cy, media.playing, detail_alpha);
+
+        if next_hov {
+            pill_path(cr, next_rect.x, next_rect.y, next_rect.w, next_rect.h);
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.12 * detail_alpha);
+            let _ = cr.fill();
+        }
+        draw_skip_icon(cr, mid_x + 62.0, ctrl_cy, true, detail_alpha);
+    }
+}
+
+fn draw_real_visualizer(
+    cr: &cairo::Context,
+    x: f64,
+    cy: f64,
+    bars: &[f64; VIZ_BANDS],
+    playing: bool,
+    alpha: f64,
+) {
+    for (i, &level) in bars.iter().enumerate() {
+        let min_h = 3.5;
+        let max_h = 18.0;
+        let h = if playing {
+            min_h + (max_h - min_h) * level.clamp(0.0, 1.0)
+        } else {
+            min_h
+        };
+        let bar_alpha = if playing {
+            (0.45 + 0.55 * level) * alpha
+        } else {
+            0.35 * alpha
+        };
+        cr.set_source_rgba(0.96, 0.96, 0.98, bar_alpha);
+        pill_path(cr, x + i as f64 * 5.2, cy - h * 0.5, 2.8, h);
+        let _ = cr.fill();
+    }
+}
+
+fn draw_play_pause_icon(cr: &cairo::Context, cx: f64, cy: f64, playing: bool, alpha: f64) {
+    cr.set_source_rgba(1.0, 1.0, 1.0, alpha);
+    if playing {
+        // Clean pause bars
+        rounded_rect_path(cr, cx - 5.2, cy - 6.5, 3.4, 13.0, 1.2);
+        let _ = cr.fill();
+        rounded_rect_path(cr, cx + 1.8, cy - 6.5, 3.4, 13.0, 1.2);
+        let _ = cr.fill();
+    } else {
+        // Crisp play triangle (optically centered +1px right)
+        cr.new_path();
+        cr.move_to(cx - 4.2, cy - 7.0);
+        cr.line_to(cx + 6.8, cy);
+        cr.line_to(cx - 4.2, cy + 7.0);
+        cr.close_path();
+        let _ = cr.fill();
+    }
+}
+
+fn draw_skip_icon(cr: &cairo::Context, cx: f64, cy: f64, forward: bool, alpha: f64) {
+    cr.set_source_rgba(0.94, 0.94, 0.97, alpha);
+    let dir = if forward { 1.0 } else { -1.0 };
     cr.new_path();
-    cr.move_to(cx - half_w * 1.25, top_y);
-    cr.curve_to(cx - waist, my, cx - waist, my, cx - half_w * 0.90, dot_cy);
-    cr.line_to(cx + half_w * 0.90, dot_cy);
-    cr.curve_to(cx + waist, my, cx + waist, my, cx + half_w * 1.25, top_y);
+    cr.move_to(cx - 5.5 * dir, cy - 5.5);
+    cr.line_to(cx + 2.5 * dir, cy);
+    cr.line_to(cx - 5.5 * dir, cy + 5.5);
     cr.close_path();
     let _ = cr.fill();
-}
 
-/// Top-edge screen-welded AMOLED notch with smooth concave top shoulders and rounded bottom corners.
-fn notch_path(cr: &cairo::Context, x: f64, w: f64, h: f64) {
-    let br = (h * 0.48).min(w * 0.45).clamp(2.0, 22.0);
-    let sr = (h * 0.34).clamp(0.0, 14.0);
-
-    cr.new_sub_path();
-    // Start on the physical top bezel (y = 0) slightly left of the notch for the concave shoulder.
-    cr.move_to(x - sr, 0.0);
-    // Top-left concave fillet curving smoothly down into the left wall.
-    cr.curve_to(x, 0.0, x, sr * 0.4, x, sr);
-    // Left wall down to bottom-left corner.
-    cr.line_to(x, (h - br).max(sr));
-    // Bottom-left rounded corner.
-    cr.arc_negative(x + br, h - br, br, PI, FRAC_PI_2);
-    // Bottom edge.
-    cr.line_to((x + w - br).max(x + br), h);
-    // Bottom-right rounded corner.
-    cr.arc_negative(x + w - br, h - br, br, FRAC_PI_2, 0.0);
-    // Right wall up to top-right shoulder.
-    cr.line_to(x + w, sr);
-    // Top-right concave fillet flaring smoothly back into the physical top bezel (y = 0).
-    cr.curve_to(x + w, sr * 0.4, x + w, 0.0, x + w + sr, 0.0);
-    cr.close_path();
-}
-
-fn pill_path(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64) {
-    let r = (h * 0.5).min(w * 0.5);
-    cr.new_sub_path();
-    cr.arc(x + w - r, y + r, r, -FRAC_PI_2, FRAC_PI_2);
-    cr.arc(x + r, y + r, r, FRAC_PI_2, 3.0 * FRAC_PI_2);
-    cr.close_path();
-}
-
-/// Crisp custom vector lightning bolt (avoids missing Unicode glyph boxes in Cairo).
-fn draw_lightning_bolt(cr: &cairo::Context, cx: f64, cy: f64, size: f64, rgba: (f64, f64, f64, f64)) {
-    let s = size * 0.5;
-    cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
-    cr.new_path();
-    cr.move_to(cx + s * 0.18, cy - s);
-    cr.line_to(cx - s * 0.62, cy + s * 0.10);
-    cr.line_to(cx - s * 0.04, cy + s * 0.10);
-    cr.line_to(cx - s * 0.18, cy + s);
-    cr.line_to(cx + s * 0.62, cy - s * 0.10);
-    cr.line_to(cx + s * 0.04, cy - s * 0.10);
-    cr.close_path();
+    let bar_x = if forward { cx + 3.2 } else { cx - 5.4 };
+    rounded_rect_path(cr, bar_x, cy - 5.5, 2.2, 11.0, 1.0);
     let _ = cr.fill();
 }
 
@@ -478,9 +1136,10 @@ fn draw_workspace_content(
     h: f64,
     id: i32,
     name: &str,
+    expanded: bool,
     alpha: f64,
 ) {
-    let badge = (h - 14.0).max(16.0);
+    let badge = (h - 16.0).clamp(18.0, 30.0);
     let bx = x + 12.0;
     let by = y + (h - badge) * 0.5;
     pill_path(cr, bx, by, badge, badge);
@@ -495,15 +1154,14 @@ fn draw_workspace_content(
             .map(|c| c.to_string())
             .unwrap_or_else(|| "·".into())
     };
-    draw_text_centered(
+    draw_pango_text(
         cr,
         &badge_text,
         bx,
-        by,
+        by + (badge - 15.0) * 0.5,
         badge,
-        badge,
-        13.0,
-        cairo::FontWeight::Bold,
+        "JetBrains Mono Bold 9.5",
+        pango::Alignment::Center,
         (0.0, 0.0, 0.0, alpha),
     );
 
@@ -512,16 +1170,41 @@ fn draw_workspace_content(
     } else {
         name.to_string()
     };
-    draw_text_left(
-        cr,
-        &title,
-        bx + badge + 12.0,
-        y + h * 0.5 + 4.5,
-        (w - badge - 36.0).max(20.0),
-        13.5,
-        cairo::FontWeight::Bold,
-        (0.95, 0.95, 0.97, alpha),
-    );
+    let text_x = bx + badge + 11.0;
+    let text_w = (w - badge - 32.0).max(20.0);
+    if expanded {
+        draw_pango_text(
+            cr,
+            &title,
+            text_x,
+            y + 9.0,
+            text_w,
+            "Inter SemiBold 10",
+            pango::Alignment::Left,
+            (0.97, 0.97, 0.99, alpha),
+        );
+        draw_pango_text(
+            cr,
+            "Active workspace",
+            text_x,
+            y + 26.0,
+            text_w,
+            "Inter Regular 8",
+            pango::Alignment::Left,
+            (0.56, 0.56, 0.62, alpha),
+        );
+    } else {
+        draw_pango_text(
+            cr,
+            &title,
+            text_x,
+            y + (h - 16.0) * 0.5,
+            text_w,
+            "Inter SemiBold 10",
+            pango::Alignment::Left,
+            (0.96, 0.96, 0.98, alpha),
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -538,7 +1221,6 @@ fn draw_charging_content(
     let (r, g, b) = battery_color_tier(percent).rgb();
     let fill_x = x + w * frame.charge_fill;
 
-    // Continuous sinusoidal liquid wave boundary clipped inside the AMOLED notch.
     cr.set_source_rgba(r, g, b, frame.notch_alpha);
     cr.new_path();
     cr.move_to(x - 16.0, y);
@@ -558,75 +1240,31 @@ fn draw_charging_content(
     cr.close_path();
     let _ = cr.fill();
 
-    // Dark readable pill scrim + vector lightning bolt + status text.
-    let pill_w = (w * 0.64).min(216.0);
-    let pill_h = 26.0;
+    let pill_w = (w * 0.64).min(224.0);
+    let pill_h = 28.0;
     let px = x + (w - pill_w) * 0.5;
     let py = y + (h - pill_h) * 0.5;
     pill_path(cr, px, py, pill_w, pill_h);
-    cr.set_source_rgba(0.0, 0.0, 0.0, 0.62 * frame.notch_alpha);
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.66 * frame.notch_alpha);
     let _ = cr.fill();
 
-    draw_lightning_bolt(cr, px + 18.0, py + pill_h * 0.5, 13.0, (r, g, b, frame.notch_alpha));
-    draw_text_left(
+    draw_lightning_bolt(
+        cr,
+        px + 18.0,
+        py + pill_h * 0.5,
+        13.0,
+        (r, g, b, frame.notch_alpha),
+    );
+    draw_pango_text(
         cr,
         message,
         px + 30.0,
-        py + pill_h * 0.5 + 4.5,
+        py + (pill_h - 15.0) * 0.5,
         (pill_w - 40.0).max(20.0),
-        13.0,
-        cairo::FontWeight::Bold,
+        "Inter SemiBold 9.5",
+        pango::Alignment::Left,
         (0.98, 0.98, 0.99, frame.notch_alpha),
     );
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_media_content(
-    cr: &cairo::Context,
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-    title: &str,
-    artist: &str,
-    frame: &IslandRenderFrame,
-) {
-    let art = (h - 14.0).max(16.0);
-    let ax = x + 12.0;
-    let ay = y + (h - art) * 0.5;
-    pill_path(cr, ax, ay, art, art);
-    cr.set_source_rgba(0.18, 0.18, 0.22, frame.notch_alpha);
-    let _ = cr.fill();
-
-    draw_text_left(
-        cr,
-        title,
-        ax + art + 10.0,
-        y + h * 0.44,
-        (w - art - 70.0).max(20.0),
-        12.5,
-        cairo::FontWeight::Bold,
-        (0.96, 0.96, 0.98, frame.notch_alpha),
-    );
-    draw_text_left(
-        cr,
-        artist,
-        ax + art + 10.0,
-        y + h * 0.78,
-        (w - art - 70.0).max(20.0),
-        11.0,
-        cairo::FontWeight::Normal,
-        (0.62, 0.62, 0.67, frame.notch_alpha),
-    );
-
-    let eq_x = x + w - 36.0;
-    let mid_y = y + h * 0.5;
-    cr.set_source_rgba(0.94, 0.94, 0.96, 0.85 * frame.notch_alpha);
-    for i in 0..4 {
-        let bar_h = 6.0 + 9.0 * ((frame.eq_phase + i as f64 * 1.15).sin() * 0.5 + 0.5);
-        pill_path(cr, eq_x + i as f64 * 5.5, mid_y - bar_h * 0.5, 3.0, bar_h);
-        let _ = cr.fill();
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -636,114 +1274,212 @@ fn draw_notification_content(
     y: f64,
     w: f64,
     h: f64,
+    app_name: &str,
     summary: &str,
     body: &str,
     accent_rgb: (f64, f64, f64),
+    icon_pixbuf: Option<&Pixbuf>,
     alpha: f64,
 ) {
-    // Solid app-icon-colored indicator dot on the left.
-    cr.arc(x + 19.0, y + h * 0.5, 5.0, 0.0, 2.0 * PI);
-    cr.set_source_rgba(accent_rgb.0, accent_rgb.1, accent_rgb.2, alpha);
-    let _ = cr.fill();
-
-    let text_x = x + 30.0;
-    let max_w = (w - 44.0).max(20.0);
-    if body.trim().is_empty() {
-        draw_text_left(
+    // Real app icon rendered cleanly in a rounded squircle on the left.
+    let icon_size = 36.0;
+    let ix = x + 12.0;
+    let iy = y + (h - icon_size) * 0.5;
+    if let Some(pb) = icon_pixbuf {
+        draw_rounded_pixbuf_or_placeholder(
             cr,
-            summary,
-            text_x,
-            y + h * 0.5 + 4.5,
-            max_w,
-            13.0,
-            cairo::FontWeight::Bold,
-            (0.96, 0.96, 0.98, alpha),
+            Some(pb),
+            ix,
+            iy,
+            icon_size,
+            icon_size,
+            9.0,
+            accent_rgb,
+            alpha,
         );
     } else {
-        draw_text_left(
+        rounded_rect_path(cr, ix, iy, icon_size, icon_size, 9.0);
+        cr.set_source_rgba(accent_rgb.0, accent_rgb.1, accent_rgb.2, 0.92 * alpha);
+        let _ = cr.fill();
+        let initial = app_name
+            .trim()
+            .chars()
+            .next()
+            .unwrap_or('•')
+            .to_ascii_uppercase()
+            .to_string();
+        draw_pango_text(
+            cr,
+            &initial,
+            ix,
+            iy + 8.0,
+            icon_size,
+            "Inter Bold 12",
+            pango::Alignment::Center,
+            (0.0, 0.0, 0.0, alpha),
+        );
+    }
+
+    let text_x = ix + icon_size + 12.0;
+    let max_w = (w - (text_x - x) - 14.0).max(20.0);
+    if body.trim().is_empty() {
+        draw_pango_text(
             cr,
             summary,
             text_x,
-            y + h * 0.43,
+            y + (h - 17.0) * 0.5,
             max_w,
-            12.5,
-            cairo::FontWeight::Bold,
-            (0.96, 0.96, 0.98, alpha),
+            "Inter SemiBold 10",
+            pango::Alignment::Left,
+            (0.97, 0.97, 0.99, alpha),
         );
-        draw_text_left(
+    } else {
+        draw_pango_text(
+            cr,
+            summary,
+            text_x,
+            y + 11.0,
+            max_w,
+            "Inter SemiBold 9.8",
+            pango::Alignment::Left,
+            (0.97, 0.97, 0.99, alpha),
+        );
+        draw_pango_text(
             cr,
             body,
             text_x,
-            y + h * 0.77,
+            y + 30.0,
             max_w,
-            11.0,
-            cairo::FontWeight::Normal,
-            (0.66, 0.66, 0.72, alpha),
+            "Inter Regular 8.8",
+            pango::Alignment::Left,
+            (0.65, 0.65, 0.71, alpha),
         );
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_text_left(
+fn draw_rounded_pixbuf_or_placeholder(
     cr: &cairo::Context,
-    text: &str,
-    x: f64,
-    baseline_y: f64,
-    max_w: f64,
-    size: f64,
-    weight: cairo::FontWeight,
-    rgba: (f64, f64, f64, f64),
-) {
-    cr.select_font_face("Sans", cairo::FontSlant::Normal, weight);
-    cr.set_font_size(size);
-    cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
-    let clipped = truncate_to_width(cr, text, max_w);
-    cr.move_to(x, baseline_y);
-    let _ = cr.show_text(&clipped);
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_text_centered(
-    cr: &cairo::Context,
-    text: &str,
+    pixbuf: Option<&Pixbuf>,
     x: f64,
     y: f64,
     w: f64,
     h: f64,
-    size: f64,
-    weight: cairo::FontWeight,
-    rgba: (f64, f64, f64, f64),
+    radius: f64,
+    fallback_rgb: (f64, f64, f64),
+    alpha: f64,
 ) {
-    cr.select_font_face("Sans", cairo::FontSlant::Normal, weight);
-    cr.set_font_size(size);
-    cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
-    let clipped = truncate_to_width(cr, text, (w - 16.0).max(16.0));
-    if let Ok(ext) = cr.text_extents(&clipped) {
-        let tx = x + (w - ext.width()) * 0.5 - ext.x_bearing();
-        let ty = y + (h - ext.height()) * 0.5 - ext.y_bearing();
-        cr.move_to(tx, ty);
-        let _ = cr.show_text(&clipped);
+    cr.save().ok();
+    rounded_rect_path(cr, x, y, w, h, radius);
+    cr.clip();
+    if let Some(pb) = pixbuf {
+        let sx = w / pb.width().max(1) as f64;
+        let sy = h / pb.height().max(1) as f64;
+        cr.translate(x, y);
+        cr.scale(sx, sy);
+        cr.set_source_pixbuf(pb, 0.0, 0.0);
+        let _ = cr.paint_with_alpha(alpha);
+    } else {
+        cr.set_source_rgba(fallback_rgb.0, fallback_rgb.1, fallback_rgb.2, alpha);
+        let _ = cr.paint();
     }
+    cr.restore().ok();
 }
 
-fn truncate_to_width(cr: &cairo::Context, text: &str, max_w: f64) -> String {
-    if let Ok(ext) = cr.text_extents(text)
-        && ext.width() <= max_w
-    {
-        return text.to_string();
+#[allow(clippy::too_many_arguments)]
+fn draw_pango_text(
+    cr: &cairo::Context,
+    text: &str,
+    x: f64,
+    y: f64,
+    max_w: f64,
+    font_desc: &str,
+    align: pango::Alignment,
+    rgba: (f64, f64, f64, f64),
+) {
+    let layout = pangocairo::functions::create_layout(cr);
+    layout.set_font_description(Some(&pango::FontDescription::from_string(font_desc)));
+    layout.set_text(text);
+    layout.set_width((max_w * pango::SCALE as f64) as i32);
+    layout.set_ellipsize(pango::EllipsizeMode::End);
+    layout.set_single_paragraph_mode(true);
+    layout.set_alignment(align);
+
+    cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
+    cr.move_to(x, y);
+    pangocairo::functions::show_layout(cr, &layout);
+}
+
+fn rounded_rect_path(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, radius: f64) {
+    let r = radius.min(w * 0.5).min(h * 0.5).max(1.0);
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -FRAC_PI_2, 0.0);
+    cr.arc(x + w - r, y + h - r, r, 0.0, FRAC_PI_2);
+    cr.arc(x + r, y + h - r, r, FRAC_PI_2, PI);
+    cr.arc(x + r, y + r, r, PI, 3.0 * FRAC_PI_2);
+    cr.close_path();
+}
+
+fn draw_vertical_metaball(
+    cr: &cairo::Context,
+    cx: f64,
+    top_y: f64,
+    dot_cy: f64,
+    half_w: f64,
+    rgba: (f64, f64, f64, f64),
+) {
+    let dist = (dot_cy - top_y).max(0.0);
+    let tension = (1.0 - (dist / 38.0)).clamp(0.0, 1.0);
+    if tension <= 0.02 {
+        return;
     }
-    let mut out = String::new();
-    for ch in text.chars() {
-        let mut candidate = out.clone();
-        candidate.push(ch);
-        candidate.push('…');
-        if let Ok(ext) = cr.text_extents(&candidate)
-            && ext.width() > max_w
-        {
-            break;
-        }
-        out.push(ch);
-    }
-    out.push('…');
-    out
+    let my = (top_y + dot_cy) * 0.5;
+    let waist = half_w * (0.18 + 0.58 * tension);
+
+    cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
+    cr.new_path();
+    cr.move_to(cx - half_w * 1.25, top_y);
+    cr.curve_to(cx - waist, my, cx - waist, my, cx - half_w * 0.90, dot_cy);
+    cr.line_to(cx + half_w * 0.90, dot_cy);
+    cr.curve_to(cx + waist, my, cx + waist, my, cx + half_w * 1.25, top_y);
+    cr.close_path();
+    let _ = cr.fill();
+}
+
+fn notch_path(cr: &cairo::Context, x: f64, w: f64, h: f64) {
+    let br = (h * 0.44).min(w * 0.42).clamp(2.0, 26.0);
+    let sr = (h * 0.30).clamp(0.0, 14.0);
+
+    cr.new_sub_path();
+    cr.move_to(x - sr, 0.0);
+    cr.curve_to(x, 0.0, x, sr * 0.4, x, sr);
+    cr.line_to(x, (h - br).max(sr));
+    cr.arc_negative(x + br, h - br, br, PI, FRAC_PI_2);
+    cr.line_to((x + w - br).max(x + br), h);
+    cr.arc_negative(x + w - br, h - br, br, FRAC_PI_2, 0.0);
+    cr.line_to(x + w, sr);
+    cr.curve_to(x + w, sr * 0.4, x + w, 0.0, x + w + sr, 0.0);
+    cr.close_path();
+}
+
+fn pill_path(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64) {
+    let r = (h * 0.5).min(w * 0.5);
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -FRAC_PI_2, FRAC_PI_2);
+    cr.arc(x + r, y + r, r, FRAC_PI_2, 3.0 * FRAC_PI_2);
+    cr.close_path();
+}
+
+fn draw_lightning_bolt(cr: &cairo::Context, cx: f64, cy: f64, size: f64, rgba: (f64, f64, f64, f64)) {
+    let s = size * 0.5;
+    cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
+    cr.new_path();
+    cr.move_to(cx + s * 0.18, cy - s);
+    cr.line_to(cx - s * 0.62, cy + s * 0.10);
+    cr.line_to(cx - s * 0.04, cy + s * 0.10);
+    cr.line_to(cx - s * 0.18, cy + s);
+    cr.line_to(cx + s * 0.62, cy - s * 0.10);
+    cr.line_to(cx + s * 0.04, cy - s * 0.10);
+    cr.close_path();
+    let _ = cr.fill();
 }

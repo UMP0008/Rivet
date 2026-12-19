@@ -1,10 +1,12 @@
 use crate::model::{IslandState, NotificationPhase, PrimaryActivity};
 use rivet_core::config::AnimationMode;
+use rivet_services::audio_viz::VIZ_BANDS;
 
-const TIME_SCALE: f64 = 0.62;
-const DOT_DIAMETER: f64 = 38.0;
-const NOTIF_CARD_W: f64 = 344.0;
-const NOTIF_CARD_H: f64 = 50.0;
+const TIME_SCALE: f64 = 0.65;
+/// Sleek, smaller app-colored droplet tearing off from bottom-middle of notch.
+pub const DOT_DIAMETER: f64 = 24.0;
+pub const NOTIF_CARD_W: f64 = 356.0;
+pub const NOTIF_CARD_H: f64 = 58.0;
 const NOTIF_STACK_GAP: f64 = 10.0;
 
 #[derive(Clone, Copy, Debug)]
@@ -44,7 +46,7 @@ struct NotifAnim {
     content_scale: Spring,
     content_alpha: f64,
     surface_alpha: f64,
-    /// `1.0` = pure app-icon-colored circular dot, `0.0` = AMOLED black notification card.
+    /// `1.0` = pure app-icon-colored circular droplet, `0.0` = AMOLED black notification card.
     dot_fill: f64,
 }
 
@@ -69,11 +71,12 @@ pub struct IslandRenderFrame {
     pub notch_w: f64,
     pub notch_h: f64,
     pub notch_alpha: f64,
+    pub media_expand: f64,
     pub shake_x: f64,
     pub charge_fill: f64,
     pub wave_amp: f64,
     pub wave_phase: f64,
-    pub eq_phase: f64,
+    pub viz_bars: [f64; VIZ_BANDS],
     pub notif_items: Vec<NotifRenderItem>,
 }
 
@@ -82,10 +85,11 @@ pub struct IslandPhysics {
     notch_w: Spring,
     notch_h: Spring,
     notch_alpha: f64,
+    media_expand: Spring,
     charge_fill: Spring,
     shake_time: Option<f64>,
     wave_phase: f64,
-    eq_phase: f64,
+    viz_bars: [f64; VIZ_BANDS],
     notif_anims: Vec<NotifAnim>,
 }
 
@@ -101,10 +105,11 @@ impl IslandPhysics {
             notch_w: Spring::new(96.0),
             notch_h: Spring::new(0.0),
             notch_alpha: 0.0,
+            media_expand: Spring::new(0.0),
             charge_fill: Spring::new(0.0),
             shake_time: None,
             wave_phase: 0.0,
-            eq_phase: 0.0,
+            viz_bars: [0.0; VIZ_BANDS],
             notif_anims: Vec::new(),
         }
     }
@@ -123,23 +128,26 @@ impl IslandPhysics {
     ) -> IslandRenderFrame {
         let raw_dt = raw_dt.clamp(0.001, 0.032);
         let dt = raw_dt * TIME_SCALE;
-        let has_main = state.has_main_activity();
-        let has_notifs = !state.notifications.is_empty();
-        let active = has_main || has_notifs;
+        let active = state.is_active();
 
         let (target_w, target_h) = target_notch_size(state);
         let target_notch_alpha = if active { 1.0 } else { 0.0 };
+        let is_media_primary =
+            state.persistent_media.is_some() && state.transient_primary.is_none();
+        let target_media_expand = if is_media_primary && state.is_expanded_detail() {
+            1.0
+        } else {
+            0.0
+        };
 
         let target_charge = match state.transient_primary {
             Some(PrimaryActivity::Charging { percent, .. }) => percent as f64 / 100.0,
             _ => 0.0,
         };
         let is_charging = matches!(state.transient_primary, Some(PrimaryActivity::Charging { .. }));
-        let is_media = state.persistent_media.is_some() && state.transient_primary.is_none();
 
-        // Spawn every new notification tucked into the bottom-middle of the notch so it
-        // visibly tears straight downward as a liquid droplet.
-        let spawn_y = (self.notch_h.pos - DOT_DIAMETER * 0.72).max(-14.0);
+        // Spawn every new notification tucked into the bottom-middle of the notch.
+        let spawn_y = (self.notch_h.pos - DOT_DIAMETER * 0.72).max(-12.0);
         self.notif_anims
             .retain(|a| state.notifications.iter().any(|n| n.seq == a.seq));
         for notif in &state.notifications {
@@ -150,7 +158,7 @@ impl IslandPhysics {
                     w: Spring::new(DOT_DIAMETER),
                     h: Spring::new(DOT_DIAMETER),
                     radius: Spring::new(DOT_DIAMETER * 0.5),
-                    content_scale: Spring::new(0.80),
+                    content_scale: Spring::new(0.82),
                     content_alpha: 0.0,
                     surface_alpha: 1.0,
                     dot_fill: 1.0,
@@ -158,10 +166,27 @@ impl IslandPhysics {
             }
         }
 
+        // Smooth real PipeWire audio visualizer bars at 60 fps.
+        let target_bars = state
+            .persistent_media
+            .as_ref()
+            .filter(|m| m.playing)
+            .map(|m| m.viz_bars)
+            .unwrap_or([0.0; VIZ_BANDS]);
+        for i in 0..VIZ_BANDS {
+            let rate = if target_bars[i] > self.viz_bars[i] {
+                22.0
+            } else {
+                10.0
+            };
+            self.viz_bars[i] += (target_bars[i] - self.viz_bars[i]) * (raw_dt * rate).min(1.0);
+        }
+
         if anim == AnimationMode::Off {
             self.notch_w.snap(target_w);
             self.notch_h.snap(target_h);
             self.notch_alpha = target_notch_alpha;
+            self.media_expand.snap(target_media_expand);
             self.charge_fill.snap(target_charge);
             self.shake_time = None;
             let notif_items = self.step_notifs(state, now_ms, dt, true, false);
@@ -171,11 +196,12 @@ impl IslandPhysics {
                 notch_w: self.notch_w.pos,
                 notch_h: self.notch_h.pos,
                 notch_alpha: self.notch_alpha,
+                media_expand: self.media_expand.pos,
                 shake_x: 0.0,
                 charge_fill: self.charge_fill.pos,
                 wave_amp: 0.0,
                 wave_phase: 0.0,
-                eq_phase: 0.0,
+                viz_bars: target_bars,
                 notif_items,
             };
         }
@@ -185,6 +211,7 @@ impl IslandPhysics {
             self.notch_h.snap(target_h);
             let step = raw_dt / 0.18;
             self.notch_alpha = move_toward(self.notch_alpha, target_notch_alpha, step);
+            self.media_expand.snap(target_media_expand);
             self.charge_fill.snap(target_charge);
             self.shake_time = None;
             let notif_items = self.step_notifs(state, now_ms, raw_dt, false, true);
@@ -196,19 +223,21 @@ impl IslandPhysics {
                 notch_w: self.notch_w.pos,
                 notch_h: self.notch_h.pos,
                 notch_alpha: self.notch_alpha,
+                media_expand: self.media_expand.pos,
                 shake_x: 0.0,
                 charge_fill: self.charge_fill.pos,
                 wave_amp: 0.0,
                 wave_phase: 0.0,
-                eq_phase: 0.0,
+                viz_bars: self.viz_bars,
                 notif_items,
             };
         }
 
-        // Smooth, measured notch spring anchored dead-center at y = 0.
-        self.notch_w.step(target_w, 150.0, 21.5, dt);
-        self.notch_h.step(target_h, 155.0, 22.0, dt);
-        self.notch_alpha = move_toward(self.notch_alpha, target_notch_alpha, raw_dt * 4.5);
+        // Smooth, critically-damped organic notch spring anchored dead-center at y = 0.
+        self.notch_w.step(target_w, 165.0, 22.5, dt);
+        self.notch_h.step(target_h, 170.0, 23.0, dt);
+        self.notch_alpha = move_toward(self.notch_alpha, target_notch_alpha, raw_dt * 4.8);
+        self.media_expand.step(target_media_expand, 180.0, 24.0, dt);
         self.charge_fill.step(target_charge, 72.0, 15.0, dt);
 
         let shake_x = if let Some(t) = self.shake_time {
@@ -231,10 +260,6 @@ impl IslandPhysics {
             0.0
         };
 
-        if is_media {
-            self.eq_phase += 3.8 * raw_dt;
-        }
-
         let notif_items = self.step_notifs(state, now_ms, dt, false, false);
 
         let settled_hidden = !active && self.notch_h.pos <= 1.2 && self.notch_alpha <= 0.02;
@@ -245,19 +270,27 @@ impl IslandPhysics {
 
         let still_animating = !self.notch_w.is_settled(target_w)
             || !self.notch_h.is_settled(target_h)
+            || (self.media_expand.pos - target_media_expand).abs() > 0.01
             || self.shake_time.is_some();
+
+        // Only keep ticking when actively animating, charging, notifications running, or music playing.
+        let needs_continuous_tick = is_charging
+            || !state.notifications.is_empty()
+            || state.transient_primary.is_some()
+            || state.persistent_media.as_ref().is_some_and(|m| m.playing);
 
         IslandRenderFrame {
             visible: !settled_hidden,
-            keep_ticking: active || still_animating,
+            keep_ticking: needs_continuous_tick || still_animating,
             notch_w: self.notch_w.pos.max(0.0),
             notch_h: self.notch_h.pos.max(0.0),
             notch_alpha: self.notch_alpha,
+            media_expand: self.media_expand.pos.clamp(0.0, 1.0),
             shake_x,
             charge_fill: self.charge_fill.pos.clamp(0.0, 1.0),
             wave_amp,
             wave_phase: self.wave_phase,
-            eq_phase: self.eq_phase,
+            viz_bars: self.viz_bars,
             notif_items,
         }
     }
@@ -272,7 +305,7 @@ impl IslandPhysics {
     ) -> Vec<NotifRenderItem> {
         let notch_bottom = self.notch_h.pos.max(12.0);
         let first_card_y = notch_bottom + 14.0;
-        let absorb_y = (notch_bottom - DOT_DIAMETER * 0.78).max(-18.0);
+        let absorb_y = (notch_bottom - DOT_DIAMETER * 0.78).max(-14.0);
         let mut out = Vec::with_capacity(state.notifications.len());
 
         for (idx, notif) in state.notifications.iter().enumerate() {
@@ -289,40 +322,36 @@ impl IslandPhysics {
                 target_s_alpha,
                 target_dot_fill,
             ) = match phase {
-                // Beat 1: blob tears straight down from the bottom-middle of the notch as a solid app-colored dot.
                 NotificationPhase::TearingOff => (
                     DOT_DIAMETER,
                     DOT_DIAMETER,
                     DOT_DIAMETER * 0.5,
-                    notch_bottom + 10.0,
-                    0.80,
+                    notch_bottom + 9.0,
+                    0.82,
                     0.0,
                     1.0,
                     1.0,
                 ),
-                // Beat 2: Apple iOS app-open morph (colored dot -> AMOLED notification card + content zoom in).
                 NotificationPhase::Expanded => (
                     NOTIF_CARD_W,
                     NOTIF_CARD_H,
-                    16.0,
+                    18.0,
                     stack_y,
                     1.0,
                     1.0,
                     1.0,
                     0.0,
                 ),
-                // Beat 4: Apple iOS app-close morph (card -> solid app-colored circular dot + content zoom out).
                 NotificationPhase::CollapsingToDot => (
                     DOT_DIAMETER,
                     DOT_DIAMETER,
                     DOT_DIAMETER * 0.5,
                     stack_y,
-                    0.80,
+                    0.82,
                     0.0,
                     1.0,
                     1.0,
                 ),
-                // Beat 5: circular droplet glides straight back up and melts into the bottom-middle of the notch.
                 NotificationPhase::AbsorbingIntoNotch => (
                     DOT_DIAMETER,
                     DOT_DIAMETER,
@@ -349,7 +378,7 @@ impl IslandPhysics {
                     anim.y.snap(stack_y);
                     anim.w.snap(NOTIF_CARD_W);
                     anim.h.snap(NOTIF_CARD_H);
-                    anim.radius.snap(16.0);
+                    anim.radius.snap(18.0);
                     anim.content_scale.snap(1.0);
                     let a = if matches!(
                         phase,
@@ -363,21 +392,21 @@ impl IslandPhysics {
                     anim.surface_alpha = anim.content_alpha;
                     anim.dot_fill = 0.0;
                 } else {
-                    anim.y.step(target_y, 170.0, 23.5, dt);
-                    anim.w.step(target_w, 195.0, 25.0, dt);
-                    anim.h.step(target_h, 195.0, 25.0, dt);
-                    anim.radius.step(target_r, 185.0, 24.5, dt);
-                    anim.content_scale.step(target_scale, 200.0, 25.0, dt);
+                    anim.y.step(target_y, 175.0, 24.0, dt);
+                    anim.w.step(target_w, 200.0, 25.5, dt);
+                    anim.h.step(target_h, 200.0, 25.5, dt);
+                    anim.radius.step(target_r, 190.0, 25.0, dt);
+                    anim.content_scale.step(target_scale, 205.0, 25.5, dt);
                     let fade_rate = if target_c_alpha > anim.content_alpha {
-                        7.0
+                        7.2
                     } else {
-                        10.0
+                        10.5
                     };
                     anim.content_alpha =
                         move_toward(anim.content_alpha, target_c_alpha, dt * fade_rate);
                     anim.surface_alpha =
                         move_toward(anim.surface_alpha, target_s_alpha, dt * 6.0);
-                    anim.dot_fill = move_toward(anim.dot_fill, target_dot_fill, dt * 6.5);
+                    anim.dot_fill = move_toward(anim.dot_fill, target_dot_fill, dt * 6.8);
                 }
 
                 out.push(NotifRenderItem {
@@ -399,19 +428,55 @@ impl IslandPhysics {
 }
 
 fn target_notch_size(state: &IslandState) -> (f64, f64) {
+    let dots = state.collected_notifications.len();
+    let dots_w = if dots > 0 {
+        12.0 + dots as f64 * 14.0
+    } else {
+        0.0
+    };
+
     if let Some(ref primary) = state.transient_primary {
         return match primary {
-            PrimaryActivity::WorkspaceSwitch { .. } => (216.0, 44.0),
-            PrimaryActivity::Charging { .. } => (340.0, 52.0),
+            PrimaryActivity::WorkspaceSwitch { .. } => {
+                if state.is_expanded_detail() {
+                    (256.0 + dots_w, 50.0)
+                } else {
+                    (220.0 + dots_w, 44.0)
+                }
+            }
+            PrimaryActivity::Charging { .. } => {
+                if state.is_expanded_detail() {
+                    (364.0, 60.0)
+                } else {
+                    (340.0, 52.0)
+                }
+            }
         };
     }
-    if state.persistent_media.is_some() {
-        return (284.0, 48.0);
+
+    if let Some(ref media) = state.persistent_media {
+        if state.is_expanded_detail() {
+            let has_lyrics = media.lyrics.as_ref().is_some_and(|l| !l.is_empty());
+            return if has_lyrics {
+                (428.0, 184.0)
+            } else {
+                (416.0, 134.0)
+            };
+        }
+        return (306.0 + dots_w, 46.0);
     }
+
+    if dots > 0 {
+        if state.is_expanded_detail() {
+            return ((218.0 + dots_w).min(340.0), 42.0);
+        }
+        return (68.0 + dots_w, 28.0);
+    }
+
     if !state.notifications.is_empty() {
-        // Welded top-bezel notch lip from which droplets tear off and re-absorb.
         return (104.0, 16.0);
     }
+
     (96.0, 0.0)
 }
 
@@ -451,6 +516,16 @@ mod tests {
         off.trigger_charge_shake();
         let frame_off = off.step(&state, 1_040, 0.04, AnimationMode::Off);
         assert_eq!(frame_off.shake_x, 0.0);
+    }
+
+    #[test]
+    fn media_hover_expands_notch_height_for_controls_and_lyrics() {
+        let mut state = IslandState::default();
+        state.set_media_simple("Softly".into(), "Karan Aujla".into(), 0);
+        let (cw, ch) = target_notch_size(&state);
+        state.hovered = true;
+        let (ew, eh) = target_notch_size(&state);
+        assert!(ew > cw && eh > ch + 70.0);
     }
 
     #[test]
