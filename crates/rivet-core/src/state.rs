@@ -157,6 +157,62 @@ fn default_theme_state_path() -> Option<PathBuf> {
     Some(PathBuf::from(home).join(".local/state/rivet/theme-state.json"))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PinnedDockApp {
+    pub class_key: String,
+    pub desktop_id: Option<String>,
+    pub display_name: String,
+    pub icon_hint: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DockState {
+    pub pinned: Vec<PinnedDockApp>,
+}
+
+impl DockState {
+    pub fn load() -> Self {
+        let Some(path) = default_dock_state_path() else {
+            return Self::default();
+        };
+        Self::load_from(&path)
+    }
+
+    pub fn load_from(path: &Path) -> Self {
+        let Ok(raw) = fs::read_to_string(path) else {
+            return Self::default();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    pub fn save(&self) -> io::Result<()> {
+        let Some(path) = default_dock_state_path() else {
+            return Ok(());
+        };
+        self.save_to(&path)
+    }
+
+    pub fn save_to(&self, path: &Path) -> io::Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp_path = path.with_file_name("dock-state.json.tmp");
+        let data = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
+        fs::write(&tmp_path, data)?;
+        fs::rename(&tmp_path, path)
+    }
+}
+
+fn default_dock_state_path() -> Option<PathBuf> {
+    if let Some(state_home) = std::env::var_os("XDG_STATE_HOME")
+        && !state_home.is_empty()
+    {
+        return Some(PathBuf::from(state_home).join("rivet/dock-state.json"));
+    }
+    let home = std::env::var_os("HOME")?;
+    Some(PathBuf::from(home).join(".local/state/rivet/dock-state.json"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

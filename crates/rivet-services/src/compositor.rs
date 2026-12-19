@@ -1,12 +1,25 @@
+use serde::Deserialize;
 use std::path::PathBuf;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowInfo {
+    pub address: String,
+    pub class: String,
+    pub title: String,
+    pub workspace_id: i32,
+    pub workspace_name: String,
+    pub focus_history_id: i32,
+    pub mapped: bool,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CompositorEvent {
     WorkspaceChanged { id: i32, name: String },
     FocusedMonitorChanged { name: String, workspace_name: String },
+    WindowsChanged,
 }
 
 pub fn parse_hyprland_event_line(line: &str) -> Option<CompositorEvent> {
@@ -39,12 +52,60 @@ pub fn parse_hyprland_event_line(line: &str) -> Option<CompositorEvent> {
                 workspace_name: ws.trim().to_string(),
             })
         }
+        "openwindow"
+        | "closewindow"
+        | "activewindow"
+        | "activewindowv2"
+        | "windowtitle"
+        | "windowtitlev2"
+        | "movewindow"
+        | "movewindowv2" => Some(CompositorEvent::WindowsChanged),
         _ => None,
     }
 }
 
+#[derive(Deserialize)]
+struct RawWorkspace {
+    id: i32,
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct RawClient {
+    address: String,
+    #[serde(default)]
+    mapped: bool,
+    #[serde(default)]
+    class: String,
+    #[serde(default)]
+    title: String,
+    workspace: RawWorkspace,
+    #[serde(rename = "focusHistoryID", default)]
+    focus_history_id: i32,
+}
+
+pub fn parse_hyprland_clients_json(raw: &str) -> Vec<WindowInfo> {
+    let Ok(clients) = serde_json::from_str::<Vec<RawClient>>(raw) else {
+        return Vec::new();
+    };
+    clients
+        .into_iter()
+        .filter(|c| c.mapped && !c.class.trim().is_empty())
+        .map(|c| WindowInfo {
+            address: c.address,
+            class: c.class,
+            title: c.title,
+            workspace_id: c.workspace.id,
+            workspace_name: c.workspace.name,
+            focus_history_id: c.focus_history_id,
+            mapped: c.mapped,
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug)]
 pub struct HyprlandBackend {
+    cmd_socket: PathBuf,
     event_socket: PathBuf,
 }
 
@@ -58,8 +119,31 @@ impl HyprlandBackend {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/tmp"));
-        let event_socket = runtime_dir.join("hypr").join(sig).join(".socket2.sock");
-        Some(Self { event_socket })
+        let dir = runtime_dir.join("hypr").join(sig);
+        Some(Self {
+            cmd_socket: dir.join(".socket.sock"),
+            event_socket: dir.join(".socket2.sock"),
+        })
+    }
+
+    async fn send_cmd(&self, command: &str) -> Option<String> {
+        let mut stream = UnixStream::connect(&self.cmd_socket).await.ok()?;
+        stream.write_all(command.as_bytes()).await.ok()?;
+        let mut buf = Vec::with_capacity(4096);
+        stream.read_to_end(&mut buf).await.ok()?;
+        String::from_utf8(buf).ok()
+    }
+
+    pub async fn query_clients(&self) -> Vec<WindowInfo> {
+        self.send_cmd("j/clients")
+            .await
+            .map(|raw| parse_hyprland_clients_json(&raw))
+            .unwrap_or_default()
+    }
+
+    pub async fn focus_window(&self, address: &str) {
+        let cmd = format!("dispatch focuswindow address:{address}");
+        let _ = self.send_cmd(&cmd).await;
     }
 
     pub fn spawn_event_stream(&self, tx: mpsc::Sender<CompositorEvent>) {
@@ -108,7 +192,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_hyprland_workspace_and_focusedmon_events() {
+    fn parses_hyprland_workspace_focusedmon_and_window_events() {
         assert_eq!(
             parse_hyprland_event_line("workspacev2>>3,code\n"),
             Some(CompositorEvent::WorkspaceChanged {
@@ -132,8 +216,24 @@ mod tests {
         );
         assert_eq!(
             parse_hyprland_event_line("openwindow>>abc,1,kitty,hi"),
-            None
+            Some(CompositorEvent::WindowsChanged)
+        );
+        assert_eq!(
+            parse_hyprland_event_line("activewindowv2>>55c1e4eed740"),
+            Some(CompositorEvent::WindowsChanged)
         );
         assert_eq!(parse_hyprland_event_line("malformed-no-delim"), None);
+    }
+
+    #[test]
+    fn parses_hyprland_clients_json_and_filters_unmapped() {
+        let raw = r#"[
+            {"address":"0x1","mapped":true,"class":"kitty","title":"zsh","workspace":{"id":1,"name":"1"},"focusHistoryID":0},
+            {"address":"0x2","mapped":false,"class":"hidden","title":"x","workspace":{"id":1,"name":"1"},"focusHistoryID":2}
+        ]"#;
+        let wins = parse_hyprland_clients_json(raw);
+        assert_eq!(wins.len(), 1);
+        assert_eq!(wins[0].class, "kitty");
+        assert_eq!(wins[0].focus_history_id, 0);
     }
 }
