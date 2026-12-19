@@ -419,6 +419,9 @@ impl AppFinderSurface {
             }
             _ => glib::Propagation::Proceed,
         });
+        // Capture phase: the search Entry would otherwise swallow Enter/Up/Down before the
+        // window-level handler sees them, so Enter never launched the selected app.
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         window.add_controller(keys);
 
         Self {
