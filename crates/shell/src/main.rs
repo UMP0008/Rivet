@@ -6,6 +6,7 @@ use rivet_core::config::RivetConfig;
 use rivet_core::fluid::AnchorOrigin;
 use rivet_core::ipc::{IpcRequest, IpcResponse, RegionId};
 use rivet_core::state::ThemeState;
+use rivet_dock::DockSurface;
 use rivet_dynamic_island::DynamicIslandSurface;
 use rivet_wallpaper_switcher::WallpaperSwitcherSurface;
 use rivet_services::audio_viz::spawn_audio_visualizer;
@@ -30,6 +31,7 @@ struct ShellState {
     config: Rc<RefCell<RivetConfig>>,
     app_finder: AppFinderSurface,
     dynamic_island: DynamicIslandSurface,
+    dock: DockSurface,
     wallpaper_switcher: WallpaperSwitcherSurface,
 }
 
@@ -41,6 +43,14 @@ fn with_island(f: impl FnOnce(&DynamicIslandSurface)) {
     SHELL.with(|cell| {
         if let Some(shell) = cell.borrow().as_ref() {
             f(&shell.dynamic_island);
+        }
+    });
+}
+
+fn with_dock(f: impl FnOnce(&DockSurface)) {
+    SHELL.with(|cell| {
+        if let Some(shell) = cell.borrow().as_ref() {
+            f(&shell.dock);
         }
     });
 }
@@ -64,6 +74,9 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 if shell.dynamic_island.is_active() {
                     visible_regions.push(RegionId::DynamicIsland);
                 }
+                if shell.dock.is_open() {
+                    visible_regions.push(RegionId::Dock);
+                }
                 if shell.wallpaper_switcher.is_open() {
                     visible_regions.push(RegionId::WallpaperSwitcher);
                 }
@@ -79,6 +92,18 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
             }
             IpcRequest::CloseRegion(RegionId::AppFinder) => {
                 shell.app_finder.close();
+                IpcResponse::Ok
+            }
+            IpcRequest::ToggleRegion(RegionId::Dock) => {
+                shell.dock.toggle();
+                IpcResponse::Ok
+            }
+            IpcRequest::OpenRegion(RegionId::Dock) => {
+                shell.dock.open();
+                IpcResponse::Ok
+            }
+            IpcRequest::CloseRegion(RegionId::Dock) => {
+                shell.dock.close();
                 IpcResponse::Ok
             }
             IpcRequest::ToggleRegion(RegionId::WallpaperSwitcher) => {
@@ -99,6 +124,7 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
             }
             IpcRequest::CloseAll => {
                 shell.app_finder.close();
+                shell.dock.close();
                 shell.wallpaper_switcher.close();
                 shell.dynamic_island.clear();
                 IpcResponse::Ok
@@ -108,6 +134,7 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 install_base_css(fresh.high_contrast);
                 shell.app_finder.reload_config(&fresh);
                 shell.dynamic_island.reload_config(&fresh);
+                shell.dock.reload_config(&fresh);
                 shell.wallpaper_switcher.reload_config(&fresh);
                 *shell.config.borrow_mut() = fresh;
                 IpcResponse::Ok
@@ -150,6 +177,7 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
 fn start_background_services(
     replace_notifications: bool,
     media_cmd_rx: tokio::sync::mpsc::Receiver<MediaCommand>,
+    mut focus_win_rx: tokio::sync::mpsc::Receiver<String>,
 ) {
     let socket_path = default_socket_path();
     std::thread::spawn(move || {
@@ -183,16 +211,42 @@ fn start_background_services(
                 }
             };
 
-            // 1. Hyprland compositor event stream (.socket2.sock) -> Workspace switching.
+            // 1. Hyprland compositor event stream (.socket2.sock) -> Workspace switching & live Dock windows.
             if let Some(hypr) = HyprlandBackend::from_env() {
+                let initial_clients = hypr.query_clients().await;
+                glib::MainContext::default().invoke(move || {
+                    with_dock(|dock| dock.update_windows(initial_clients));
+                });
+
+                let hypr_focus = hypr.clone();
+                tokio::spawn(async move {
+                    while let Some(addr) = focus_win_rx.recv().await {
+                        hypr_focus.focus_window(&addr).await;
+                    }
+                });
+
                 let (ws_tx, mut ws_rx) = tokio::sync::mpsc::channel(32);
                 hypr.spawn_event_stream(ws_tx);
+                let hypr_query = hypr.clone();
                 tokio::spawn(async move {
                     while let Some(ev) = ws_rx.recv().await {
-                        if let CompositorEvent::WorkspaceChanged { id, name } = ev {
-                            glib::MainContext::default().invoke(move || {
-                                with_island(|island| island.on_workspace_switch(id, name));
-                            });
+                        match ev {
+                            CompositorEvent::WorkspaceChanged { id, name } => {
+                                glib::MainContext::default().invoke(move || {
+                                    with_island(|island| island.on_workspace_switch(id, name));
+                                });
+                                let clients = hypr_query.query_clients().await;
+                                glib::MainContext::default().invoke(move || {
+                                    with_dock(|dock| dock.update_windows(clients));
+                                });
+                            }
+                            CompositorEvent::WindowsChanged
+                            | CompositorEvent::FocusedMonitorChanged { .. } => {
+                                let clients = hypr_query.query_clients().await;
+                                glib::MainContext::default().invoke(move || {
+                                    with_dock(|dock| dock.update_windows(clients));
+                                });
+                            }
                         }
                     }
                 });
@@ -470,6 +524,7 @@ fn main() -> glib::ExitCode {
         let backdrop = BackdropCatcher::new(app);
         let app_finder = AppFinderSurface::mount(app, config.clone(), backdrop.clone());
         let dynamic_island = DynamicIslandSurface::mount(app, config.clone());
+        let dock = DockSurface::mount(app, config.clone());
         if let Some(rgb) = theme_state.accent_rgb {
             dynamic_island.set_accent_rgb(rgb);
         }
@@ -494,6 +549,11 @@ fn main() -> glib::ExitCode {
         let (media_cmd_tx, media_cmd_rx) = tokio::sync::mpsc::channel(16);
         dynamic_island.set_media_command_handler(move |cmd| {
             let _ = media_cmd_tx.try_send(cmd);
+        });
+
+        let (focus_win_tx, focus_win_rx) = tokio::sync::mpsc::channel(16);
+        dock.set_focus_window_handler(move |addr| {
+            let _ = focus_win_tx.try_send(addr);
         });
 
         let finder_for_edge = app_finder.clone();
@@ -524,17 +584,33 @@ fn main() -> glib::ExitCode {
             }),
         );
 
+        // Bottom-center edge trigger: hovering the bottom bezel reveals the context-aware Dock.
+        let dock_for_bottom_edge = dock.clone();
+        spawn_edge_triggers_all_monitors(
+            app,
+            AnchorOrigin::BottomCenter,
+            260,
+            4,
+            80,
+            Rc::new(move |_| {
+                if !dock_for_bottom_edge.is_open() {
+                    dock_for_bottom_edge.open();
+                }
+            }),
+        );
+
         SHELL.with(|cell| {
             *cell.borrow_mut() = Some(ShellState {
                 app: app.clone(),
                 config,
                 app_finder,
                 dynamic_island,
+                dock,
                 wallpaper_switcher,
             });
         });
 
-        start_background_services(replace_notifications, media_cmd_rx);
+        start_background_services(replace_notifications, media_cmd_rx, focus_win_rx);
     });
 
     // Pass empty args to GTK so custom flags like `--replace-notifications` aren't rejected.
