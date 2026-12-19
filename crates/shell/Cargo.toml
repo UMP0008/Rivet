@@ -6,7 +6,7 @@ license = "MIT"
 
 [features]
 default = ["layer-shell"]
-layer-shell = ["rivet-ui/layer-shell", "rivet-app-finder/layer-shell"]
+layer-shell = ["rivet-ui/layer-shell", "rivet-app-finder/layer-shell", "rivet-dynamic-island/layer-shell"]
 
 [[bin]]
 name = "rivet-shell"
@@ -19,6 +19,7 @@ path = "src/bin/rivetctl.rs"
 [dependencies]
 rivet-app-finder.workspace = true
 rivet-core.workspace = true
+rivet-dynamic-island.workspace = true
 rivet-services.workspace = true
 rivet-ui.workspace = true
 gtk.workspace = true

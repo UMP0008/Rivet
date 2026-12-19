@@ -21,3 +21,4 @@ rivet-core = { path = "crates/rivet-core" }
 rivet-services = { path = "crates/rivet-services" }
 rivet-ui = { path = "crates/rivet-ui" }
 rivet-app-finder = { path = "crates/app-finder" }
+rivet-dynamic-island = { path = "crates/dynamic-island" }

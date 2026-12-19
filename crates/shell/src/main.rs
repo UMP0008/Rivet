@@ -1,14 +1,18 @@
+use gtk::Application;
+use gtk::glib;
+use gtk::prelude::*;
 use rivet_app_finder::AppFinderSurface;
 use rivet_core::config::RivetConfig;
 use rivet_core::fluid::AnchorOrigin;
 use rivet_core::ipc::{IpcRequest, IpcResponse, RegionId};
+use rivet_dynamic_island::DynamicIslandSurface;
+use rivet_services::compositor::{CompositorEvent, HyprlandBackend};
 use rivet_services::ipc_bus::{BindOutcome, IpcServer, default_socket_path};
+use rivet_services::notifications::{NotificationServerStatus, spawn_notification_server};
+use rivet_services::power::{PowerEvent, spawn_upower_watcher};
 use rivet_ui::edge_trigger::spawn_edge_triggers_all_monitors;
 use rivet_ui::fluid_surface::{BackdropCatcher, OpenTriggerSource};
 use rivet_ui::tokens::install_base_css;
-use gtk::glib;
-use gtk::prelude::*;
-use gtk::Application;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -18,10 +22,19 @@ struct ShellState {
     app: Application,
     config: Rc<RefCell<RivetConfig>>,
     app_finder: AppFinderSurface,
+    dynamic_island: DynamicIslandSurface,
 }
 
 thread_local! {
     static SHELL: RefCell<Option<ShellState>> = const { RefCell::new(None) };
+}
+
+fn with_island(f: impl FnOnce(&DynamicIslandSurface)) {
+    SHELL.with(|cell| {
+        if let Some(shell) = cell.borrow().as_ref() {
+            f(&shell.dynamic_island);
+        }
+    });
 }
 
 fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
@@ -40,6 +53,9 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 if shell.app_finder.is_open() {
                     visible_regions.push(RegionId::AppFinder);
                 }
+                if shell.dynamic_island.is_active() {
+                    visible_regions.push(RegionId::DynamicIsland);
+                }
                 IpcResponse::Status { visible_regions }
             }
             IpcRequest::ToggleRegion(RegionId::AppFinder) => {
@@ -54,15 +70,45 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 shell.app_finder.close();
                 IpcResponse::Ok
             }
+            IpcRequest::CloseRegion(RegionId::DynamicIsland) => {
+                shell.dynamic_island.clear();
+                IpcResponse::Ok
+            }
             IpcRequest::CloseAll => {
                 shell.app_finder.close();
+                shell.dynamic_island.clear();
                 IpcResponse::Ok
             }
             IpcRequest::ReloadConfig => {
                 let fresh = RivetConfig::load();
                 install_base_css(fresh.high_contrast);
                 shell.app_finder.reload_config(&fresh);
+                shell.dynamic_island.reload_config(&fresh);
                 *shell.config.borrow_mut() = fresh;
+                IpcResponse::Ok
+            }
+            IpcRequest::Notify {
+                app_name,
+                summary,
+                body,
+            } => {
+                shell.dynamic_island.on_notification(app_name, summary, body);
+                IpcResponse::Ok
+            }
+            IpcRequest::IslandWorkspace { id, name } => {
+                shell.dynamic_island.on_workspace_switch(id, name);
+                IpcResponse::Ok
+            }
+            IpcRequest::IslandCharge { percent, plugged } => {
+                shell.dynamic_island.on_charging(percent, plugged);
+                IpcResponse::Ok
+            }
+            IpcRequest::IslandMedia { title, artist } => {
+                shell.dynamic_island.on_media(title, artist);
+                IpcResponse::Ok
+            }
+            IpcRequest::IslandClear => {
+                shell.dynamic_island.clear();
                 IpcResponse::Ok
             }
             IpcRequest::ToggleRegion(other)
@@ -70,18 +116,11 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
             | IpcRequest::CloseRegion(other) => IpcResponse::Error {
                 message: format!("region {other:?} is not yet mounted in rivet-shell"),
             },
-            IpcRequest::Notify { .. }
-            | IpcRequest::IslandWorkspace { .. }
-            | IpcRequest::IslandCharge { .. }
-            | IpcRequest::IslandMedia { .. }
-            | IpcRequest::IslandClear => IpcResponse::Error {
-                message: "dynamic-island is not yet mounted in rivet-shell".into(),
-            },
         }
     })
 }
 
-fn start_ipc_thread() {
+fn start_background_services(replace_notifications: bool) {
     let socket_path = default_socket_path();
     std::thread::spawn(move || {
         let rt = match tokio::runtime::Builder::new_current_thread()
@@ -90,13 +129,13 @@ fn start_ipc_thread() {
         {
             Ok(rt) => rt,
             Err(err) => {
-                eprintln!("Rivet: failed to start IPC runtime: {err}");
+                eprintln!("Rivet: failed to start background runtime: {err}");
                 return;
             }
         };
 
         rt.block_on(async move {
-            match IpcServer::bind_or_detect_running(&socket_path).await {
+            let server = match IpcServer::bind_or_detect_running(&socket_path).await {
                 Ok(BindOutcome::AlreadyRunning) => {
                     glib::MainContext::default().invoke(|| {
                         SHELL.with(|cell| {
@@ -105,36 +144,98 @@ fn start_ipc_thread() {
                             }
                         });
                     });
+                    return;
                 }
-                Ok(BindOutcome::Bound(server)) => {
-                    let serve_res = server
-                        .serve(|req| async move {
-                            let (tx, rx) = tokio::sync::oneshot::channel();
-                            glib::MainContext::default().invoke(move || {
-                                let resp = handle_request_on_gtk_thread(req);
-                                let _ = tx.send(resp);
-                            });
-                            rx.await.unwrap_or_else(|_| IpcResponse::Error {
-                                message: "shell UI thread dropped IPC request".into(),
-                            })
-                        })
-                        .await;
-                    if let Err(err) = serve_res {
-                        eprintln!("Rivet: IPC server stopped: {err}");
-                    }
-                }
+                Ok(BindOutcome::Bound(server)) => server,
                 Err(err) => {
                     eprintln!("Rivet: could not bind {}: {err}", socket_path.display());
+                    return;
                 }
+            };
+
+            // 1. Hyprland compositor event stream (.socket2.sock) -> Workspace switching.
+            if let Some(hypr) = HyprlandBackend::from_env() {
+                let (ws_tx, mut ws_rx) = tokio::sync::mpsc::channel(32);
+                hypr.spawn_event_stream(ws_tx);
+                tokio::spawn(async move {
+                    while let Some(ev) = ws_rx.recv().await {
+                        if let CompositorEvent::WorkspaceChanged { id, name } = ev {
+                            glib::MainContext::default().invoke(move || {
+                                with_island(|island| island.on_workspace_switch(id, name));
+                            });
+                        }
+                    }
+                });
+            }
+
+            // 2. UPower D-Bus DisplayDevice watcher -> Charging wave + shake animation.
+            {
+                let (pwr_tx, mut pwr_rx) = tokio::sync::mpsc::channel(16);
+                spawn_upower_watcher(pwr_tx);
+                tokio::spawn(async move {
+                    while let Some(ev) = pwr_rx.recv().await {
+                        match ev {
+                            PowerEvent::ChargerConnected { percent } => {
+                                glib::MainContext::default().invoke(move || {
+                                    with_island(|island| island.on_charging(percent, true));
+                                });
+                            }
+                            PowerEvent::ChargerDisconnected { percent } => {
+                                glib::MainContext::default().invoke(move || {
+                                    with_island(|island| island.on_charging(percent, false));
+                                });
+                            }
+                            PowerEvent::BatteryUpdated { .. } => {}
+                        }
+                    }
+                });
+            }
+
+            // 3. Coexistence-safe org.freedesktop.Notifications D-Bus server.
+            {
+                let (notif_tx, mut notif_rx) = tokio::sync::mpsc::channel(32);
+                match spawn_notification_server(replace_notifications, notif_tx).await {
+                    NotificationServerStatus::PrimaryOwned => {}
+                    NotificationServerStatus::CoexistenceFallback(reason) => {
+                        eprintln!("Rivet: notification coexistence mode: {reason}");
+                    }
+                }
+                tokio::spawn(async move {
+                    while let Some(n) = notif_rx.recv().await {
+                        glib::MainContext::default().invoke(move || {
+                            with_island(|island| {
+                                island.on_notification(n.app_name, n.summary, n.body);
+                            });
+                        });
+                    }
+                });
+            }
+
+            // 4. Unix control socket server for rivetctl.
+            let serve_res = server
+                .serve(|req| async move {
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    glib::MainContext::default().invoke(move || {
+                        let resp = handle_request_on_gtk_thread(req);
+                        let _ = tx.send(resp);
+                    });
+                    rx.await.unwrap_or_else(|_| IpcResponse::Error {
+                        message: "shell UI thread dropped IPC request".into(),
+                    })
+                })
+                .await;
+            if let Err(err) = serve_res {
+                eprintln!("Rivet: IPC server stopped: {err}");
             }
         });
     });
 }
 
 fn main() -> glib::ExitCode {
+    let replace_notifications = std::env::args().any(|a| a == "--replace-notifications");
     let application = Application::builder().application_id(APP_ID).build();
 
-    application.connect_activate(|app| {
+    application.connect_activate(move |app| {
         let already_mounted = SHELL.with(|cell| cell.borrow().is_some());
         if already_mounted {
             return;
@@ -148,6 +249,7 @@ fn main() -> glib::ExitCode {
 
         let backdrop = BackdropCatcher::new(app);
         let app_finder = AppFinderSurface::mount(app, config.clone(), backdrop);
+        let dynamic_island = DynamicIslandSurface::mount(app, config.clone());
 
         let finder_for_edge = app_finder.clone();
         let dwell_ms = config.borrow().edge_dwell_ms;
@@ -169,11 +271,13 @@ fn main() -> glib::ExitCode {
                 app: app.clone(),
                 config,
                 app_finder,
+                dynamic_island,
             });
         });
 
-        start_ipc_thread();
+        start_background_services(replace_notifications);
     });
 
-    application.run()
+    // Pass empty args to GTK so custom flags like `--replace-notifications` aren't rejected.
+    application.run_with_args(&[] as &[&str])
 }

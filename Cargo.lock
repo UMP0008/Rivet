@@ -791,6 +791,7 @@ dependencies = [
  "gtk4",
  "rivet-app-finder",
  "rivet-core",
+ "rivet-dynamic-island",
  "rivet-services",
  "rivet-ui",
  "tokio",
