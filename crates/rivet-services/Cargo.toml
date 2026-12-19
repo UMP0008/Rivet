@@ -5,5 +5,7 @@ edition = "2024"
 license = "MIT"
 
 [dependencies]
+futures-util.workspace = true
 rivet-core.workspace = true
 tokio.workspace = true
+zbus.workspace = true
