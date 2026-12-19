@@ -112,6 +112,7 @@ pub struct DynamicIslandSurface {
     area: DrawingArea,
     runtime: Rc<RefCell<IslandRuntime>>,
     ticking: Rc<Cell<bool>>,
+    collect_timer_gen: Rc<Cell<u64>>,
 }
 
 impl DynamicIslandSurface {
@@ -196,6 +197,7 @@ impl DynamicIslandSurface {
             area: area.clone(),
             runtime: runtime.clone(),
             ticking: Rc::new(Cell::new(false)),
+            collect_timer_gen: Rc::new(Cell::new(0)),
         };
 
         // Interactive hover: smoothly expands details only while hovering the notch itself,
@@ -634,6 +636,28 @@ impl DynamicIslandSurface {
         self.ensure_ticking();
     }
 
+    fn schedule_collected_expiry(&self) {
+        let delay_ms = {
+            let rt = self.runtime.borrow();
+            let now_ms = rt.now_ms();
+            rt.state
+                .next_collected_expiry_ms()
+                .map(|exp| exp.saturating_sub(now_ms).max(50))
+        };
+        let token = self.collect_timer_gen.get().wrapping_add(1);
+        self.collect_timer_gen.set(token);
+        let Some(delay_ms) = delay_ms else {
+            return;
+        };
+        let gen_ref = self.collect_timer_gen.clone();
+        let this = self.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(delay_ms), move || {
+            if gen_ref.get() == token {
+                this.wake();
+            }
+        });
+    }
+
     fn ensure_ticking(&self) {
         if self.ticking.replace(true) {
             return;
@@ -641,6 +665,7 @@ impl DynamicIslandSurface {
         let runtime = self.runtime.clone();
         let ticking = self.ticking.clone();
         let window = self.window.clone();
+        let this = self.clone();
         self.area.add_tick_callback(move |widget, frame_clock| {
             let (visible, keep_ticking, region_rects) = {
                 let mut rt = runtime.borrow_mut();
@@ -710,6 +735,8 @@ impl DynamicIslandSurface {
                     glib::idle_add_local_once(move || {
                         win.set_visible(false);
                     });
+                } else {
+                    this.schedule_collected_expiry();
                 }
                 glib::ControlFlow::Break
             }

@@ -12,6 +12,7 @@ pub const RETRACT_ABSORB_MS: u64 = 320;
 pub const TOTAL_RETRACT_MS: u64 = RETRACT_COLLAPSE_MS + RETRACT_ABSORB_MS;
 pub const MAX_VISIBLE_NOTIFICATIONS: usize = 4;
 pub const MAX_COLLECTED_DOTS: usize = 5;
+pub const COLLECTED_DOT_HOLD_MS: u64 = 18_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BatteryColorTier {
@@ -161,6 +162,7 @@ pub struct CollectedNotification {
     pub summary: String,
     pub body: String,
     pub accent_rgb: (f64, f64, f64),
+    pub expires_at_ms: u64,
 }
 
 /// Compositional notch state: every live activity (media, workspace, charging, OSD,
@@ -403,6 +405,7 @@ impl IslandState {
                     summary,
                     body,
                     accent_rgb,
+                    expires_at_ms: now_ms.saturating_add(COLLECTED_DOT_HOLD_MS),
                 },
             );
             if self.collected_notifications.len() > MAX_COLLECTED_DOTS {
@@ -535,6 +538,7 @@ impl IslandState {
                             summary: n.summary,
                             body: n.body,
                             accent_rgb: n.accent_rgb,
+                            expires_at_ms: now_ms.saturating_add(COLLECTED_DOT_HOLD_MS),
                         },
                     );
                     if self.collected_notifications.len() > MAX_COLLECTED_DOTS {
@@ -546,6 +550,27 @@ impl IslandState {
             }
         }
         self.notifications = remaining;
+
+        if !self.hovered && !self.collected_notifications.is_empty() {
+            self.collected_notifications
+                .retain(|c| now_ms < c.expires_at_ms);
+            if let Some(hov_seq) = self.hovered_dot_seq
+                && !self
+                    .collected_notifications
+                    .iter()
+                    .any(|c| c.seq == hov_seq)
+            {
+                self.hovered_dot_seq = None;
+            }
+        }
+    }
+
+    /// Returns the earliest `expires_at_ms` among collected notification dots, if any.
+    pub fn next_collected_expiry_ms(&self) -> Option<u64> {
+        self.collected_notifications
+            .iter()
+            .map(|c| c.expires_at_ms)
+            .min()
     }
 }
 
@@ -627,6 +652,42 @@ mod tests {
         state.expire_at(14_000 + TOTAL_RETRACT_MS + 10);
         assert!(state.notifications.is_empty());
         assert!(state.collected_notifications.is_empty());
+    }
+
+    #[test]
+    fn collected_notification_dots_expire_after_timeout() {
+        let mut state = IslandState::default();
+        state.push_notification(
+            "Chat".into(),
+            "chat".into(),
+            "Ping".into(),
+            "Hey".into(),
+            (0.2, 0.6, 1.0),
+            1_000,
+        );
+
+        let absorb_ms = 1_000 + NOTIFICATION_HOLD_MS + TOTAL_RETRACT_MS + 10;
+        state.expire_at(1_000 + NOTIFICATION_HOLD_MS);
+        state.expire_at(absorb_ms);
+        assert_eq!(state.collected_notifications.len(), 1);
+        assert_eq!(
+            state.next_collected_expiry_ms(),
+            Some(absorb_ms + COLLECTED_DOT_HOLD_MS)
+        );
+
+        // Still present before timeout.
+        state.expire_at(absorb_ms + COLLECTED_DOT_HOLD_MS - 1);
+        assert_eq!(state.collected_notifications.len(), 1);
+
+        // Automatically cleared once timeout elapses (when not hovered).
+        state.hovered = true;
+        state.expire_at(absorb_ms + COLLECTED_DOT_HOLD_MS + 1);
+        assert_eq!(state.collected_notifications.len(), 1);
+
+        state.hovered = false;
+        state.expire_at(absorb_ms + COLLECTED_DOT_HOLD_MS + 1);
+        assert!(state.collected_notifications.is_empty());
+        assert_eq!(state.next_collected_expiry_ms(), None);
     }
 
     #[test]
