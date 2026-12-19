@@ -6,7 +6,7 @@ pub const WORKSPACE_HOLD_MS: u64 = 1_650;
 pub const OSD_HOLD_MS: u64 = 1_650;
 pub const CHARGING_HOLD_MS: u64 = 3_600;
 pub const NOTIFICATION_HOLD_MS: u64 = 4_600;
-pub const TEAR_OFF_MS: u64 = 240;
+pub const TEAR_OFF_MS: u64 = 300;
 pub const RETRACT_COLLAPSE_MS: u64 = 320;
 pub const RETRACT_ABSORB_MS: u64 = 320;
 pub const TOTAL_RETRACT_MS: u64 = RETRACT_COLLAPSE_MS + RETRACT_ABSORB_MS;
@@ -170,6 +170,14 @@ pub struct IslandState {
     pub osd: Option<OsdSlot>,
     pub notifications: Vec<NotificationToast>,
     pub collected_notifications: Vec<CollectedNotification>,
+    /// True when the user hovers the top-middle screen edge while idle to peek at
+    /// activities, clock, workspace, battery, and notifications.
+    pub peek_open: bool,
+    /// Ambient status remembered for the idle peek hub (never wakes the notch on its own).
+    pub ambient_workspace_id: i32,
+    pub ambient_workspace_name: String,
+    pub ambient_battery_percent: Option<u8>,
+    pub ambient_battery_plugged: bool,
     pub hovered: bool,
     pub pinned_expanded: bool,
     pub hovered_dot_seq: Option<u64>,
@@ -192,6 +200,12 @@ impl IslandState {
         self.has_main_activity()
             || !self.notifications.is_empty()
             || !self.collected_notifications.is_empty()
+            || self.peek_open
+    }
+
+    pub fn set_ambient_battery(&mut self, percent: u8, plugged: bool) {
+        self.ambient_battery_percent = Some(percent.min(100));
+        self.ambient_battery_plugged = plugged;
     }
 
     pub fn is_expanded_detail(&self) -> bool {
@@ -284,6 +298,8 @@ impl IslandState {
     }
 
     pub fn on_workspace_switch(&mut self, id: i32, name: String, now_ms: u64) {
+        self.ambient_workspace_id = id;
+        self.ambient_workspace_name = name.clone();
         self.workspace = Some(WorkspaceSlot {
             id,
             name,
@@ -304,6 +320,8 @@ impl IslandState {
     /// Returns `true` if this event represents a fresh charger connection that should shake.
     pub fn on_charging(&mut self, percent: u8, plugged: bool, now_ms: u64) -> bool {
         let clamped = percent.min(100);
+        self.ambient_battery_percent = Some(clamped);
+        self.ambient_battery_plugged = plugged;
         let already_charging = self.charging.as_ref().is_some_and(|c| c.plugged);
         let message = if !plugged {
             format!("On battery · {clamped}%")
@@ -411,6 +429,7 @@ impl IslandState {
         self.osd = None;
         self.notifications.clear();
         self.collected_notifications.clear();
+        self.peek_open = false;
         self.pinned_expanded = false;
         self.hovered_dot_seq = None;
     }

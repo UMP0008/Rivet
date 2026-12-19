@@ -77,6 +77,7 @@ struct IslandRuntime {
     hits: HitRegions,
     pointer_xy: Option<(f64, f64)>,
     pointer_cursor: bool,
+    last_input_rects: Vec<(i32, i32, i32, i32)>,
     on_media_cmd: Option<MediaCmdCallback>,
 }
 
@@ -134,6 +135,7 @@ impl DynamicIslandSurface {
             hits: HitRegions::default(),
             pointer_xy: None,
             pointer_cursor: false,
+            last_input_rects: Vec::new(),
             on_media_cmd: None,
         }));
 
@@ -205,15 +207,22 @@ impl DynamicIslandSurface {
                 let next_hovered = on_notch || on_card;
                 let hover_changed = rt.state.hovered != next_hovered;
                 rt.state.hovered = next_hovered;
-                rt.state.hovered_dot_seq = rt
+                if !next_hovered && rt.state.peek_open {
+                    rt.state.peek_open = false;
+                }
+                let next_dot = rt
                     .hits
                     .collected_dots
                     .iter()
                     .find(|(_, r)| r.contains(x, y))
                     .map(|(seq, _)| *seq);
+                let dot_changed = rt.state.hovered_dot_seq != next_dot;
+                rt.state.hovered_dot_seq = next_dot;
                 let clickable = rt.hits.is_clickable(x, y);
                 let cursor_changed = rt.pointer_cursor != clickable;
                 rt.pointer_cursor = clickable;
+                let needs_hover_redraw = rt.state.persistent_media.is_some()
+                    && rt.state.is_expanded_detail();
                 drop(rt);
                 if cursor_changed {
                     handle
@@ -222,7 +231,7 @@ impl DynamicIslandSurface {
                 }
                 if hover_changed {
                     handle.wake();
-                } else {
+                } else if dot_changed || cursor_changed || needs_hover_redraw {
                     handle.area.queue_draw();
                 }
             });
@@ -233,6 +242,7 @@ impl DynamicIslandSurface {
                 let mut rt = handle.runtime.borrow_mut();
                 rt.pointer_xy = None;
                 rt.state.hovered = false;
+                rt.state.peek_open = false;
                 rt.state.pinned_expanded = false;
                 rt.state.hovered_dot_seq = None;
                 let cursor_changed = rt.pointer_cursor;
@@ -330,6 +340,24 @@ impl DynamicIslandSurface {
 
     pub fn set_media_command_handler(&self, handler: impl Fn(MediaCommand) + 'static) {
         self.runtime.borrow_mut().on_media_cmd = Some(Rc::new(handler));
+    }
+
+    pub fn on_peek_open(&self) {
+        {
+            let mut rt = self.runtime.borrow_mut();
+            if !rt.state.has_main_activity() {
+                rt.state.peek_open = true;
+                rt.state.hovered = true;
+            }
+        }
+        self.wake();
+    }
+
+    pub fn set_ambient_battery(&self, percent: u8, plugged: bool) {
+        self.runtime
+            .borrow_mut()
+            .state
+            .set_ambient_battery(percent, plugged);
     }
 
     pub fn on_workspace_switch(&self, id: i32, name: String) {
@@ -495,33 +523,38 @@ impl DynamicIslandSurface {
 
                 // Compute exact tight input region rects (notch + visible notification cards).
                 let cx = SURFACE_WIDTH as f64 * 0.5;
-                let mut rects = Vec::new();
+                let mut raw_rects: Vec<(i32, i32, i32, i32)> = Vec::new();
                 if frame.notch_h >= 2.0 {
                     let nx = (cx - frame.notch_w * 0.5 - 14.0).floor().max(0.0) as i32;
                     let nw = (frame.notch_w + 28.0).ceil() as i32;
                     let nh = (frame.notch_h + 6.0).ceil() as i32;
-                    rects.push(cairo::RectangleInt::new(nx, 0, nw, nh));
+                    raw_rects.push((nx, 0, nw, nh));
                 }
                 for item in &frame.notif_items {
                     if item.w >= 8.0 && item.h >= 8.0 && item.surface_alpha > 0.05 {
                         let ix = (cx - item.w * 0.5).floor().max(0.0) as i32;
                         let iy = item.y.floor().max(0.0) as i32;
-                        rects.push(cairo::RectangleInt::new(
-                            ix,
-                            iy,
-                            item.w.ceil() as i32,
-                            item.h.ceil() as i32,
-                        ));
+                        raw_rects.push((ix, iy, item.w.ceil() as i32, item.h.ceil() as i32));
                     }
                 }
+                let input_changed = rt.last_input_rects != raw_rects;
+                if input_changed {
+                    rt.last_input_rects = raw_rects.clone();
+                }
                 rt.last_frame = frame;
-                (rt.last_frame.visible, rt.last_frame.keep_ticking, rects)
+                (
+                    rt.last_frame.visible,
+                    rt.last_frame.keep_ticking,
+                    input_changed.then_some(raw_rects),
+                )
             };
 
-            if let Some(surface) = window.surface() {
+            if let Some(raw_rects) = region_rects
+                && let Some(surface) = window.surface()
+            {
                 let region = cairo::Region::create();
-                for rect in region_rects {
-                    let _ = region.union_rectangle(&rect);
+                for (rx, ry, rw, rh) in raw_rects {
+                    let _ = region.union_rectangle(&cairo::RectangleInt::new(rx, ry, rw, rh));
                 }
                 surface.set_input_region(&region);
             }
@@ -565,7 +598,7 @@ fn draw_notch_and_stack(
     let notch_h = frame.notch_h;
     let notch_x = cx - notch_w * 0.5 + frame.shake_x;
 
-    // 1. Dead-centered bottom-middle liquid blob bridge for tearing/re-absorbing droplets.
+    // 1. Dead-centered bottom-middle viscous droplet neck separating from & returning to the notch.
     for item in &frame.notif_items {
         let Some(notif) = state.notifications.iter().find(|n| n.seq == item.seq) else {
             continue;
@@ -573,28 +606,23 @@ fn draw_notch_and_stack(
         if item.w < 5.0 || item.h < 5.0 || item.surface_alpha <= 0.02 {
             continue;
         }
-        let is_bridging = matches!(
-            item.phase,
-            NotificationPhase::TearingOff | NotificationPhase::AbsorbingIntoNotch
-        );
-        if is_bridging {
+        let is_droplet_near_notch = item.dot_fill > 0.35
+            || matches!(
+                item.phase,
+                NotificationPhase::TearingOff | NotificationPhase::AbsorbingIntoNotch
+            );
+        if is_droplet_near_notch && notch_h >= 4.0 {
             let dot_cy = item.y + item.h * 0.5;
             let dist = (dot_cy - notch_h).max(0.0);
-            if dist < 38.0 {
-                let (ar, ag, ab) = notif.accent_rgb;
-                let tint = (item.dot_fill * 0.55).clamp(0.0, 1.0);
+            if dist < 46.0 {
                 draw_vertical_metaball(
                     cr,
                     cx,
-                    (notch_h - 4.0).max(0.0),
+                    (notch_h - 3.0).max(0.0),
                     dot_cy,
-                    item.w * 0.44,
-                    (
-                        ar * tint,
-                        ag * tint,
-                        ab * tint,
-                        item.surface_alpha * frame.notch_alpha,
-                    ),
+                    item.w * 0.48,
+                    notif.accent_rgb,
+                    item.surface_alpha * frame.notch_alpha,
                 );
             }
         }
@@ -691,6 +719,17 @@ fn draw_notch_and_stack(
                 ws.id,
                 &ws.name,
                 state.is_expanded_detail(),
+                content_alpha,
+            );
+        } else if state.peek_open {
+            draw_peek_hub_notch(
+                cr,
+                notch_x,
+                0.0,
+                notch_w,
+                notch_h,
+                state,
+                dots_reserved_w,
                 content_alpha,
             );
         } else if !state.collected_notifications.is_empty() {
@@ -1764,21 +1803,163 @@ fn draw_rounded_pixbuf_or_placeholder(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn draw_peek_hub_notch(
+    cr: &cairo::Context,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    state: &IslandState,
+    dots_reserved_w: f64,
+    alpha: f64,
+) {
+    if alpha <= 0.02 {
+        return;
+    }
+    let cy = y + h * 0.5;
+    let mut cursor_x = x + 12.0;
+
+    // 1. Active workspace badge on far left.
+    let ws_id = if state.ambient_workspace_id > 0 {
+        state.ambient_workspace_id
+    } else {
+        1
+    };
+    let ws_name = if state.ambient_workspace_name.is_empty() {
+        ws_id.to_string()
+    } else {
+        state.ambient_workspace_name.clone()
+    };
+    draw_compact_workspace_slot(cr, cursor_x - 4.0, y, 34.0, h, ws_id, &ws_name, alpha);
+    cursor_x += 36.0;
+
+    // 2. Live local clock & date.
+    let (time_str, date_str) = glib::DateTime::now_local()
+        .ok()
+        .map(|dt| {
+            let t = dt
+                .format("%I:%M %p")
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            let d = dt
+                .format("%a, %d %b")
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            (t.trim_start_matches('0').to_string(), d)
+        })
+        .unwrap_or_else(|| ("--:--".into(), String::new()));
+
+    draw_pango_text(
+        cr,
+        &time_str,
+        cursor_x,
+        y + 8.0,
+        96.0,
+        "Inter SemiBold 10",
+        pango::Alignment::Left,
+        (0.98, 0.98, 0.99, alpha),
+    );
+    draw_pango_text(
+        cr,
+        &date_str,
+        cursor_x,
+        y + 24.5,
+        96.0,
+        "Inter Regular 8",
+        pango::Alignment::Left,
+        (0.58, 0.58, 0.64, alpha),
+    );
+    cursor_x += 98.0;
+
+    // 3. Live battery status if available.
+    if let Some(pct) = state.ambient_battery_percent {
+        draw_slot_divider(cr, cursor_x, y, h, alpha);
+        cursor_x += 12.0;
+        let (r, g, b) = battery_color_tier(pct).rgb();
+        if state.ambient_battery_plugged {
+            draw_lightning_bolt(cr, cursor_x + 5.0, cy, 11.5, (r, g, b, alpha));
+        } else {
+            cr.arc(cursor_x + 5.0, cy, 4.0, 0.0, 2.0 * PI);
+            cr.set_source_rgba(r, g, b, alpha);
+            let _ = cr.fill();
+        }
+        draw_pango_label_centered_y(
+            cr,
+            &format!("{pct}%"),
+            cursor_x + 14.0,
+            cy,
+            38.0,
+            "Inter Medium 9",
+            pango::Alignment::Left,
+            (0.92, 0.92, 0.96, alpha),
+        );
+        cursor_x += 56.0;
+    }
+
+    // 4. Notifications summary (right side before clickable collected dots).
+    let right_limit = x + w - dots_reserved_w - 14.0;
+    let rem_w = (right_limit - cursor_x).max(0.0);
+    if rem_w >= 48.0 {
+        draw_slot_divider(cr, cursor_x, y, h, alpha);
+        let status_label = state
+            .hovered_dot_seq
+            .and_then(|seq| state.collected_notifications.iter().find(|c| c.seq == seq))
+            .map(|c| format!("{} · {}", c.app_name, c.summary))
+            .unwrap_or_else(|| {
+                let n = state.collected_notifications.len();
+                match n {
+                    0 => "All clear".into(),
+                    1 => "1 unread".into(),
+                    _ => format!("{n} unread"),
+                }
+            });
+        draw_pango_text(
+            cr,
+            &status_label,
+            cursor_x + 10.0,
+            cy - 7.5,
+            (rem_w - 10.0).max(20.0),
+            "Inter Medium 8.8",
+            pango::Alignment::Left,
+            (0.72, 0.72, 0.78, alpha),
+        );
+    }
+}
+
+thread_local! {
+    static TABULAR_ATTRS: pango::AttrList = {
+        let attrs = pango::AttrList::new();
+        attrs.insert(pango::AttrFontFeatures::new("tnum=1, cv01=1"));
+        attrs
+    };
+    static FONT_CACHE: RefCell<std::collections::HashMap<&'static str, pango::FontDescription>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+fn with_cached_font<R>(font_desc: &'static str, f: impl FnOnce(&pango::FontDescription) -> R) -> R {
+    FONT_CACHE.with(|cache| {
+        let mut map = cache.borrow_mut();
+        let desc = map
+            .entry(font_desc)
+            .or_insert_with(|| pango::FontDescription::from_string(font_desc));
+        f(desc)
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_pango_text(
     cr: &cairo::Context,
     text: &str,
     x: f64,
     y: f64,
     max_w: f64,
-    font_desc: &str,
+    font_desc: &'static str,
     align: pango::Alignment,
     rgba: (f64, f64, f64, f64),
 ) {
     let layout = pangocairo::functions::create_layout(cr);
-    layout.set_font_description(Some(&pango::FontDescription::from_string(font_desc)));
-    let attrs = pango::AttrList::new();
-    attrs.insert(pango::AttrFontFeatures::new("tnum=1, cv01=1"));
-    layout.set_attributes(Some(&attrs));
+    with_cached_font(font_desc, |d| layout.set_font_description(Some(d)));
+    TABULAR_ATTRS.with(|attrs| layout.set_attributes(Some(attrs)));
     layout.set_text(text);
     layout.set_width((max_w * pango::SCALE as f64) as i32);
     layout.set_ellipsize(pango::EllipsizeMode::End);
@@ -1797,15 +1978,13 @@ fn draw_pango_label_centered_y(
     x: f64,
     cy: f64,
     max_w: f64,
-    font_desc: &str,
+    font_desc: &'static str,
     align: pango::Alignment,
     rgba: (f64, f64, f64, f64),
 ) {
     let layout = pangocairo::functions::create_layout(cr);
-    layout.set_font_description(Some(&pango::FontDescription::from_string(font_desc)));
-    let attrs = pango::AttrList::new();
-    attrs.insert(pango::AttrFontFeatures::new("tnum=1, cv01=1"));
-    layout.set_attributes(Some(&attrs));
+    with_cached_font(font_desc, |d| layout.set_font_description(Some(d)));
+    TABULAR_ATTRS.with(|attrs| layout.set_attributes(Some(attrs)));
     layout.set_text(text);
     layout.set_width((max_w * pango::SCALE as f64) as i32);
     layout.set_ellipsize(pango::EllipsizeMode::None);
@@ -1828,28 +2007,42 @@ fn rounded_rect_path(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, radius
     cr.close_path();
 }
 
+/// Viscous concave liquid neck joining the bottom-middle of the black notch to the
+/// app-colored notification droplet as it separates and returns.
 fn draw_vertical_metaball(
     cr: &cairo::Context,
     cx: f64,
     top_y: f64,
     dot_cy: f64,
     half_w: f64,
-    rgba: (f64, f64, f64, f64),
+    accent_rgb: (f64, f64, f64),
+    alpha: f64,
 ) {
     let dist = (dot_cy - top_y).max(0.0);
-    let tension = (1.0 - (dist / 38.0)).clamp(0.0, 1.0);
+    let tension = (1.0 - (dist / 46.0)).clamp(0.0, 1.0);
     if tension <= 0.02 {
         return;
     }
     let my = (top_y + dot_cy) * 0.5;
-    let waist = half_w * (0.18 + 0.58 * tension);
+    let waist = half_w * (0.14 + 0.62 * tension);
 
-    cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
+    let grad = cairo::LinearGradient::new(cx, top_y, cx, dot_cy);
+    grad.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, alpha);
+    grad.add_color_stop_rgba(
+        0.55,
+        accent_rgb.0 * 0.55,
+        accent_rgb.1 * 0.55,
+        accent_rgb.2 * 0.55,
+        alpha,
+    );
+    grad.add_color_stop_rgba(1.0, accent_rgb.0, accent_rgb.1, accent_rgb.2, alpha);
+    let _ = cr.set_source(&grad);
+
     cr.new_path();
-    cr.move_to(cx - half_w * 1.25, top_y);
-    cr.curve_to(cx - waist, my, cx - waist, my, cx - half_w * 0.90, dot_cy);
-    cr.line_to(cx + half_w * 0.90, dot_cy);
-    cr.curve_to(cx + waist, my, cx + waist, my, cx + half_w * 1.25, top_y);
+    cr.move_to(cx - half_w * 1.40, top_y);
+    cr.curve_to(cx - waist, my, cx - waist, my, cx - half_w * 0.92, dot_cy);
+    cr.line_to(cx + half_w * 0.92, dot_cy);
+    cr.curve_to(cx + waist, my, cx + waist, my, cx + half_w * 1.40, top_y);
     cr.close_path();
     let _ = cr.fill();
 }

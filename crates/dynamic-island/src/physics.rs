@@ -171,7 +171,7 @@ impl IslandPhysics {
             .unwrap_or(self.osd_fill.pos);
         let is_charging = state.charging.is_some();
 
-        let spawn_y = (self.notch_h.pos - DOT_DIAMETER * 0.72).max(-12.0);
+        let spawn_y = (self.notch_h.pos - DOT_DIAMETER * 0.55).max(-8.0);
         self.notif_anims
             .retain(|a| state.notifications.iter().any(|n| n.seq == a.seq));
         for notif in &state.notifications {
@@ -359,8 +359,8 @@ impl IslandPhysics {
         reduced: bool,
     ) -> Vec<NotifRenderItem> {
         let notch_bottom = self.notch_h.pos.max(12.0);
-        let first_card_y = notch_bottom + 14.0;
-        let absorb_y = (notch_bottom - DOT_DIAMETER * 0.78).max(-14.0);
+        let first_card_y = notch_bottom + 16.0;
+        let absorb_y = (notch_bottom - DOT_DIAMETER * 0.62).max(-10.0);
         let mut out = Vec::with_capacity(state.notifications.len());
 
         for (idx, notif) in state.notifications.iter().enumerate() {
@@ -381,7 +381,7 @@ impl IslandPhysics {
                     DOT_DIAMETER,
                     DOT_DIAMETER,
                     DOT_DIAMETER * 0.5,
-                    notch_bottom + 9.0,
+                    notch_bottom + 14.0,
                     0.82,
                     0.0,
                     1.0,
@@ -562,6 +562,10 @@ fn target_notch_size(state: &IslandState) -> (f64, f64) {
         } else {
             (220.0 + dots_w, 44.0)
         };
+    }
+
+    if state.peek_open {
+        return ((352.0 + dots_w).min(460.0), 48.0);
     }
 
     if dots > 0 {

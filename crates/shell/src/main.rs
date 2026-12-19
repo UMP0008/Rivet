@@ -194,7 +194,13 @@ fn start_background_services(
                                     with_island(|island| island.on_charging(percent, false));
                                 });
                             }
-                            PowerEvent::BatteryUpdated { .. } => {}
+                            PowerEvent::BatteryUpdated { percent, charging } => {
+                                glib::MainContext::default().invoke(move || {
+                                    with_island(|island| {
+                                        island.set_ambient_battery(percent, charging);
+                                    });
+                                });
+                            }
                         }
                     }
                 });
@@ -423,6 +429,19 @@ fn main() -> glib::ExitCode {
                 if !finder_for_edge.is_open() {
                     finder_for_edge.open(OpenTriggerSource::EdgeDwell, monitor.as_ref());
                 }
+            }),
+        );
+
+        // Top-middle edge trigger: hovering the top bezel while idle reveals the activities/notifications hub.
+        let island_for_top_edge = dynamic_island.clone();
+        spawn_edge_triggers_all_monitors(
+            app,
+            AnchorOrigin::TopCenter,
+            220,
+            4,
+            80,
+            Rc::new(move |_| {
+                island_for_top_edge.on_peek_open();
             }),
         );
 
