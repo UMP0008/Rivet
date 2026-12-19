@@ -1,4 +1,4 @@
-use crate::model::ControlsModel;
+use crate::model::{ControlsModel, GRID_COLS, pack_widgets};
 use gtk::cairo;
 use gtk::gdk;
 use gtk::glib;
@@ -10,7 +10,7 @@ use gtk::{
 };
 use rivet_core::config::{AnimationMode, RivetConfig};
 use rivet_core::fluid::{AnchorOrigin, FluidContour, FluidSpec};
-use rivet_core::state::{ControlTileId, ControlsLayoutState, SizePreset};
+use rivet_core::state::{ControlTileId, ControlWidget, ControlsLayoutState};
 use rivet_services::system_controls::{PowerAction, SystemControlCommand, SystemControlSnapshot};
 use rivet_ui::fluid_surface::{
     BackdropCatcher, LayerKeyboardPolicy, OpenTriggerSource, apply_settled_input_region,
@@ -22,9 +22,12 @@ use std::rc::Rc;
 use std::time::Duration;
 
 const SURFACE_W: i32 = 368;
-const SURFACE_H: i32 = 640;
+const SURFACE_H: i32 = 680;
 const PANEL_W: f64 = 340.0;
 const PANEL_PAD: f64 = 14.0;
+const GRID_GAP: f64 = 8.0;
+const CELL_W: f64 = 72.0; // 4 * 72 + 3 * 8 = 312 = PANEL_W - 2*PANEL_PAD
+const CELL_H: f64 = 60.0;
 const DWELL_LEAVE_RETRACT_MS: u64 = 350;
 
 #[derive(Clone, Copy, Debug)]
@@ -42,17 +45,20 @@ impl RectF {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SliderOrientation {
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HitTarget {
-    Tile(ControlTileId),
-    RemoveTile(ControlTileId),
-    AddTile(ControlTileId),
-    IconSize(SizePreset),
-    SliderSize(SizePreset),
-    ToggleShowVolume,
-    ToggleShowBrightness,
+    Widget(ControlTileId),
+    RemoveWidget(ControlTileId),
+    ResizeWidget(ControlTileId),
+    AddWidget(ControlTileId),
     VolumeMute,
-    VolumeTrack,
-    BrightnessTrack,
+    VolumeTrack(SliderOrientation),
+    BrightnessTrack(SliderOrientation),
     EditToggle,
     PowerToggle,
     PowerAction(PowerAction),
@@ -62,19 +68,17 @@ enum HitTarget {
 #[derive(Default)]
 struct ControlsHitMap {
     targets: Vec<(HitTarget, RectF)>,
-    tile_rects: Vec<(ControlTileId, RectF)>,
+    widget_rects: Vec<(ControlWidget, RectF)>,
     vol_track: Option<RectF>,
     bright_track: Option<RectF>,
 }
 
 impl ControlsHitMap {
     fn at(&self, x: f64, y: f64) -> Option<HitTarget> {
-        // Check higher-priority small badges (`RemoveTile`) before their underlying `Tile`.
-        if let Some((t, _)) = self
-            .targets
-            .iter()
-            .find(|(t, r)| matches!(t, HitTarget::RemoveTile(_)) && r.contains(x, y))
-        {
+        // Priority 1: Edit mode corner badges (`RemoveWidget`, `ResizeWidget`)
+        if let Some((t, _)) = self.targets.iter().find(|(t, r)| {
+            matches!(t, HitTarget::RemoveWidget(_) | HitTarget::ResizeWidget(_)) && r.contains(x, y)
+        }) {
             return Some(*t);
         }
         self.targets
@@ -83,19 +87,24 @@ impl ControlsHitMap {
             .map(|(t, _)| *t)
     }
 
-    fn tile_at(&self, x: f64, y: f64) -> Option<ControlTileId> {
-        self.tile_rects
+    fn widget_at(&self, x: f64, y: f64) -> Option<ControlWidget> {
+        self.widget_rects
             .iter()
             .find(|(_, r)| r.contains(x, y))
-            .map(|(id, _)| *id)
+            .map(|(w, _)| *w)
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum ActiveDrag {
-    Volume,
-    Brightness,
-    ReorderTile(ControlTileId),
+    Volume(SliderOrientation),
+    Brightness(SliderOrientation),
+    ReorderWidget(ControlTileId),
+    ResizeWidget {
+        id: ControlTileId,
+        orig_w: f64,
+        orig_h: f64,
+    },
 }
 
 type CommandCallback = Rc<dyn Fn(SystemControlCommand)>;
@@ -110,7 +119,7 @@ struct ControlsRuntime {
     opened_by: OpenTriggerSource,
     pointer_inside: bool,
     pointer_xy: Option<(f64, f64)>,
-    pointer_cursor: bool,
+    cursor_name: Option<&'static str>,
     active_drag: Option<ActiveDrag>,
     hits: ControlsHitMap,
     on_command: Option<CommandCallback>,
@@ -130,7 +139,7 @@ impl ControlsRuntime {
     }
 
     fn sync_panel_height(&mut self, window: &ApplicationWindow) {
-        let target_h = compute_panel_height(&self.model).clamp(220.0, SURFACE_H as f64 - 24.0);
+        let target_h = compute_panel_height(&self.model).clamp(180.0, SURFACE_H as f64 - 20.0);
         self.contour.set_target_size(PANEL_W, target_h);
         if self.open && !self.closing {
             apply_settled_input_region(
@@ -191,7 +200,7 @@ impl SystemControlsSurface {
             layout: ControlsLayoutState::load(),
             ..Default::default()
         };
-        let initial_h = compute_panel_height(&model).clamp(220.0, SURFACE_H as f64 - 24.0);
+        let initial_h = compute_panel_height(&model).clamp(180.0, SURFACE_H as f64 - 20.0);
         let spec = FluidSpec {
             origin: AnchorOrigin::BottomRight,
             target_w: PANEL_W,
@@ -209,7 +218,7 @@ impl SystemControlsSurface {
             opened_by: OpenTriggerSource::Shortcut,
             pointer_inside: false,
             pointer_xy: None,
-            pointer_cursor: false,
+            cursor_name: None,
             active_drag: None,
             hits: ControlsHitMap::default(),
             on_command: None,
@@ -270,22 +279,23 @@ impl SystemControlsSurface {
         }
         window.add_controller(key);
 
-        // 2. Pointer hover & gentle auto-retract when opened via edge dwell (paused in Edit Mode).
+        // 2. Pointer hover + adaptive cursor (`nwse-resize` on resize grips, `grab` on edit widgets, `pointer` on buttons).
         let motion = EventControllerMotion::new();
         {
             let h = handle.clone();
             motion.connect_enter(move |_, x, y| {
                 h.leave_token.set(h.leave_token.get().wrapping_add(1));
-                let mut rt = h.runtime.borrow_mut();
-                rt.pointer_inside = true;
-                rt.pointer_xy = Some((x, y));
-                let clickable = rt.hits.at(x, y).is_some();
-                let changed = rt.pointer_cursor != clickable;
-                rt.pointer_cursor = clickable;
-                drop(rt);
-                if changed {
-                    h.area
-                        .set_cursor_from_name(if clickable { Some("pointer") } else { None });
+                let next_cursor = {
+                    let mut rt = h.runtime.borrow_mut();
+                    rt.pointer_inside = true;
+                    rt.pointer_xy = Some((x, y));
+                    let c = cursor_for_hit(rt.hits.at(x, y), rt.model.edit_mode);
+                    let changed = rt.cursor_name != c;
+                    rt.cursor_name = c;
+                    changed.then_some(c)
+                };
+                if let Some(c) = next_cursor {
+                    h.area.set_cursor_from_name(c);
                 }
                 h.area.queue_draw();
             });
@@ -293,15 +303,16 @@ impl SystemControlsSurface {
         {
             let h = handle.clone();
             motion.connect_motion(move |_, x, y| {
-                let mut rt = h.runtime.borrow_mut();
-                rt.pointer_xy = Some((x, y));
-                let clickable = rt.hits.at(x, y).is_some();
-                let changed = rt.pointer_cursor != clickable;
-                rt.pointer_cursor = clickable;
-                drop(rt);
-                if changed {
-                    h.area
-                        .set_cursor_from_name(if clickable { Some("pointer") } else { None });
+                let next_cursor = {
+                    let mut rt = h.runtime.borrow_mut();
+                    rt.pointer_xy = Some((x, y));
+                    let c = cursor_for_hit(rt.hits.at(x, y), rt.model.edit_mode);
+                    let changed = rt.cursor_name != c;
+                    rt.cursor_name = c;
+                    changed.then_some(c)
+                };
+                if let Some(c) = next_cursor {
+                    h.area.set_cursor_from_name(c);
                 }
                 h.area.queue_draw();
             });
@@ -309,21 +320,21 @@ impl SystemControlsSurface {
         {
             let h = handle.clone();
             motion.connect_leave(move |_| {
-                let (should_schedule_close, cursor_was_pointer) = {
+                let (should_schedule_close, reset_cursor) = {
                     let mut rt = h.runtime.borrow_mut();
                     rt.pointer_inside = false;
                     rt.pointer_xy = None;
-                    let c = rt.pointer_cursor;
-                    rt.pointer_cursor = false;
+                    let had = rt.cursor_name.is_some();
+                    rt.cursor_name = None;
                     (
                         rt.open
                             && !rt.closing
                             && !rt.model.edit_mode
                             && rt.opened_by == OpenTriggerSource::EdgeDwell,
-                        c,
+                        had,
                     )
                 };
-                if cursor_was_pointer {
+                if reset_cursor {
                     h.area.set_cursor_from_name(None);
                 }
                 h.area.queue_draw();
@@ -348,7 +359,7 @@ impl SystemControlsSurface {
         }
         area.add_controller(motion);
 
-        // 3. Click handling for tiles, customization controls, sliders, and inline power actions.
+        // 3. Click handling for widgets, edit add/remove, sliders, and power actions.
         let click = GestureClick::new();
         {
             let h = handle.clone();
@@ -366,41 +377,21 @@ impl SystemControlsSurface {
                             rt.model.confirm_power = None;
                             rt.sync_panel_height(&h.window);
                         }
-                        HitTarget::RemoveTile(id) => {
-                            if rt.model.remove_tile(id) {
+                        HitTarget::RemoveWidget(id) => {
+                            if rt.model.remove_widget(id) {
                                 rt.save_layout();
                                 rt.sync_panel_height(&h.window);
                             }
                         }
-                        HitTarget::AddTile(id) => {
-                            if rt.model.add_tile(id) {
+                        HitTarget::AddWidget(id) => {
+                            if rt.model.add_widget(id) {
                                 rt.save_layout();
                                 rt.sync_panel_height(&h.window);
                             }
                         }
-                        HitTarget::IconSize(preset) => {
-                            rt.model.set_icon_size(preset);
-                            rt.save_layout();
-                            rt.sync_panel_height(&h.window);
-                        }
-                        HitTarget::SliderSize(preset) => {
-                            rt.model.set_slider_size(preset);
-                            rt.save_layout();
-                            rt.sync_panel_height(&h.window);
-                        }
-                        HitTarget::ToggleShowVolume => {
-                            rt.model.layout.show_volume = !rt.model.layout.show_volume;
-                            rt.save_layout();
-                            rt.sync_panel_height(&h.window);
-                        }
-                        HitTarget::ToggleShowBrightness => {
-                            rt.model.layout.show_brightness = !rt.model.layout.show_brightness;
-                            rt.save_layout();
-                            rt.sync_panel_height(&h.window);
-                        }
-                        HitTarget::Tile(id) => {
+                        HitTarget::ResizeWidget(_) => {}
+                        HitTarget::Widget(id) => {
                             if rt.model.edit_mode {
-                                // In edit mode, clicking the tile itself does nothing (drag reorders, `-` removes).
                                 return;
                             }
                             match id {
@@ -459,23 +450,30 @@ impl SystemControlsSurface {
                                     rt.emit(SystemControlCommand::OpenWallpapers);
                                     should_close = true;
                                 }
+                                ControlTileId::VolumeSlider | ControlTileId::BrightnessSlider => {}
                             }
                         }
                         HitTarget::VolumeMute => {
-                            rt.model.volume_muted = !rt.model.volume_muted;
-                            rt.emit(SystemControlCommand::ToggleMute);
+                            if !rt.model.edit_mode {
+                                rt.model.volume_muted = !rt.model.volume_muted;
+                                rt.emit(SystemControlCommand::ToggleMute);
+                            }
                         }
-                        HitTarget::VolumeTrack => {
-                            if let Some(track) = rt.hits.vol_track {
-                                let pct = slider_percent(x, track, 0, 100);
+                        HitTarget::VolumeTrack(orient) => {
+                            if !rt.model.edit_mode
+                                && let Some(rect) = rt.hits.vol_track
+                            {
+                                let pct = slider_percent(x, y, rect, orient, 0, 100);
                                 rt.model.volume_percent = pct;
                                 rt.model.volume_muted = false;
                                 rt.emit(SystemControlCommand::SetVolume(pct));
                             }
                         }
-                        HitTarget::BrightnessTrack => {
-                            if let Some(track) = rt.hits.bright_track {
-                                let pct = slider_percent(x, track, 2, 100);
+                        HitTarget::BrightnessTrack(orient) => {
+                            if !rt.model.edit_mode
+                                && let Some(rect) = rt.hits.bright_track
+                            {
+                                let pct = slider_percent(x, y, rect, orient, 2, 100);
                                 rt.model.brightness_percent = pct;
                                 rt.emit(SystemControlCommand::SetBrightness(pct));
                             }
@@ -504,18 +502,33 @@ impl SystemControlsSurface {
         }
         area.add_controller(click);
 
-        // 4. Drag: smooth slider scrub OR drag-to-reorder active tiles in Edit Mode.
+        // 4. Drag:
+        //    - In Edit Mode: drag bottom-right corner grip to dynamically resize ANY widget (col_span × row_span),
+        //      or drag widget body to reorder!
+        //    - In Normal Mode: smooth horizontal or vertical scrub on Volume & Brightness sliders!
         let drag = GestureDrag::new();
         {
             let h = handle.clone();
             drag.connect_drag_begin(move |_, start_x, start_y| {
                 let mut rt = h.runtime.borrow_mut();
                 if rt.model.edit_mode {
-                    rt.active_drag = rt.hits.tile_at(start_x, start_y).map(ActiveDrag::ReorderTile);
+                    if let Some(HitTarget::ResizeWidget(id)) = rt.hits.at(start_x, start_y) {
+                        if let Some((_, r)) = rt.hits.widget_rects.iter().find(|(w, _)| w.id == id) {
+                            rt.active_drag = Some(ActiveDrag::ResizeWidget {
+                                id,
+                                orig_w: r.w,
+                                orig_h: r.h,
+                            });
+                        }
+                    } else if let Some(w) = rt.hits.widget_at(start_x, start_y) {
+                        rt.active_drag = Some(ActiveDrag::ReorderWidget(w.id));
+                    } else {
+                        rt.active_drag = None;
+                    }
                 } else {
                     rt.active_drag = match rt.hits.at(start_x, start_y) {
-                        Some(HitTarget::VolumeTrack) => Some(ActiveDrag::Volume),
-                        Some(HitTarget::BrightnessTrack) => Some(ActiveDrag::Brightness),
+                        Some(HitTarget::VolumeTrack(o)) => Some(ActiveDrag::Volume(o)),
+                        Some(HitTarget::BrightnessTrack(o)) => Some(ActiveDrag::Brightness(o)),
                         _ => None,
                     };
                 }
@@ -533,9 +546,9 @@ impl SystemControlsSurface {
                 {
                     let mut rt = h.runtime.borrow_mut();
                     match rt.active_drag {
-                        Some(ActiveDrag::Volume) => {
-                            if let Some(track) = rt.hits.vol_track {
-                                let pct = slider_percent(cur_x, track, 0, 100);
+                        Some(ActiveDrag::Volume(orient)) => {
+                            if let Some(rect) = rt.hits.vol_track {
+                                let pct = slider_percent(cur_x, cur_y, rect, orient, 0, 100);
                                 if pct != rt.model.volume_percent || rt.model.volume_muted {
                                     rt.model.volume_percent = pct;
                                     rt.model.volume_muted = false;
@@ -544,9 +557,9 @@ impl SystemControlsSurface {
                                 }
                             }
                         }
-                        Some(ActiveDrag::Brightness) => {
-                            if let Some(track) = rt.hits.bright_track {
-                                let pct = slider_percent(cur_x, track, 2, 100);
+                        Some(ActiveDrag::Brightness(orient)) => {
+                            if let Some(rect) = rt.hits.bright_track {
+                                let pct = slider_percent(cur_x, cur_y, rect, orient, 2, 100);
                                 if pct != rt.model.brightness_percent {
                                     rt.model.brightness_percent = pct;
                                     rt.emit(SystemControlCommand::SetBrightness(pct));
@@ -554,11 +567,27 @@ impl SystemControlsSurface {
                                 }
                             }
                         }
-                        Some(ActiveDrag::ReorderTile(dragged)) => {
-                            if let Some(target) = rt.hits.tile_at(cur_x, cur_y)
-                                && rt.model.reorder_tile(dragged, target)
+                        Some(ActiveDrag::ResizeWidget { id, orig_w, orig_h }) => {
+                            let new_w = (orig_w + off_x).max(CELL_W * 0.6);
+                            let new_h = (orig_h + off_y).max(CELL_H * 0.6);
+                            let cw = ((new_w + GRID_GAP) / (CELL_W + GRID_GAP))
+                                .round()
+                                .clamp(1.0, GRID_COLS as f64) as u8;
+                            let rh = ((new_h + GRID_GAP) / (CELL_H + GRID_GAP))
+                                .round()
+                                .clamp(1.0, 3.0) as u8;
+                            if rt.model.resize_widget(id, cw, rh) {
+                                rt.save_layout();
+                                rt.sync_panel_height(&h.window);
+                                changed = true;
+                            }
+                        }
+                        Some(ActiveDrag::ReorderWidget(dragged)) => {
+                            if let Some(target) = rt.hits.widget_at(cur_x, cur_y)
+                                && rt.model.reorder_widget(dragged, target.id)
                             {
                                 rt.save_layout();
+                                rt.sync_panel_height(&h.window);
                                 changed = true;
                             }
                         }
@@ -643,7 +672,7 @@ impl SystemControlsSurface {
             rt.generation = rt.generation.wrapping_add(1);
             rt.opened_by = source;
             rt.model.reset_transient();
-            let h = compute_panel_height(&rt.model).clamp(220.0, SURFACE_H as f64 - 24.0);
+            let h = compute_panel_height(&rt.model).clamp(180.0, SURFACE_H as f64 - 20.0);
             rt.contour.set_target_size(PANEL_W, h);
             let mode = rt.anim_mode;
             rt.contour.start_open(mode);
@@ -761,71 +790,44 @@ impl SystemControlsSurface {
     }
 }
 
-fn featured_tile_height(preset: SizePreset) -> f64 {
-    match preset {
-        SizePreset::Small => 48.0,
-        SizePreset::Medium => 56.0,
-        SizePreset::Large => 64.0,
-    }
-}
-
-fn grid_circle_diameter(preset: SizePreset) -> f64 {
-    match preset {
-        SizePreset::Small => 38.0,
-        SizePreset::Medium => 44.0,
-        SizePreset::Large => 52.0,
-    }
-}
-
-fn slider_height(preset: SizePreset) -> f64 {
-    match preset {
-        SizePreset::Small => 30.0,
-        SizePreset::Medium => 38.0,
-        SizePreset::Large => 46.0,
+fn cursor_for_hit(hit: Option<HitTarget>, edit_mode: bool) -> Option<&'static str> {
+    match hit? {
+        HitTarget::ResizeWidget(_) => Some("nwse-resize"),
+        HitTarget::Widget(_) if edit_mode => Some("grab"),
+        _ => Some("pointer"),
     }
 }
 
 fn compute_panel_height(model: &ControlsModel) -> f64 {
     let mut h = PANEL_PAD * 2.0 + 36.0; // header
-    let tiles = &model.layout.tiles;
-
-    // Top 2 featured One UI pills
-    if !tiles.is_empty() {
-        h += 10.0 + featured_tile_height(model.layout.icon_size);
+    let (_, rows) = pack_widgets(&model.layout.widgets);
+    if rows > 0 {
+        h += 10.0 + rows as f64 * CELL_H + (rows.saturating_sub(1)) as f64 * GRID_GAP;
     }
-
-    // Modular Quick-Toggle grid container for remaining tiles
-    let grid_count = tiles.len().saturating_sub(2);
-    if grid_count > 0 {
-        let rows = grid_count.div_ceil(4);
-        let row_h = grid_circle_diameter(model.layout.icon_size) + 22.0;
-        let container_h = 20.0 + rows as f64 * row_h + (rows.saturating_sub(1)) as f64 * 8.0;
-        h += 10.0 + container_h;
-    }
-
-    // Sliders module
-    let slider_count = usize::from(model.layout.show_volume) + usize::from(model.layout.show_brightness);
-    if slider_count > 0 {
-        let sh = slider_height(model.layout.slider_size);
-        let block_h = 16.0 + slider_count as f64 * sh + (slider_count.saturating_sub(1)) as f64 * 8.0;
-        h += 10.0 + block_h;
-    }
-
-    // Edit Mode customization drawer (Available tiles + Icon/Slider size pills)
     if model.edit_mode {
-        let avail = model.available_tiles().len();
+        let avail = model.available_widgets().len();
         if avail > 0 {
-            let rows = avail.div_ceil(4);
-            h += 10.0 + 26.0 + rows as f64 * 32.0 + 10.0;
+            let a_rows = avail.div_ceil(4);
+            h += 10.0 + 28.0 + a_rows as f64 * 32.0 + 10.0;
+        } else {
+            h += 10.0 + 30.0;
         }
-        h += 10.0 + 96.0; // Sizing + Slider toggles card
     }
-
     h
 }
 
-fn slider_percent(x: f64, track: RectF, min_pct: u8, max_pct: u8) -> u8 {
-    let frac = ((x - track.x) / track.w.max(1.0)).clamp(0.0, 1.0);
+fn slider_percent(
+    x: f64,
+    y: f64,
+    track: RectF,
+    orient: SliderOrientation,
+    min_pct: u8,
+    max_pct: u8,
+) -> u8 {
+    let frac = match orient {
+        SliderOrientation::Horizontal => ((x - track.x) / track.w.max(1.0)).clamp(0.0, 1.0),
+        SliderOrientation::Vertical => (1.0 - (y - track.y) / track.h.max(1.0)).clamp(0.0, 1.0),
+    };
     let raw = min_pct as f64 + frac * (max_pct - min_pct) as f64;
     raw.round().clamp(min_pct as f64, max_pct as f64) as u8
 }
@@ -856,7 +858,6 @@ fn resolve_solid_wallpaper_accent(rgb: (f64, f64, f64)) -> ((f64, f64, f64), boo
         (h, s)
     };
 
-    // Make the wallpaper accent rich & solid (never muddy/washed out on AMOLED #000000).
     let target_s = if s < 0.08 {
         0.0
     } else {
@@ -943,9 +944,9 @@ fn draw_system_controls(
 
     let (accent, dark_ink) = resolve_solid_wallpaper_accent(model.accent_rgb);
     let card_bg = (
-        0.072 + accent.0 * 0.032,
-        0.072 + accent.1 * 0.032,
-        0.080 + accent.2 * 0.036,
+        0.075 + accent.0 * 0.032,
+        0.075 + accent.1 * 0.032,
+        0.084 + accent.2 * 0.036,
     );
     let item_bg = (
         0.115 + accent.0 * 0.045,
@@ -965,20 +966,20 @@ fn draw_system_controls(
     let inner_w = PANEL_W - PANEL_PAD * 2.0; // 312 px
     let mut cur_y = py + PANEL_PAD;
 
-    // ── Header Bar (One UI 9 style: Battery status left, Edit & Power right) ──
+    // ── Header Bar ──
     let header_h = 36.0;
     if model.edit_mode {
         draw_pango_text(
             cr,
-            "Customize Panel",
-            inner_x + 4.0,
-            cur_y + 9.0,
-            190.0,
-            "Inter SemiBold 10",
+            "Drag corner to resize · Drag to move",
+            inner_x + 2.0,
+            cur_y + 10.0,
+            inner_w - 72.0,
+            "Inter Medium 8.2",
             pango::Alignment::Left,
-            (0.96, 0.96, 0.99, alpha),
+            (0.76, 0.78, 0.84, alpha),
         );
-        let done_w = 64.0;
+        let done_w = 62.0;
         let done_rect = RectF {
             x: inner_x + inner_w - done_w,
             y: cur_y + 2.0,
@@ -1007,7 +1008,6 @@ fn draw_system_controls(
             ink_color(dark_ink, alpha),
         );
     } else if model.power_expanded {
-        // Inline 4 power actions + cancel button inside header row.
         let cancel_w = 34.0;
         let btn_gap = 6.0;
         let action_w = ((inner_w - cancel_w - btn_gap * 4.0) / 4.0).floor();
@@ -1072,7 +1072,6 @@ fn draw_system_controls(
             (0.88, 0.88, 0.92, alpha),
         );
     } else {
-        // Battery pill on left
         let bat_w = 148.0;
         let bat_rect = RectF { x: inner_x, y: cur_y + 1.0, w: bat_w, h: 34.0 };
         rounded_rect_path(cr, bat_rect.x, bat_rect.y, bat_rect.w, bat_rect.h, 17.0);
@@ -1102,7 +1101,6 @@ fn draw_system_controls(
             (0.94, 0.94, 0.97, alpha),
         );
 
-        // Edit (`✎`) & Power (`⏻`) circular buttons on right
         let btn_sz = 34.0;
         let pwr_rect = RectF {
             x: inner_x + inner_w - btn_sz,
@@ -1145,201 +1143,89 @@ fn draw_system_controls(
     }
     cur_y += header_h;
 
-    // ── Module 1: Top 2 Featured One UI Pill Tiles ──
-    let tiles = &model.layout.tiles;
-    if !tiles.is_empty() {
+    // ── Unified Freeform 4-Column Resizable Widget Grid (Android 16 / One UI 9) ──
+    let (placed, rows) = pack_widgets(&model.layout.widgets);
+    if rows > 0 {
         cur_y += 10.0;
-        let feat_h = featured_tile_height(model.layout.icon_size);
-        let top_tiles = &tiles[..tiles.len().min(2)];
-        let gap = 8.0;
-        let feat_w = if top_tiles.len() == 1 {
-            inner_w
-        } else {
-            ((inner_w - gap) * 0.5).floor()
-        };
-        for (idx, &tile_id) in top_tiles.iter().enumerate() {
-            let tx = inner_x + idx as f64 * (feat_w + gap);
-            let rect = RectF { x: tx, y: cur_y, w: feat_w, h: feat_h };
-            draw_featured_pill(
-                cr,
-                rect,
-                tile_id,
-                model,
-                accent,
-                dark_ink,
-                card_bg,
-                item_hover,
-                alpha,
-                pointer_xy,
-                hits,
-            );
-        }
-        cur_y += feat_h;
-    }
-
-    // ── Module 2: Modular Quick-Toggle Grid Bento Block (tiles[2..]) ──
-    let grid_tiles = if tiles.len() > 2 { &tiles[2..] } else { &[] };
-    if !grid_tiles.is_empty() {
-        cur_y += 10.0;
-        let cols = 4usize;
-        let rows = grid_tiles.len().div_ceil(cols);
-        let circle_d = grid_circle_diameter(model.layout.icon_size);
-        let row_h = circle_d + 22.0;
-        let block_h = 20.0 + rows as f64 * row_h + (rows.saturating_sub(1)) as f64 * 8.0;
-
-        rounded_rect_path(cr, inner_x, cur_y, inner_w, block_h, 22.0);
-        cr.set_source_rgba(card_bg.0, card_bg.1, card_bg.2, alpha);
-        let _ = cr.fill();
-
-        let cell_w = (inner_w - 20.0) / cols as f64;
-        for (idx, &tile_id) in grid_tiles.iter().enumerate() {
-            let row = idx / cols;
-            let col = idx % cols;
-            let cx = inner_x + 10.0 + col as f64 * cell_w + cell_w * 0.5;
-            let top_y = cur_y + 10.0 + row as f64 * (row_h + 8.0);
-            let circle_rect = RectF {
-                x: (cx - circle_d * 0.5).round(),
-                y: top_y.round(),
-                w: circle_d,
-                h: circle_d,
+        let grid_top = cur_y;
+        for item in &placed {
+            let w = item.widget;
+            let rect = RectF {
+                x: (inner_x + item.col as f64 * (CELL_W + GRID_GAP)).round(),
+                y: (grid_top + item.row as f64 * (CELL_H + GRID_GAP)).round(),
+                w: (w.col_span as f64 * CELL_W + (w.col_span as f64 - 1.0) * GRID_GAP).round(),
+                h: (w.row_span as f64 * CELL_H + (w.row_span as f64 - 1.0) * GRID_GAP).round(),
             };
-            hits.targets.push((HitTarget::Tile(tile_id), circle_rect));
-            hits.tile_rects.push((tile_id, circle_rect));
+            hits.widget_rects.push((w, rect));
 
-            let active = model.tile_is_active(tile_id);
-            let hov = pointer_xy.is_some_and(|(mx, my)| circle_rect.contains(mx, my));
-
-            cr.arc(cx.round(), (top_y + circle_d * 0.5).round(), circle_d * 0.5, 0.0, 2.0 * PI);
-            if active {
-                let boost = if hov { 1.08 } else { 1.0 };
-                cr.set_source_rgba(
-                    (accent.0 * boost).min(1.0),
-                    (accent.1 * boost).min(1.0),
-                    (accent.2 * boost).min(1.0),
+            if w.id.is_slider() {
+                draw_adaptive_slider_widget(
+                    cr,
+                    rect,
+                    w,
+                    model,
+                    accent,
+                    dark_ink,
+                    card_bg,
+                    item_hover,
                     alpha,
+                    pointer_xy,
+                    hits,
                 );
             } else {
-                let bg = if hov { item_hover } else { item_bg };
-                cr.set_source_rgba(bg.0, bg.1, bg.2, alpha);
-            }
-            let _ = cr.fill();
-
-            let icon_rgba = if active {
-                ink_color(dark_ink, alpha)
-            } else {
-                (0.90, 0.90, 0.94, alpha)
-            };
-            draw_tile_icon(cr, tile_id, cx.round(), (top_y + circle_d * 0.5).round(), icon_rgba);
-
-            draw_pango_text(
-                cr,
-                model.tile_title(tile_id),
-                cx - cell_w * 0.5 + 2.0,
-                top_y + circle_d + 4.0,
-                cell_w - 4.0,
-                "Inter Medium 7.8",
-                pango::Alignment::Center,
-                (0.78, 0.80, 0.85, alpha),
-            );
-
-            // In Edit Mode, draw crisp `−` remove badge at top-right of each circle.
-            if model.edit_mode {
-                draw_remove_badge(
+                draw_adaptive_tile_widget(
                     cr,
-                    tile_id,
-                    circle_rect.x + circle_rect.w - 4.0,
-                    circle_rect.y + 4.0,
+                    rect,
+                    w,
+                    model,
+                    accent,
+                    dark_ink,
+                    card_bg,
+                    item_hover,
                     alpha,
+                    pointer_xy,
                     hits,
                 );
             }
+
+            if model.edit_mode {
+                draw_edit_widget_chrome(cr, rect, w, alpha, pointer_xy, hits);
+            }
         }
-        cur_y += block_h;
+        cur_y += rows as f64 * CELL_H + (rows.saturating_sub(1)) as f64 * GRID_GAP;
     }
 
-    // ── Module 3: Stacked Solid Wallpaper-Accent Capsule Sliders ──
-    let slider_count =
-        usize::from(model.layout.show_volume) + usize::from(model.layout.show_brightness);
-    if slider_count > 0 {
-        cur_y += 10.0;
-        let sh = slider_height(model.layout.slider_size);
-        let block_h =
-            16.0 + slider_count as f64 * sh + (slider_count.saturating_sub(1)) as f64 * 8.0;
-        rounded_rect_path(cr, inner_x, cur_y, inner_w, block_h, 22.0);
-        cr.set_source_rgba(card_bg.0, card_bg.1, card_bg.2, alpha);
-        let _ = cr.fill();
-
-        let mut sy = cur_y + 8.0;
-        let sx = inner_x + 8.0;
-        let sw = inner_w - 16.0;
-        if model.layout.show_volume {
-            draw_slider_pill(
-                cr,
-                RectF { x: sx, y: sy, w: sw, h: sh },
-                if model.volume_muted {
-                    "Muted".into()
-                } else {
-                    format!("{}%", model.volume_percent)
-                },
-                if model.volume_muted {
-                    0.0
-                } else {
-                    model.volume_percent as f64 / 100.0
-                },
-                accent,
-                dark_ink,
-                item_bg,
-                item_hover,
-                alpha,
-                pointer_xy,
-                Some(HitTarget::VolumeMute),
-                HitTarget::VolumeTrack,
-                hits,
-                |cr, cx, cy, rgba| draw_speaker_icon(cr, cx, cy, model.volume_muted, rgba),
-            );
-            sy += sh + 8.0;
-        }
-        if model.layout.show_brightness {
-            draw_slider_pill(
-                cr,
-                RectF { x: sx, y: sy, w: sw, h: sh },
-                format!("{}%", model.brightness_percent),
-                model.brightness_percent as f64 / 100.0,
-                accent,
-                dark_ink,
-                item_bg,
-                item_hover,
-                alpha,
-                pointer_xy,
-                None,
-                HitTarget::BrightnessTrack,
-                hits,
-                draw_sun_icon,
-            );
-        }
-        cur_y += block_h;
-    }
-
-    // ── Edit Mode Drawer: Add Controls + Live Icon/Slider Size & Module Toggles ──
+    // ── Edit Mode Drawer: Add Widgets ──
     if model.edit_mode {
-        let avail = model.available_tiles();
-        if !avail.is_empty() {
-            cur_y += 10.0;
-            let rows = avail.len().div_ceil(4);
-            let box_h = 26.0 + rows as f64 * 32.0 + 10.0;
+        cur_y += 10.0;
+        let avail = model.available_widgets();
+        if avail.is_empty() {
+            draw_pango_text(
+                cr,
+                "All widgets added · Drag any corner handle to resize",
+                inner_x + 4.0,
+                cur_y + 6.0,
+                inner_w - 8.0,
+                "Inter Medium 8",
+                pango::Alignment::Center,
+                (0.56, 0.58, 0.64, alpha),
+            );
+        } else {
+            let a_rows = avail.len().div_ceil(4);
+            let box_h = 28.0 + a_rows as f64 * 32.0 + 10.0;
             rounded_rect_path(cr, inner_x, cur_y, inner_w, box_h, 20.0);
             cr.set_source_rgba(card_bg.0, card_bg.1, card_bg.2, alpha);
             let _ = cr.fill();
 
             draw_pango_text(
                 cr,
-                "Add Controls (drag active tiles to reorder)",
+                "Add Widgets",
                 inner_x + 12.0,
                 cur_y + 8.0,
                 inner_w - 24.0,
-                "Inter Medium 7.8",
+                "Inter SemiBold 8",
                 pango::Alignment::Left,
-                (0.60, 0.62, 0.68, alpha),
+                (0.68, 0.70, 0.76, alpha),
             );
 
             let chip_gap = 6.0;
@@ -1350,7 +1236,7 @@ fn draw_system_controls(
                 let cx = inner_x + 10.0 + col as f64 * (chip_w + chip_gap);
                 let cy = cur_y + 28.0 + row as f64 * 32.0;
                 let rect = RectF { x: cx, y: cy, w: chip_w, h: 26.0 };
-                hits.targets.push((HitTarget::AddTile(tile_id), rect));
+                hits.targets.push((HitTarget::AddWidget(tile_id), rect));
                 let hov = pointer_xy.is_some_and(|(mx, my)| rect.contains(mx, my));
                 rounded_rect_path(cr, rect.x, rect.y, rect.w, rect.h, 13.0);
                 let bg = if hov { item_hover } else { item_bg };
@@ -1363,117 +1249,22 @@ fn draw_system_controls(
                     rect.x + 3.0,
                     rect.y + 6.0,
                     rect.w - 6.0,
-                    "Inter Medium 7.8",
+                    "Inter Medium 7.6",
                     pango::Alignment::Center,
                     (0.92, 0.92, 0.96, alpha),
                 );
             }
-            cur_y += box_h;
         }
-
-        // Sizing & Slider Visibility Card
-        cur_y += 10.0;
-        let cfg_h = 96.0;
-        rounded_rect_path(cr, inner_x, cur_y, inner_w, cfg_h, 20.0);
-        cr.set_source_rgba(card_bg.0, card_bg.1, card_bg.2, alpha);
-        let _ = cr.fill();
-
-        draw_size_row(
-            cr,
-            inner_x + 12.0,
-            cur_y + 10.0,
-            inner_w - 24.0,
-            "Icon Size",
-            model.layout.icon_size,
-            accent,
-            dark_ink,
-            item_bg,
-            item_hover,
-            alpha,
-            pointer_xy,
-            HitTarget::IconSize,
-            hits,
-        );
-        draw_size_row(
-            cr,
-            inner_x + 12.0,
-            cur_y + 39.0,
-            inner_w - 24.0,
-            "Slider Size",
-            model.layout.slider_size,
-            accent,
-            dark_ink,
-            item_bg,
-            item_hover,
-            alpha,
-            pointer_xy,
-            HitTarget::SliderSize,
-            hits,
-        );
-
-        // Show Volume / Show Brightness pill toggles
-        let row3_y = cur_y + 68.0;
-        draw_pango_text(
-            cr,
-            "Sliders",
-            inner_x + 12.0,
-            row3_y + 4.0,
-            90.0,
-            "Inter Medium 8.2",
-            pango::Alignment::Left,
-            (0.76, 0.78, 0.84, alpha),
-        );
-        let toggle_w = 84.0;
-        let vol_r = RectF {
-            x: inner_x + inner_w - 12.0 - toggle_w * 2.0 - 6.0,
-            y: row3_y,
-            w: toggle_w,
-            h: 22.0,
-        };
-        let br_r = RectF {
-            x: inner_x + inner_w - 12.0 - toggle_w,
-            y: row3_y,
-            w: toggle_w,
-            h: 22.0,
-        };
-        draw_mini_toggle(
-            cr,
-            vol_r,
-            "Volume",
-            model.layout.show_volume,
-            accent,
-            dark_ink,
-            item_bg,
-            item_hover,
-            alpha,
-            pointer_xy,
-            HitTarget::ToggleShowVolume,
-            hits,
-        );
-        draw_mini_toggle(
-            cr,
-            br_r,
-            "Brightness",
-            model.layout.show_brightness,
-            accent,
-            dark_ink,
-            item_bg,
-            item_hover,
-            alpha,
-            pointer_xy,
-            HitTarget::ToggleShowBrightness,
-            hits,
-        );
     }
 
     cr.restore().ok();
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_featured_pill(
+fn draw_adaptive_tile_widget(
     cr: &cairo::Context,
     rect: RectF,
-    tile_id: ControlTileId,
+    widget: ControlWidget,
     model: &ControlsModel,
     accent: (f64, f64, f64),
     dark_ink: bool,
@@ -1483,12 +1274,16 @@ fn draw_featured_pill(
     pointer_xy: Option<(f64, f64)>,
     hits: &mut ControlsHitMap,
 ) {
-    hits.targets.push((HitTarget::Tile(tile_id), rect));
-    hits.tile_rects.push((tile_id, rect));
-    let active = model.tile_is_active(tile_id);
+    hits.targets.push((HitTarget::Widget(widget.id), rect));
+    let active = model.tile_is_active(widget.id);
     let hovered = pointer_xy.is_some_and(|(mx, my)| rect.contains(mx, my));
+    let radius = if widget.col_span == 1 && widget.row_span == 1 {
+        20.0
+    } else {
+        22.0
+    };
 
-    rounded_rect_path(cr, rect.x, rect.y, rect.w, rect.h, 22.0);
+    rounded_rect_path(cr, rect.x, rect.y, rect.w, rect.h, radius);
     if active {
         let boost = if hovered { 1.08 } else { 1.0 };
         cr.set_source_rgba(
@@ -1503,289 +1298,425 @@ fn draw_featured_pill(
     }
     let _ = cr.fill();
 
-    let badge_r = (rect.h * 0.28).clamp(13.0, 17.0);
-    let badge_cx = (rect.x + badge_r + 10.0).round();
-    let badge_cy = (rect.y + rect.h * 0.5).round();
-    cr.arc(badge_cx, badge_cy, badge_r, 0.0, 2.0 * PI);
-    if active {
-        if dark_ink {
-            cr.set_source_rgba(0.0, 0.0, 0.0, 0.10 * alpha);
-        } else {
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.16 * alpha);
-        }
-    } else {
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.07 * alpha);
-    }
-    let _ = cr.fill();
-
-    let icon_rgba = if active {
+    let fg = if active {
         ink_color(dark_ink, alpha)
     } else {
-        (0.90, 0.90, 0.94, alpha)
+        (0.95, 0.95, 0.98, alpha)
     };
-    draw_tile_icon(cr, tile_id, badge_cx, badge_cy, icon_rgba);
-
-    let text_x = badge_cx + badge_r + 9.0;
-    let text_w = rect.x + rect.w - text_x - 10.0;
-    let mid_y = rect.y + rect.h * 0.5;
-    draw_pango_text(
-        cr,
-        model.tile_title(tile_id),
-        text_x,
-        mid_y - 15.0,
-        text_w,
-        "Inter SemiBold 9",
-        pango::Alignment::Left,
-        if active {
-            ink_color(dark_ink, alpha)
+    let sub_fg = if active {
+        if dark_ink {
+            (0.16, 0.16, 0.20, alpha)
         } else {
-            (0.95, 0.95, 0.98, alpha)
-        },
-    );
-    let sub = model.tile_subtitle(tile_id);
-    draw_pango_text(
-        cr,
-        &sub,
-        text_x,
-        mid_y + 1.0,
-        text_w,
-        "Inter Medium 7.8",
-        pango::Alignment::Left,
-        if active {
-            if dark_ink {
-                (0.16, 0.16, 0.20, alpha)
-            } else {
-                (0.90, 0.92, 0.96, 0.85 * alpha)
-            }
-        } else {
-            (0.56, 0.58, 0.64, alpha)
-        },
-    );
-
-    if model.edit_mode {
-        draw_remove_badge(cr, tile_id, rect.x + rect.w - 6.0, rect.y + 6.0, alpha, hits);
-    }
-}
-
-fn draw_remove_badge(
-    cr: &cairo::Context,
-    tile_id: ControlTileId,
-    cx: f64,
-    cy: f64,
-    alpha: f64,
-    hits: &mut ControlsHitMap,
-) {
-    let r = 8.0;
-    hits.targets.push((
-        HitTarget::RemoveTile(tile_id),
-        RectF {
-            x: cx - r - 2.0,
-            y: cy - r - 2.0,
-            w: (r + 2.0) * 2.0,
-            h: (r + 2.0) * 2.0,
-        },
-    ));
-    cr.arc(cx, cy, r, 0.0, 2.0 * PI);
-    cr.set_source_rgba(0.96, 0.28, 0.25, alpha);
-    let _ = cr.fill();
-    cr.set_source_rgba(1.0, 1.0, 1.0, alpha);
-    cr.set_line_width(1.7);
-    cr.set_line_cap(cairo::LineCap::Round);
-    cr.move_to(cx - 3.5, cy);
-    cr.line_to(cx + 3.5, cy);
-    let _ = cr.stroke();
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_size_row(
-    cr: &cairo::Context,
-    x: f64,
-    y: f64,
-    w: f64,
-    label: &str,
-    current: SizePreset,
-    accent: (f64, f64, f64),
-    dark_ink: bool,
-    item_bg: (f64, f64, f64),
-    item_hover: (f64, f64, f64),
-    alpha: f64,
-    pointer_xy: Option<(f64, f64)>,
-    make_target: fn(SizePreset) -> HitTarget,
-    hits: &mut ControlsHitMap,
-) {
-    draw_pango_text(
-        cr,
-        label,
-        x,
-        y + 4.0,
-        100.0,
-        "Inter Medium 8.2",
-        pango::Alignment::Left,
-        (0.76, 0.78, 0.84, alpha),
-    );
-    let presets = [
-        (SizePreset::Small, "S"),
-        (SizePreset::Medium, "M"),
-        (SizePreset::Large, "L"),
-    ];
-    let btn_w = 42.0;
-    let gap = 5.0;
-    let start_x = x + w - (btn_w * 3.0 + gap * 2.0);
-    for (idx, (p, txt)) in presets.iter().enumerate() {
-        let rect = RectF {
-            x: start_x + idx as f64 * (btn_w + gap),
-            y,
-            w: btn_w,
-            h: 22.0,
-        };
-        draw_mini_toggle(
-            cr,
-            rect,
-            txt,
-            current == *p,
-            accent,
-            dark_ink,
-            item_bg,
-            item_hover,
-            alpha,
-            pointer_xy,
-            make_target(*p),
-            hits,
-        );
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_mini_toggle(
-    cr: &cairo::Context,
-    rect: RectF,
-    label: &str,
-    active: bool,
-    accent: (f64, f64, f64),
-    dark_ink: bool,
-    item_bg: (f64, f64, f64),
-    item_hover: (f64, f64, f64),
-    alpha: f64,
-    pointer_xy: Option<(f64, f64)>,
-    target: HitTarget,
-    hits: &mut ControlsHitMap,
-) {
-    hits.targets.push((target, rect));
-    let hov = pointer_xy.is_some_and(|(mx, my)| rect.contains(mx, my));
-    rounded_rect_path(cr, rect.x, rect.y, rect.w, rect.h, rect.h * 0.5);
-    if active {
-        cr.set_source_rgba(accent.0, accent.1, accent.2, alpha);
+            (0.90, 0.92, 0.96, 0.85 * alpha)
+        }
     } else {
-        let bg = if hov { item_hover } else { item_bg };
-        cr.set_source_rgba(bg.0, bg.1, bg.2, alpha);
-    }
-    let _ = cr.fill();
-    draw_pango_text(
-        cr,
-        label,
-        rect.x,
-        rect.y + 4.0,
-        rect.w,
-        "Inter SemiBold 8",
-        pango::Alignment::Center,
-        if active {
-            ink_color(dark_ink, alpha)
+        (0.56, 0.58, 0.64, alpha)
+    };
+    let medallion_rgba = if active {
+        if dark_ink {
+            (0.0, 0.0, 0.0, 0.10 * alpha)
         } else {
-            (0.84, 0.86, 0.90, alpha)
-        },
-    );
+            (1.0, 1.0, 1.0, 0.16 * alpha)
+        }
+    } else {
+        (1.0, 1.0, 1.0, 0.07 * alpha)
+    };
+
+    match (widget.col_span, widget.row_span) {
+        // 1×1 Compact Squircle Widget
+        (1, 1) => {
+            let cx = (rect.x + rect.w * 0.5).round();
+            let cy = (rect.y + 22.0).round();
+            draw_tile_icon(cr, widget.id, cx, cy, fg);
+            draw_pango_text(
+                cr,
+                model.tile_title(widget.id),
+                rect.x + 4.0,
+                rect.y + 39.0,
+                rect.w - 8.0,
+                "Inter Medium 7.6",
+                pango::Alignment::Center,
+                fg,
+            );
+        }
+        // Wide Horizontal Pill (2×1, 3×1, 4×1)
+        (_, 1) => {
+            let badge_r = 16.0;
+            let badge_cx = (rect.x + badge_r + 12.0).round();
+            let badge_cy = (rect.y + rect.h * 0.5).round();
+            cr.arc(badge_cx, badge_cy, badge_r, 0.0, 2.0 * PI);
+            cr.set_source_rgba(
+                medallion_rgba.0,
+                medallion_rgba.1,
+                medallion_rgba.2,
+                medallion_rgba.3,
+            );
+            let _ = cr.fill();
+            draw_tile_icon(cr, widget.id, badge_cx, badge_cy, fg);
+
+            let text_x = badge_cx + badge_r + 10.0;
+            let text_w = rect.x + rect.w - text_x - 10.0;
+            let mid_y = rect.y + rect.h * 0.5;
+            draw_pango_text(
+                cr,
+                model.tile_title(widget.id),
+                text_x,
+                mid_y - 15.0,
+                text_w,
+                "Inter SemiBold 9.2",
+                pango::Alignment::Left,
+                fg,
+            );
+            let sub = model.tile_subtitle(widget.id);
+            draw_pango_text(
+                cr,
+                &sub,
+                text_x,
+                mid_y + 1.0,
+                text_w,
+                "Inter Medium 8",
+                pango::Alignment::Left,
+                sub_fg,
+            );
+        }
+        // Tall Vertical Card (1×2, 1×3)
+        (1, _) => {
+            let cx = (rect.x + rect.w * 0.5).round();
+            let badge_cy = (rect.y + 30.0).round();
+            cr.arc(cx, badge_cy, 17.0, 0.0, 2.0 * PI);
+            cr.set_source_rgba(
+                medallion_rgba.0,
+                medallion_rgba.1,
+                medallion_rgba.2,
+                medallion_rgba.3,
+            );
+            let _ = cr.fill();
+            draw_tile_icon(cr, widget.id, cx, badge_cy, fg);
+
+            draw_pango_text(
+                cr,
+                model.tile_title(widget.id),
+                rect.x + 4.0,
+                rect.y + rect.h - 38.0,
+                rect.w - 8.0,
+                "Inter SemiBold 8.5",
+                pango::Alignment::Center,
+                fg,
+            );
+            let sub = model.tile_subtitle(widget.id);
+            draw_pango_text(
+                cr,
+                &sub,
+                rect.x + 4.0,
+                rect.y + rect.h - 22.0,
+                rect.w - 8.0,
+                "Inter Medium 7.6",
+                pango::Alignment::Center,
+                sub_fg,
+            );
+        }
+        // Big Expressive Hero Widget (2×2, 3×2, 4×2, etc.)
+        (_, _) => {
+            let badge_r = 20.0;
+            let badge_cx = (rect.x + badge_r + 14.0).round();
+            let badge_cy = (rect.y + badge_r + 14.0).round();
+            cr.arc(badge_cx, badge_cy, badge_r, 0.0, 2.0 * PI);
+            cr.set_source_rgba(
+                medallion_rgba.0,
+                medallion_rgba.1,
+                medallion_rgba.2,
+                medallion_rgba.3,
+            );
+            let _ = cr.fill();
+            cr.save().ok();
+            cr.translate(badge_cx, badge_cy);
+            cr.scale(1.18, 1.18);
+            draw_tile_icon(cr, widget.id, 0.0, 0.0, fg);
+            cr.restore().ok();
+
+            draw_pango_text(
+                cr,
+                model.tile_title(widget.id),
+                rect.x + 16.0,
+                rect.y + rect.h - 46.0,
+                rect.w - 32.0,
+                "Inter SemiBold 11",
+                pango::Alignment::Left,
+                fg,
+            );
+            let sub = model.tile_subtitle(widget.id);
+            draw_pango_text(
+                cr,
+                &sub,
+                rect.x + 16.0,
+                rect.y + rect.h - 26.0,
+                rect.w - 32.0,
+                "Inter Medium 8.8",
+                pango::Alignment::Left,
+                sub_fg,
+            );
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_slider_pill<F>(
+fn draw_adaptive_slider_widget(
     cr: &cairo::Context,
     rect: RectF,
-    value_text: String,
-    fraction: f64,
+    widget: ControlWidget,
+    model: &ControlsModel,
     accent: (f64, f64, f64),
     dark_ink: bool,
-    surface_base: (f64, f64, f64),
-    surface_hover: (f64, f64, f64),
+    card_bg: (f64, f64, f64),
+    item_hover: (f64, f64, f64),
     alpha: f64,
     pointer_xy: Option<(f64, f64)>,
-    icon_target: Option<HitTarget>,
-    track_target: HitTarget,
     hits: &mut ControlsHitMap,
-    draw_icon: F,
-) where
-    F: FnOnce(&cairo::Context, f64, f64, (f64, f64, f64, f64)),
-{
-    let icon_zone_w = rect.h;
-    let track_rect = RectF {
-        x: rect.x + if icon_target.is_some() { icon_zone_w } else { 0.0 },
-        y: rect.y,
-        w: rect.w - if icon_target.is_some() { icon_zone_w } else { 0.0 },
-        h: rect.h,
+) {
+    let is_vol = widget.id == ControlTileId::VolumeSlider;
+    let orient = if widget.row_span > widget.col_span {
+        SliderOrientation::Vertical
+    } else {
+        SliderOrientation::Horizontal
     };
-    if let Some(it) = icon_target {
-        hits.targets.push((
-            it,
-            RectF {
-                x: rect.x,
-                y: rect.y,
-                w: icon_zone_w,
-                h: rect.h,
-            },
-        ));
-    }
-    hits.targets.push((track_target, track_rect));
-    match track_target {
-        HitTarget::VolumeTrack => hits.vol_track = Some(track_rect),
-        HitTarget::BrightnessTrack => hits.bright_track = Some(track_rect),
-        _ => {}
+    let frac = if is_vol {
+        if model.volume_muted {
+            0.0
+        } else {
+            model.volume_percent as f64 / 100.0
+        }
+    } else {
+        model.brightness_percent as f64 / 100.0
+    };
+    let value_text = model.tile_subtitle(widget.id);
+
+    // Register hit targets (in edit mode, widget body is for dragging/reordering).
+    if model.edit_mode {
+        hits.targets.push((HitTarget::Widget(widget.id), rect));
+    } else {
+        match orient {
+            SliderOrientation::Horizontal => {
+                let icon_w = rect.h.min(46.0);
+                let track_rect = RectF {
+                    x: rect.x + if is_vol { icon_w } else { 0.0 },
+                    y: rect.y,
+                    w: rect.w - if is_vol { icon_w } else { 0.0 },
+                    h: rect.h,
+                };
+                if is_vol {
+                    hits.targets.push((
+                        HitTarget::VolumeMute,
+                        RectF { x: rect.x, y: rect.y, w: icon_w, h: rect.h },
+                    ));
+                }
+                let t = if is_vol {
+                    HitTarget::VolumeTrack(orient)
+                } else {
+                    HitTarget::BrightnessTrack(orient)
+                };
+                hits.targets.push((t, track_rect));
+                if is_vol {
+                    hits.vol_track = Some(track_rect);
+                } else {
+                    hits.bright_track = Some(track_rect);
+                }
+            }
+            SliderOrientation::Vertical => {
+                let icon_h = 38.0;
+                let track_rect = RectF {
+                    x: rect.x,
+                    y: rect.y,
+                    w: rect.w,
+                    h: rect.h - if is_vol { icon_h } else { 0.0 },
+                };
+                if is_vol {
+                    hits.targets.push((
+                        HitTarget::VolumeMute,
+                        RectF {
+                            x: rect.x,
+                            y: rect.y + rect.h - icon_h,
+                            w: rect.w,
+                            h: icon_h,
+                        },
+                    ));
+                }
+                let t = if is_vol {
+                    HitTarget::VolumeTrack(orient)
+                } else {
+                    HitTarget::BrightnessTrack(orient)
+                };
+                hits.targets.push((t, track_rect));
+                if is_vol {
+                    hits.vol_track = Some(track_rect);
+                } else {
+                    hits.bright_track = Some(track_rect);
+                }
+            }
+        }
     }
 
-    let radius = rect.h * 0.5;
+    let radius = (rect.w.min(rect.h) * 0.42).clamp(18.0, 26.0);
     let hovered = pointer_xy.is_some_and(|(mx, my)| rect.contains(mx, my));
     cr.save().ok();
     rounded_rect_path(cr, rect.x, rect.y, rect.w, rect.h, radius);
-    let bg = if hovered { surface_hover } else { surface_base };
+    let bg = if hovered { item_hover } else { card_bg };
     cr.set_source_rgba(bg.0, bg.1, bg.2, alpha);
     let _ = cr.fill_preserve();
     cr.clip();
 
-    // Solid wallpaper accent capsule fill.
-    let frac = fraction.clamp(0.0, 1.0);
-    let fill_w = if frac > 0.005 {
-        (rect.h + (rect.w - rect.h) * frac).round()
-    } else {
-        0.0
-    };
-    if fill_w > 1.0 {
-        rounded_rect_path(cr, rect.x, rect.y, fill_w, rect.h, radius);
-        cr.set_source_rgba(accent.0, accent.1, accent.2, alpha);
-        let _ = cr.fill();
+    match orient {
+        SliderOrientation::Horizontal => {
+            let fill_w = if frac > 0.005 {
+                let min_cap = rect.h.min(44.0);
+                (min_cap + (rect.w - min_cap) * frac).round()
+            } else {
+                0.0
+            };
+            if fill_w > 1.0 {
+                rounded_rect_path(cr, rect.x, rect.y, fill_w, rect.h, radius);
+                cr.set_source_rgba(accent.0, accent.1, accent.2, alpha);
+                let _ = cr.fill();
+            }
+
+            let icon_cx = (rect.x + 24.0).round();
+            let icon_cy = (rect.y + rect.h * 0.5).round();
+            let icon_rgba = if fill_w >= 32.0 {
+                ink_color(dark_ink, alpha)
+            } else {
+                (0.92, 0.92, 0.96, alpha)
+            };
+            if is_vol {
+                draw_speaker_icon(cr, icon_cx, icon_cy, model.volume_muted, icon_rgba);
+            } else {
+                draw_sun_icon(cr, icon_cx, icon_cy, icon_rgba);
+            }
+
+            let val_rgba = if fill_w >= rect.w - 40.0 {
+                ink_color(dark_ink, alpha)
+            } else {
+                (0.80, 0.82, 0.88, alpha)
+            };
+            if rect.w >= 120.0 {
+                draw_pango_text(
+                    cr,
+                    &value_text,
+                    rect.x + rect.w - 64.0,
+                    rect.y + (rect.h - 15.0) * 0.5,
+                    50.0,
+                    "Inter SemiBold 8.8",
+                    pango::Alignment::Right,
+                    val_rgba,
+                );
+            }
+        }
+        SliderOrientation::Vertical => {
+            let fill_h = if frac > 0.005 {
+                let min_cap = 36.0_f64.min(rect.h);
+                (min_cap + (rect.h - min_cap) * frac).round()
+            } else {
+                0.0
+            };
+            if fill_h > 1.0 {
+                rounded_rect_path(cr, rect.x, rect.y + rect.h - fill_h, rect.w, fill_h, radius);
+                cr.set_source_rgba(accent.0, accent.1, accent.2, alpha);
+                let _ = cr.fill();
+            }
+
+            let icon_cx = (rect.x + rect.w * 0.5).round();
+            let icon_cy = (rect.y + rect.h - 22.0).round();
+            let icon_rgba = if fill_h >= 30.0 {
+                ink_color(dark_ink, alpha)
+            } else {
+                (0.92, 0.92, 0.96, alpha)
+            };
+            if is_vol {
+                draw_speaker_icon(cr, icon_cx, icon_cy, model.volume_muted, icon_rgba);
+            } else {
+                draw_sun_icon(cr, icon_cx, icon_cy, icon_rgba);
+            }
+
+            let val_rgba = if fill_h >= rect.h - 28.0 {
+                ink_color(dark_ink, alpha)
+            } else {
+                (0.80, 0.82, 0.88, alpha)
+            };
+            draw_pango_text(
+                cr,
+                &value_text,
+                rect.x + 4.0,
+                rect.y + 12.0,
+                rect.w - 8.0,
+                "Inter SemiBold 8.4",
+                pango::Alignment::Center,
+                val_rgba,
+            );
+        }
     }
+    cr.restore().ok();
+}
 
-    let icon_on_fill = fill_w >= rect.h * 0.7;
-    let icon_rgba = if icon_on_fill {
-        ink_color(dark_ink, alpha)
+/// Draws the Edit Mode overlay on a widget: subtle outline, top-right `−` remove button,
+/// and bottom-right L-shaped corner resize grip (Android 16 / One UI 9 style).
+fn draw_edit_widget_chrome(
+    cr: &cairo::Context,
+    rect: RectF,
+    widget: ControlWidget,
+    alpha: f64,
+    pointer_xy: Option<(f64, f64)>,
+    hits: &mut ControlsHitMap,
+) {
+    let radius = if widget.col_span == 1 && widget.row_span == 1 {
+        20.0
     } else {
-        (0.90, 0.90, 0.94, alpha)
+        22.0
     };
-    draw_icon(cr, rect.x + radius, rect.y + radius, icon_rgba);
-
-    let val_on_fill = fill_w >= rect.w - 38.0;
-    let val_rgba = if val_on_fill {
-        ink_color(dark_ink, alpha)
-    } else {
-        (0.76, 0.78, 0.84, alpha)
-    };
-    draw_pango_text(
+    cr.save().ok();
+    rounded_rect_path(
         cr,
-        &value_text,
-        rect.x + rect.w - 64.0,
-        rect.y + (rect.h - 15.0) * 0.5,
-        50.0,
-        "Inter SemiBold 8.6",
-        pango::Alignment::Right,
-        val_rgba,
+        rect.x + 0.75,
+        rect.y + 0.75,
+        rect.w - 1.5,
+        rect.h - 1.5,
+        radius,
     );
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.28 * alpha);
+    cr.set_line_width(1.2);
+    let _ = cr.stroke();
+
+    // Top-right `−` remove button
+    let rx = rect.x + rect.w - 7.0;
+    let ry = rect.y + 7.0;
+    hits.targets.push((
+        HitTarget::RemoveWidget(widget.id),
+        RectF { x: rx - 10.0, y: ry - 10.0, w: 20.0, h: 20.0 },
+    ));
+    cr.arc(rx, ry, 7.5, 0.0, 2.0 * PI);
+    cr.set_source_rgba(0.95, 0.28, 0.25, alpha);
+    let _ = cr.fill();
+    cr.set_source_rgba(1.0, 1.0, 1.0, alpha);
+    cr.set_line_width(1.6);
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.move_to(rx - 3.2, ry);
+    cr.line_to(rx + 3.2, ry);
+    let _ = cr.stroke();
+
+    // Bottom-right L-shaped corner resize grip
+    let grip_rect = RectF {
+        x: rect.x + rect.w - 22.0,
+        y: rect.y + rect.h - 22.0,
+        w: 22.0,
+        h: 22.0,
+    };
+    hits.targets.push((HitTarget::ResizeWidget(widget.id), grip_rect));
+    let grip_hov = pointer_xy.is_some_and(|(mx, my)| grip_rect.contains(mx, my));
+    let gx = rect.x + rect.w - 6.0;
+    let gy = rect.y + rect.h - 6.0;
+    cr.set_source_rgba(1.0, 1.0, 1.0, (if grip_hov { 1.0 } else { 0.78 }) * alpha);
+    cr.set_line_width(if grip_hov { 2.8 } else { 2.2 });
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.new_sub_path();
+    cr.arc(gx - 7.0, gy - 7.0, 7.0, 0.0, FRAC_PI_2);
+    let _ = cr.stroke();
     cr.restore().ok();
 }
 
@@ -1818,6 +1749,8 @@ fn draw_tile_icon(
         ControlTileId::DoNotDisturb => draw_dnd_icon(cr, cx, cy, rgba),
         ControlTileId::Screenshot => draw_camera_icon(cr, cx, cy, rgba),
         ControlTileId::Wallpapers => draw_wallpaper_icon(cr, cx, cy, rgba),
+        ControlTileId::VolumeSlider => draw_speaker_icon(cr, cx, cy, false, rgba),
+        ControlTileId::BrightnessSlider => draw_sun_icon(cr, cx, cy, rgba),
     }
 }
 

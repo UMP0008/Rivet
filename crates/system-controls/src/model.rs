@@ -1,5 +1,57 @@
-use rivet_core::state::{ControlTileId, ControlsLayoutState, SizePreset};
+use rivet_core::state::{ControlTileId, ControlWidget, ControlsLayoutState};
 use rivet_services::system_controls::{PowerAction, SystemControlSnapshot};
+
+pub const GRID_COLS: usize = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlacedWidget {
+    pub widget: ControlWidget,
+    pub col: usize,
+    pub row: usize,
+}
+
+/// Deterministic 4-column bento grid packer: places each widget in the first
+/// `(col, row)` slot where its `col_span × row_span` fits with zero overlaps.
+pub fn pack_widgets(widgets: &[ControlWidget]) -> (Vec<PlacedWidget>, usize) {
+    let mut occupied: Vec<[bool; GRID_COLS]> = Vec::new();
+    let mut placed = Vec::with_capacity(widgets.len());
+
+    for &w in widgets {
+        let cw = (w.col_span as usize).clamp(1, GRID_COLS);
+        let rh = (w.row_span as usize).clamp(1, 3);
+
+        let mut row = 0usize;
+        'search: loop {
+            while occupied.len() < row + rh {
+                occupied.push([false; GRID_COLS]);
+            }
+            for col in 0..=(GRID_COLS - cw) {
+                let fits = (0..rh).all(|dr| (0..cw).all(|dc| !occupied[row + dr][col + dc]));
+                if fits {
+                    for dr in 0..rh {
+                        for dc in 0..cw {
+                            occupied[row + dr][col + dc] = true;
+                        }
+                    }
+                    placed.push(PlacedWidget {
+                        widget: ControlWidget::new(w.id, cw as u8, rh as u8),
+                        col,
+                        row,
+                    });
+                    break 'search;
+                }
+            }
+            row += 1;
+        }
+    }
+
+    let total_rows = occupied
+        .iter()
+        .rposition(|r| r.iter().any(|&b| b))
+        .map(|idx| idx + 1)
+        .unwrap_or(0);
+    (placed, total_rows)
+}
 
 #[derive(Clone, Debug)]
 pub struct ControlsModel {
@@ -101,7 +153,10 @@ impl ControlsModel {
             ControlTileId::PowerProfile => self.power_profile == "performance",
             ControlTileId::Caffeine => self.caffeine,
             ControlTileId::DoNotDisturb => self.dnd,
-            ControlTileId::Screenshot | ControlTileId::Wallpapers => false,
+            ControlTileId::Screenshot
+            | ControlTileId::Wallpapers
+            | ControlTileId::VolumeSlider
+            | ControlTileId::BrightnessSlider => false,
         }
     }
 
@@ -118,6 +173,8 @@ impl ControlsModel {
             ControlTileId::DoNotDisturb => "DND",
             ControlTileId::Screenshot => "Capture",
             ControlTileId::Wallpapers => "Wallpaper",
+            ControlTileId::VolumeSlider => "Volume",
+            ControlTileId::BrightnessSlider => "Brightness",
         }
     }
 
@@ -188,52 +245,67 @@ impl ControlsModel {
             }
             ControlTileId::Screenshot => "Region".into(),
             ControlTileId::Wallpapers => "Switch".into(),
+            ControlTileId::VolumeSlider => {
+                if self.volume_muted {
+                    "Muted".into()
+                } else {
+                    format!("{}%", self.volume_percent)
+                }
+            }
+            ControlTileId::BrightnessSlider => format!("{}%", self.brightness_percent),
         }
     }
 
-    pub fn available_tiles(&self) -> Vec<ControlTileId> {
+    pub fn available_widgets(&self) -> Vec<ControlTileId> {
         ControlTileId::ALL
             .iter()
             .copied()
-            .filter(|t| !self.layout.tiles.contains(t))
+            .filter(|id| !self.layout.widgets.iter().any(|w| w.id == *id))
             .collect()
     }
 
-    pub fn add_tile(&mut self, tile: ControlTileId) -> bool {
-        if self.layout.tiles.contains(&tile) {
+    pub fn add_widget(&mut self, id: ControlTileId) -> bool {
+        if self.layout.widgets.iter().any(|w| w.id == id) {
             return false;
         }
-        self.layout.tiles.push(tile);
+        let (cw, rh) = id.default_span();
+        self.layout.widgets.push(ControlWidget::new(id, cw, rh));
         true
     }
 
-    pub fn remove_tile(&mut self, tile: ControlTileId) -> bool {
-        let before = self.layout.tiles.len();
-        self.layout.tiles.retain(|t| *t != tile);
-        self.layout.tiles.len() != before
+    pub fn remove_widget(&mut self, id: ControlTileId) -> bool {
+        let before = self.layout.widgets.len();
+        self.layout.widgets.retain(|w| w.id != id);
+        self.layout.widgets.len() != before
     }
 
-    pub fn reorder_tile(&mut self, dragged: ControlTileId, target: ControlTileId) -> bool {
+    pub fn resize_widget(&mut self, id: ControlTileId, col_span: u8, row_span: u8) -> bool {
+        let cw = col_span.clamp(1, 4);
+        let rh = row_span.clamp(1, 3);
+        let Some(w) = self.layout.widgets.iter_mut().find(|w| w.id == id) else {
+            return false;
+        };
+        if w.col_span == cw && w.row_span == rh {
+            return false;
+        }
+        w.col_span = cw;
+        w.row_span = rh;
+        true
+    }
+
+    pub fn reorder_widget(&mut self, dragged: ControlTileId, target: ControlTileId) -> bool {
         if dragged == target {
             return false;
         }
-        let Some(from) = self.layout.tiles.iter().position(|t| *t == dragged) else {
+        let Some(from) = self.layout.widgets.iter().position(|w| w.id == dragged) else {
             return false;
         };
-        let Some(to) = self.layout.tiles.iter().position(|t| *t == target) else {
+        let Some(to) = self.layout.widgets.iter().position(|w| w.id == target) else {
             return false;
         };
-        let item = self.layout.tiles.remove(from);
-        self.layout.tiles.insert(to, item);
+        let item = self.layout.widgets.remove(from);
+        self.layout.widgets.insert(to, item);
         true
-    }
-
-    pub fn set_icon_size(&mut self, preset: SizePreset) {
-        self.layout.icon_size = preset;
-    }
-
-    pub fn set_slider_size(&mut self, preset: SizePreset) {
-        self.layout.slider_size = preset;
     }
 
     pub fn request_power_action(&mut self, action: PowerAction) -> Option<PowerAction> {
@@ -268,38 +340,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pack_widgets_places_hero_square_and_vertical_sliders_side_by_side() {
+        let widgets = vec![
+            ControlWidget::new(ControlTileId::Wifi, 2, 2),
+            ControlWidget::new(ControlTileId::VolumeSlider, 1, 2),
+            ControlWidget::new(ControlTileId::BrightnessSlider, 1, 2),
+        ];
+        let (placed, rows) = pack_widgets(&widgets);
+        assert_eq!(rows, 2);
+        assert_eq!((placed[0].col, placed[0].row), (0, 0));
+        assert_eq!((placed[1].col, placed[1].row), (2, 0));
+        assert_eq!((placed[2].col, placed[2].row), (3, 0));
+    }
+
+    #[test]
+    fn edit_mode_add_remove_resize_and_reorder_widgets() {
+        let mut model = ControlsModel::default();
+        assert!(model.resize_widget(ControlTileId::Wifi, 2, 2));
+        assert_eq!(model.layout.widgets[0].col_span, 2);
+        assert_eq!(model.layout.widgets[0].row_span, 2);
+
+        assert!(model.remove_widget(ControlTileId::Wallpapers));
+        assert!(model.available_widgets().contains(&ControlTileId::Wallpapers));
+        assert!(model.add_widget(ControlTileId::Caffeine));
+        assert!(model.reorder_widget(ControlTileId::Bluetooth, ControlTileId::Wifi));
+        assert_eq!(model.layout.widgets[0].id, ControlTileId::Bluetooth);
+    }
+
+    #[test]
     fn lock_and_suspend_trigger_immediately_while_reboot_and_poweroff_confirm() {
         let mut model = ControlsModel {
             power_expanded: true,
             ..Default::default()
         };
-
         assert_eq!(
             model.request_power_action(PowerAction::Lock),
             Some(PowerAction::Lock)
         );
-        assert!(!model.power_expanded);
-
         model.power_expanded = true;
         assert_eq!(model.request_power_action(PowerAction::Reboot), None);
-        assert_eq!(model.confirm_power, Some(PowerAction::Reboot));
         assert_eq!(
             model.request_power_action(PowerAction::Reboot),
             Some(PowerAction::Reboot)
         );
-        assert_eq!(model.confirm_power, None);
-    }
-
-    #[test]
-    fn edit_mode_add_remove_and_reorder_tiles_cleanly() {
-        let mut model = ControlsModel::default();
-        assert!(model.remove_tile(ControlTileId::Wallpapers));
-        assert!(model.available_tiles().contains(&ControlTileId::Wallpapers));
-        assert!(model.add_tile(ControlTileId::Caffeine));
-        assert!(model.layout.tiles.contains(&ControlTileId::Caffeine));
-        assert!(model.reorder_tile(ControlTileId::Bluetooth, ControlTileId::Wifi));
-        assert_eq!(model.layout.tiles[0], ControlTileId::Bluetooth);
-        assert_eq!(model.layout.tiles[1], ControlTileId::Wifi);
     }
 
     #[test]

@@ -227,6 +227,8 @@ pub enum ControlTileId {
     DoNotDisturb,
     Screenshot,
     Wallpapers,
+    VolumeSlider,
+    BrightnessSlider,
 }
 
 impl ControlTileId {
@@ -242,45 +244,59 @@ impl ControlTileId {
         Self::DoNotDisturb,
         Self::Screenshot,
         Self::Wallpapers,
+        Self::VolumeSlider,
+        Self::BrightnessSlider,
     ];
+
+    pub fn is_slider(self) -> bool {
+        matches!(self, Self::VolumeSlider | Self::BrightnessSlider)
+    }
+
+    pub fn default_span(self) -> (u8, u8) {
+        match self {
+            Self::Wifi | Self::Bluetooth => (2, 1),
+            Self::VolumeSlider | Self::BrightnessSlider => (4, 1),
+            _ => (1, 1),
+        }
+    }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SizePreset {
-    Small,
-    #[default]
-    Medium,
-    Large,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ControlWidget {
+    pub id: ControlTileId,
+    pub col_span: u8,
+    pub row_span: u8,
+}
+
+impl ControlWidget {
+    pub fn new(id: ControlTileId, col_span: u8, row_span: u8) -> Self {
+        Self {
+            id,
+            col_span: col_span.clamp(1, 4),
+            row_span: row_span.clamp(1, 3),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct ControlsLayoutState {
-    pub tiles: Vec<ControlTileId>,
-    pub icon_size: SizePreset,
-    pub slider_size: SizePreset,
-    pub show_volume: bool,
-    pub show_brightness: bool,
+    pub widgets: Vec<ControlWidget>,
 }
 
 impl Default for ControlsLayoutState {
     fn default() -> Self {
         Self {
-            tiles: vec![
-                ControlTileId::Wifi,
-                ControlTileId::Bluetooth,
-                ControlTileId::NightLight,
-                ControlTileId::WindowMode,
-                ControlTileId::PowerProfile,
-                ControlTileId::MicMute,
-                ControlTileId::Screenshot,
-                ControlTileId::Wallpapers,
+            widgets: vec![
+                ControlWidget::new(ControlTileId::Wifi, 2, 1),
+                ControlWidget::new(ControlTileId::Bluetooth, 2, 1),
+                ControlWidget::new(ControlTileId::NightLight, 1, 1),
+                ControlWidget::new(ControlTileId::WindowMode, 1, 1),
+                ControlWidget::new(ControlTileId::PowerProfile, 1, 1),
+                ControlWidget::new(ControlTileId::Wallpapers, 1, 1),
+                ControlWidget::new(ControlTileId::VolumeSlider, 4, 1),
+                ControlWidget::new(ControlTileId::BrightnessSlider, 4, 1),
             ],
-            icon_size: SizePreset::Medium,
-            slider_size: SizePreset::Medium,
-            show_volume: true,
-            show_brightness: true,
         }
     }
 }
