@@ -149,13 +149,11 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
             IpcRequest::ToggleRegion(RegionId::Overview) => {
                 if shell.overview.is_open() {
                     shell.overview.close();
-                    shell.app_finder.close();
                 } else {
                     shell.dock.close();
                     shell.system_controls.close();
                     shell.wallpaper_switcher.close();
                     shell.overview.open();
-                    shell.app_finder.open_for_overview(None);
                 }
                 IpcResponse::Ok
             }
@@ -164,12 +162,10 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 shell.system_controls.close();
                 shell.wallpaper_switcher.close();
                 shell.overview.open();
-                shell.app_finder.open_for_overview(None);
                 IpcResponse::Ok
             }
             IpcRequest::CloseRegion(RegionId::Overview) => {
                 shell.overview.close();
-                shell.app_finder.close();
                 IpcResponse::Ok
             }
             IpcRequest::WindowToggleTile => {

@@ -533,11 +533,10 @@ fn draw_overview(
         (0.84, 0.86, 0.92, t),
     );
 
-    // 3. Current-Workspace Window Grid (offset right of the 400 px Bottom-Left App Finder!)
-    let left_margin = if view_w >= 1100.0 { 436.0 } else { 40.0 };
-    let right_margin = 56.0;
-    let grid_x = left_margin;
-    let grid_w = (view_w - left_margin - right_margin).max(320.0);
+    // 3. Current-Workspace Window Grid (centered cleanly across the screen)
+    let max_grid_w = 1140.0_f64.min(view_w - 112.0).max(320.0);
+    let grid_w = max_grid_w;
+    let grid_x = ((view_w - grid_w) * 0.5).round();
     let header_y = (118.0 + (1.0 - t) * 18.0).round();
 
     let wins = model.active_workspace_windows();
