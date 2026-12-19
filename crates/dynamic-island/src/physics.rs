@@ -481,7 +481,16 @@ fn target_notch_size(state: &IslandState) -> (f64, f64) {
                 OsdKind::Volume | OsdKind::Brightness | OsdKind::KeyboardBacklight => {
                     (268.0 + dots_w, 46.0)
                 }
-                OsdKind::MicMute | OsdKind::CapsLock => (206.0 + dots_w, 44.0),
+                OsdKind::MicMute
+                | OsdKind::CapsLock
+                | OsdKind::NumLock
+                | OsdKind::FnLock
+                | OsdKind::MediaPlay
+                | OsdKind::MediaPause
+                | OsdKind::MediaNext
+                | OsdKind::MediaPrev
+                | OsdKind::MediaForward
+                | OsdKind::MediaRewind => (216.0 + dots_w, 44.0),
             },
         };
     }

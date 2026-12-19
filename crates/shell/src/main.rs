@@ -12,7 +12,7 @@ use rivet_services::ipc_bus::{BindOutcome, IpcServer, default_socket_path};
 use rivet_services::lyrics::fetch_synced_lyrics;
 use rivet_services::media::{MediaCommand, MediaPlaybackStatus, spawn_mpris_watcher};
 use rivet_services::notifications::{NotificationServerStatus, spawn_notification_server};
-use rivet_services::osd::spawn_osd_watchers;
+use rivet_services::osd::{OsdEvent, OsdKind, spawn_osd_watchers};
 use rivet_services::power::{PowerEvent, spawn_upower_watcher};
 use rivet_ui::edge_trigger::spawn_edge_triggers_all_monitors;
 use rivet_ui::fluid_surface::{BackdropCatcher, OpenTriggerSource};
@@ -239,13 +239,74 @@ fn start_background_services(
 
                 tokio::spawn(async move {
                     let mut last_track_key: Option<(String, String)> = None;
+                    let mut last_status: Option<MediaPlaybackStatus> = None;
+                    let mut last_pos_ms: Option<(u64, std::time::Instant)> = None;
                     while let Some(maybe_snap) = media_rx.recv().await {
                         match maybe_snap {
                             Some(snap) => {
                                 let playing = snap.status == MediaPlaybackStatus::Playing;
                                 let _ = viz_active_tx.send(playing);
 
+                                // Detect Play / Pause / Next / Fast-Forward / Rewind Fn-key actions
+                                // and flash a crisp transient OSD in the notch.
                                 let track_key = (snap.title.clone(), snap.artist.clone());
+                                let now_inst = std::time::Instant::now();
+                                let mut media_osd: Option<OsdEvent> = None;
+                                if let Some(ref prev_key) = last_track_key {
+                                    if *prev_key != track_key {
+                                        media_osd = Some(OsdEvent {
+                                            kind: OsdKind::MediaNext,
+                                            percent: 100,
+                                            muted: false,
+                                            label: snap.title.clone(),
+                                        });
+                                    } else if let Some(prev_st) = last_status
+                                        && prev_st != snap.status
+                                    {
+                                        media_osd = Some(OsdEvent {
+                                            kind: if playing {
+                                                OsdKind::MediaPlay
+                                            } else {
+                                                OsdKind::MediaPause
+                                            },
+                                            percent: if playing { 100 } else { 0 },
+                                            muted: !playing,
+                                            label: if playing {
+                                                "Playing".into()
+                                            } else {
+                                                "Paused".into()
+                                            },
+                                        });
+                                    } else if let Some((prev_p, prev_t)) = last_pos_ms {
+                                        let expected = if playing {
+                                            prev_p.saturating_add(prev_t.elapsed().as_millis() as u64)
+                                        } else {
+                                            prev_p
+                                        };
+                                        let diff = snap.position_ms as i64 - expected as i64;
+                                        if diff.abs() > 3_200 {
+                                            let secs = snap.position_ms / 1_000;
+                                            let ts = format!("{}:{:02}", secs / 60, secs % 60);
+                                            media_osd = Some(OsdEvent {
+                                                kind: if diff > 0 {
+                                                    OsdKind::MediaForward
+                                                } else {
+                                                    OsdKind::MediaRewind
+                                                },
+                                                percent: 100,
+                                                muted: false,
+                                                label: if diff > 0 {
+                                                    format!("Forward · {ts}")
+                                                } else {
+                                                    format!("Rewind · {ts}")
+                                                },
+                                            });
+                                        }
+                                    }
+                                }
+                                last_status = Some(snap.status);
+                                last_pos_ms = Some((snap.position_ms, now_inst));
+
                                 if last_track_key.as_ref() != Some(&track_key) {
                                     last_track_key = Some(track_key);
                                     let l_title = snap.title.clone();
@@ -272,11 +333,16 @@ fn start_background_services(
                                             snap.position_ms,
                                             playing,
                                         );
+                                        if let Some(osd) = media_osd {
+                                            island.on_osd(osd);
+                                        }
                                     });
                                 });
                             }
                             None => {
                                 last_track_key = None;
+                                last_status = None;
+                                last_pos_ms = None;
                                 let _ = viz_active_tx.send(false);
                                 glib::MainContext::default().invoke(|| {
                                     with_island(|island| island.on_media_cleared());

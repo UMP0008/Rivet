@@ -11,6 +11,14 @@ pub enum OsdKind {
     Brightness,
     KeyboardBacklight,
     CapsLock,
+    NumLock,
+    FnLock,
+    MediaPlay,
+    MediaPause,
+    MediaNext,
+    MediaPrev,
+    MediaForward,
+    MediaRewind,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -18,7 +26,7 @@ pub struct OsdEvent {
     pub kind: OsdKind,
     /// `0..=150` for volume (supports boost), `0..=100` for brightness/kbd, `0` or `100` for toggles.
     pub percent: u8,
-    /// `true` when muted (Volume/MicMute) or off (CapsLock/Kbd).
+    /// `true` when muted (Volume/MicMute) or off (CapsLock/NumLock/Kbd).
     pub muted: bool,
     pub label: String,
 }
@@ -43,7 +51,7 @@ pub fn ratio_to_percent(cur: u64, max: u64) -> u8 {
 
 /// Spawns reactive watchers for hardware/Fn-key actions:
 /// - Volume / Mute / Mic Mute via `pactl subscribe` + `wpctl get-volume`
-/// - Screen Brightness, Keyboard Backlight, and Caps Lock via `udevadm monitor` + sysfs diff
+/// - Screen Brightness, Keyboard Backlight, Caps Lock, Num Lock, and Mic Mute LED via sysfs
 pub fn spawn_osd_watchers(tx: mpsc::Sender<OsdEvent>) {
     spawn_audio_osd_watcher(tx.clone());
     spawn_sysfs_osd_watcher(tx);
@@ -51,7 +59,6 @@ pub fn spawn_osd_watchers(tx: mpsc::Sender<OsdEvent>) {
 
 fn spawn_audio_osd_watcher(tx: mpsc::Sender<OsdEvent>) {
     tokio::spawn(async move {
-        let mut last_sink = query_wpctl("@DEFAULT_AUDIO_SINK@").await;
         let mut last_source_muted = query_wpctl("@DEFAULT_AUDIO_SOURCE@").await.map(|(_, m)| m);
 
         let Ok(mut child) = Command::new("pactl")
@@ -71,11 +78,8 @@ fn spawn_audio_osd_watcher(tx: mpsc::Sender<OsdEvent>) {
 
         while let Ok(Some(line)) = lines.next_line().await {
             if line.contains("Event 'change' on sink ") {
-                if let Some(cur) = query_wpctl("@DEFAULT_AUDIO_SINK@").await
-                    && last_sink != Some(cur)
-                {
-                    last_sink = Some(cur);
-                    let (percent, muted) = cur;
+                // Always display volume OSD on sink change (even when clamped at 0% or 100%).
+                if let Some((percent, muted)) = query_wpctl("@DEFAULT_AUDIO_SINK@").await {
                     let label = if muted {
                         "Muted".to_string()
                     } else {
@@ -117,48 +121,20 @@ fn spawn_sysfs_osd_watcher(tx: mpsc::Sender<OsdEvent>) {
         let backlight_dir = first_child_dir(Path::new("/sys/class/backlight"));
         let kbd_dir = find_led_dir("kbd_backlight");
         let caps_paths = find_all_led_brightness("capslock");
+        let num_paths = find_all_led_brightness("numlock");
+        let mic_led_paths = find_all_led_brightness("micmute");
 
         let mut last_bl = backlight_dir.as_deref().and_then(read_sysfs_percent);
-        let mut last_kbd = kbd_dir.as_deref().and_then(read_sysfs_percent);
+        let mut last_kbd = kbd_dir.as_deref().and_then(read_kbd_backlight_percent);
         let mut last_caps = read_any_led_on(&caps_paths);
+        let mut last_num = read_any_led_on(&num_paths);
+        let mut last_mic_led = read_any_led_on(&mic_led_paths);
 
-        // Event-driven kernel netlink listener for instant brightness/kbd_backlight updates.
-        let mut udev_lines = Command::new("udevadm")
-            .args([
-                "monitor",
-                "--kernel",
-                "--subsystem-match=backlight",
-                "--subsystem-match=leds",
-            ])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .ok()
-            .and_then(|mut c| c.stdout.take())
-            .map(|out| BufReader::new(out).lines());
-
-        // Lightweight fallback tick for hardware EC keys (e.g. CapsLock or firmware backlight)
-        // that modify sysfs without emitting a uevent.
-        let mut check_interval = tokio::time::interval(std::time::Duration::from_millis(280));
+        let mut check_interval = tokio::time::interval(std::time::Duration::from_millis(200));
         check_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
-            tokio::select! {
-                res = async {
-                    if let Some(ref mut lines) = udev_lines {
-                        lines.next_line().await
-                    } else {
-                        std::future::pending().await
-                    }
-                } => {
-                    if !matches!(res, Ok(Some(_))) {
-                        // Stream hit EOF or errored; disable branch so we never busy-spin.
-                        udev_lines = None;
-                    }
-                }
-                _ = check_interval.tick() => {}
-            }
+            check_interval.tick().await;
 
             if let Some(ref dir) = backlight_dir
                 && let Some(pct) = read_sysfs_percent(dir)
@@ -176,14 +152,14 @@ fn spawn_sysfs_osd_watcher(tx: mpsc::Sender<OsdEvent>) {
             }
 
             if let Some(ref dir) = kbd_dir
-                && let Some(pct) = read_sysfs_percent(dir)
+                && let Some(pct) = read_kbd_backlight_percent(dir)
                 && last_kbd != Some(pct)
             {
                 last_kbd = Some(pct);
-                let label = if pct == 0 {
-                    "Off".to_string()
-                } else {
-                    format!("{pct}%")
+                let label = match pct {
+                    0 => "Off".to_string(),
+                    1..=55 => "Low".to_string(),
+                    _ => "High".to_string(),
                 };
                 let _ = tx
                     .send(OsdEvent {
@@ -208,6 +184,44 @@ fn spawn_sysfs_osd_watcher(tx: mpsc::Sender<OsdEvent>) {
                                 "Caps Lock On".to_string()
                             } else {
                                 "Caps Lock Off".to_string()
+                            },
+                        })
+                        .await;
+                }
+            }
+
+            if !num_paths.is_empty() {
+                let on = read_any_led_on(&num_paths);
+                if on != last_num {
+                    last_num = on;
+                    let _ = tx
+                        .send(OsdEvent {
+                            kind: OsdKind::NumLock,
+                            percent: if on { 100 } else { 0 },
+                            muted: !on,
+                            label: if on {
+                                "Num Lock On".to_string()
+                            } else {
+                                "Num Lock Off".to_string()
+                            },
+                        })
+                        .await;
+                }
+            }
+
+            if !mic_led_paths.is_empty() {
+                let muted = read_any_led_on(&mic_led_paths);
+                if muted != last_mic_led {
+                    last_mic_led = muted;
+                    let _ = tx
+                        .send(OsdEvent {
+                            kind: OsdKind::MicMute,
+                            percent: if muted { 0 } else { 100 },
+                            muted,
+                            label: if muted {
+                                "Mic Muted".to_string()
+                            } else {
+                                "Mic On".to_string()
                             },
                         })
                         .await;
@@ -280,6 +294,24 @@ fn read_sysfs_percent(dir: &Path) -> Option<u8> {
         .trim()
         .parse()
         .ok()?;
+    Some(ratio_to_percent(cur, max))
+}
+
+fn read_kbd_backlight_percent(dir: &Path) -> Option<u8> {
+    let max: u64 = std::fs::read_to_string(dir.join("max_brightness"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    // Prefer brightness_hw_changed on Dell laptops if readable, falling back to brightness.
+    let cur: u64 = std::fs::read_to_string(dir.join("brightness_hw_changed"))
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .or_else(|| {
+            std::fs::read_to_string(dir.join("brightness"))
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+        })?;
     Some(ratio_to_percent(cur, max))
 }
 

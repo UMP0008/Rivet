@@ -1611,6 +1611,20 @@ fn draw_osd_content(
         OsdKind::Brightness => draw_sun_icon(cr, icon_cx, cy, alpha),
         OsdKind::KeyboardBacklight => draw_kbd_light_icon(cr, icon_cx, cy, muted, alpha),
         OsdKind::CapsLock => draw_capslock_icon(cr, icon_cx, cy, !muted, alpha),
+        OsdKind::NumLock | OsdKind::FnLock => draw_lock_badge_icon(
+            cr,
+            icon_cx,
+            cy,
+            if kind == OsdKind::NumLock { "1" } else { "Fn" },
+            !muted,
+            alpha,
+        ),
+        OsdKind::MediaPlay => draw_play_pause_icon(cr, icon_cx, cy, false, alpha),
+        OsdKind::MediaPause => draw_play_pause_icon(cr, icon_cx, cy, true, alpha),
+        OsdKind::MediaNext => draw_skip_icon(cr, icon_cx, cy, true, alpha),
+        OsdKind::MediaPrev => draw_skip_icon(cr, icon_cx, cy, false, alpha),
+        OsdKind::MediaForward => draw_seek_icon(cr, icon_cx, cy, true, alpha),
+        OsdKind::MediaRewind => draw_seek_icon(cr, icon_cx, cy, false, alpha),
     }
 
     match kind {
@@ -1651,17 +1665,26 @@ fn draw_osd_content(
                 text_rgba,
             );
         }
-        OsdKind::MicMute | OsdKind::CapsLock => {
+        OsdKind::MicMute
+        | OsdKind::CapsLock
+        | OsdKind::NumLock
+        | OsdKind::FnLock
+        | OsdKind::MediaPlay
+        | OsdKind::MediaPause
+        | OsdKind::MediaNext
+        | OsdKind::MediaPrev
+        | OsdKind::MediaForward
+        | OsdKind::MediaRewind => {
             let text_rgba = if muted && kind == OsdKind::MicMute {
                 (1.0, 0.271, 0.227, alpha)
             } else {
                 (0.96, 0.96, 0.98, alpha)
             };
-            draw_pango_label_centered_y(
+            draw_pango_text(
                 cr,
                 label,
                 x + 40.0,
-                cy,
+                cy - 8.0,
                 (w - 54.0).max(40.0),
                 "Inter SemiBold 9.5",
                 pango::Alignment::Left,
@@ -1801,4 +1824,57 @@ fn draw_capslock_icon(cr: &cairo::Context, cx: f64, cy: f64, active: bool, alpha
     }
     rounded_rect_path(cr, cx - 3.2, cy + 5.6, 6.4, 2.0, 0.8);
     let _ = cr.fill();
+}
+
+fn draw_lock_badge_icon(
+    cr: &cairo::Context,
+    cx: f64,
+    cy: f64,
+    text: &str,
+    active: bool,
+    alpha: f64,
+) {
+    rounded_rect_path(cr, cx - 8.5, cy - 7.5, 17.0, 15.0, 4.0);
+    if active {
+        cr.set_source_rgba(1.0, 1.0, 1.0, alpha);
+        let _ = cr.fill();
+        draw_pango_label_centered_y(
+            cr,
+            text,
+            cx - 8.5,
+            cy,
+            17.0,
+            "Inter Bold 7.5",
+            pango::Alignment::Center,
+            (0.0, 0.0, 0.0, alpha),
+        );
+    } else {
+        cr.set_line_width(1.4);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.65 * alpha);
+        let _ = cr.stroke();
+        draw_pango_label_centered_y(
+            cr,
+            text,
+            cx - 8.5,
+            cy,
+            17.0,
+            "Inter Bold 7.5",
+            pango::Alignment::Center,
+            (0.85, 0.85, 0.90, alpha),
+        );
+    }
+}
+
+fn draw_seek_icon(cr: &cairo::Context, cx: f64, cy: f64, forward: bool, alpha: f64) {
+    cr.set_source_rgba(1.0, 1.0, 1.0, alpha);
+    let dir = if forward { 1.0 } else { -1.0 };
+    for offset in [-3.4, 2.4] {
+        let ox = cx + offset * dir;
+        cr.new_path();
+        cr.move_to(ox - 2.6 * dir, cy - 4.8);
+        cr.line_to(ox + 3.4 * dir, cy);
+        cr.line_to(ox - 2.6 * dir, cy + 4.8);
+        cr.close_path();
+        let _ = cr.fill();
+    }
 }
