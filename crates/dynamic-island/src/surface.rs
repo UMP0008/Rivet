@@ -17,6 +17,7 @@ use rivet_services::audio_viz::VIZ_BANDS;
 use rivet_services::lyrics::SyncedLyrics;
 use rivet_services::media::MediaCommand;
 use rivet_services::osd::{HubCommand, OsdEvent, OsdKind};
+use rivet_services::sysmon::{SysResourceSampler, SysResourceSnapshot};
 use rivet_ui::fluid_surface::{LayerKeyboardPolicy, configure_layer_window};
 use std::cell::{Cell, RefCell};
 use std::f64::consts::{FRAC_PI_2, PI};
@@ -89,6 +90,7 @@ struct IslandRuntime {
     last_tick_us: Option<i64>,
     anim_mode: AnimationMode,
     accent_cache: IconAccentCache,
+    sys_sampler: SysResourceSampler,
     hits: HitRegions,
     pointer_xy: Option<(f64, f64)>,
     pointer_cursor: bool,
@@ -148,6 +150,7 @@ impl DynamicIslandSurface {
             last_tick_us: None,
             anim_mode,
             accent_cache: IconAccentCache::default(),
+            sys_sampler: SysResourceSampler::default(),
             hits: HitRegions::default(),
             pointer_xy: None,
             pointer_cursor: false,
@@ -163,6 +166,11 @@ impl DynamicIslandSurface {
             let state = rt.state.clone();
             let frame = rt.last_frame.clone();
             let pointer_xy = rt.pointer_xy;
+            let sys_res = if state.peek_open && state.peek_expanded {
+                Some(rt.sys_sampler.sample_if_stale())
+            } else {
+                None
+            };
             let mut hits = HitRegions::default();
             draw_notch_and_stack(
                 cr,
@@ -172,6 +180,7 @@ impl DynamicIslandSurface {
                 &state,
                 &frame,
                 pointer_xy,
+                sys_res,
                 &mut rt.accent_cache,
                 &mut hits,
             );
@@ -383,6 +392,23 @@ impl DynamicIslandSurface {
                     // 6. Clicking idle peek notch expands/collapses the full Control & Activity Hub!
                     else if rt.state.peek_open && rt.hits.notch.is_some_and(|r| r.contains(x, y)) {
                         rt.state.peek_expanded = !rt.state.peek_expanded;
+                        if rt.state.peek_expanded {
+                            // Prime CPU baseline immediately so first 1s refresh has an accurate delta.
+                            rt.sys_sampler.sample_if_stale();
+                            let h_poll = handle.clone();
+                            glib::timeout_add_seconds_local(1, move || {
+                                let still_open = {
+                                    let rt = h_poll.runtime.borrow();
+                                    rt.state.peek_open && rt.state.peek_expanded
+                                };
+                                if still_open {
+                                    h_poll.area.queue_draw();
+                                    glib::ControlFlow::Continue
+                                } else {
+                                    glib::ControlFlow::Break
+                                }
+                            });
+                        }
                     }
                 }
 
@@ -666,6 +692,7 @@ fn draw_notch_and_stack(
     state: &IslandState,
     frame: &IslandRenderFrame,
     pointer_xy: Option<(f64, f64)>,
+    sys_res: Option<SysResourceSnapshot>,
     cache: &mut IconAccentCache,
     hits: &mut HitRegions,
 ) {
@@ -813,6 +840,7 @@ fn draw_notch_and_stack(
                 dots_reserved_w,
                 content_alpha,
                 pointer_xy,
+                sys_res,
                 hits,
             );
         } else if !state.collected_notifications.is_empty() {
@@ -1940,6 +1968,7 @@ fn draw_peek_hub_notch(
     dots_reserved_w: f64,
     alpha: f64,
     pointer_xy: Option<(f64, f64)>,
+    sys_res: Option<SysResourceSnapshot>,
     hits: &mut HitRegions,
 ) {
     if alpha <= 0.02 {
@@ -2171,8 +2200,61 @@ fn draw_peek_hub_notch(
             (0.76, 0.76, 0.82, d_alpha),
         );
 
-        // Row C: Quick action pills (Do Not Disturb | Night Light | Apps).
-        let btn_y = (h - 42.0).max(bl_cy + 22.0);
+        // Row C: Compact System Resources strip (CPU · RAM · Temp).
+        let res_y = bl_cy + 19.0;
+        let res_h = 34.0;
+        if let Some(sys) = sys_res {
+            let has_temp = sys.temp_c.is_some();
+            let gap = 8.0;
+            let ram_w = if has_temp { inner_w * 0.44 } else { inner_w * 0.56 };
+            let cpu_w = if has_temp { inner_w * 0.30 } else { inner_w - ram_w - gap };
+            let temp_w = (inner_w - ram_w - cpu_w - gap * 2.0).max(52.0);
+
+            draw_resource_chip(
+                cr,
+                RectF {
+                    x: inner_x,
+                    y: res_y,
+                    w: cpu_w,
+                    h: res_h,
+                },
+                "CPU",
+                &format!("{}%", sys.cpu_percent),
+                sys.cpu_percent as f64 / 100.0,
+                d_alpha,
+            );
+            draw_resource_chip(
+                cr,
+                RectF {
+                    x: inner_x + cpu_w + gap,
+                    y: res_y,
+                    w: ram_w,
+                    h: res_h,
+                },
+                "RAM",
+                &format!("{:.1}/{:.1}G", sys.ram_used_gb, sys.ram_total_gb),
+                sys.ram_percent as f64 / 100.0,
+                d_alpha,
+            );
+            if let Some(tc) = sys.temp_c {
+                draw_resource_chip(
+                    cr,
+                    RectF {
+                        x: inner_x + cpu_w + ram_w + gap * 2.0,
+                        y: res_y,
+                        w: temp_w,
+                        h: res_h,
+                    },
+                    "TEMP",
+                    &format!("{tc}°C"),
+                    ((tc as f64 - 25.0) / 70.0).clamp(0.0, 1.0),
+                    d_alpha,
+                );
+            }
+        }
+
+        // Row D: Quick action pills (Do Not Disturb | Night Light | Apps).
+        let btn_y = (h - 40.0).max(res_y + res_h + 10.0);
         let btn_h = 28.0;
         let gap = 8.0;
         let btn_w = (inner_w - gap * 2.0) / 3.0;
@@ -2226,6 +2308,63 @@ fn draw_peek_hub_notch(
             pointer_xy.is_some_and(|(px, py)| apps_rect.contains(px, py)),
             d_alpha,
         );
+    }
+}
+
+fn draw_resource_chip(
+    cr: &cairo::Context,
+    rect: RectF,
+    label: &str,
+    value: &str,
+    ratio: f64,
+    alpha: f64,
+) {
+    let clamped = ratio.clamp(0.0, 1.0);
+    rounded_rect_path(cr, rect.x, rect.y, rect.w, rect.h, 9.0);
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.07 * alpha);
+    let _ = cr.fill();
+
+    draw_pango_text(
+        cr,
+        label,
+        rect.x + 8.0,
+        rect.y + 5.5,
+        36.0,
+        "Inter SemiBold 7.2",
+        pango::Alignment::Left,
+        (0.56, 0.56, 0.62, alpha),
+    );
+    draw_pango_label_centered_y(
+        cr,
+        value,
+        rect.x + 36.0,
+        rect.y + 11.5,
+        (rect.w - 44.0).max(20.0),
+        "Inter SemiBold 8.2",
+        pango::Alignment::Right,
+        (0.95, 0.95, 0.98, alpha),
+    );
+
+    let bar_x = rect.x + 8.0;
+    let bar_y = rect.y + rect.h - 8.5;
+    let bar_w = (rect.w - 16.0).max(16.0);
+    let bar_h = 3.2;
+    pill_path(cr, bar_x, bar_y, bar_w, bar_h);
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.14 * alpha);
+    let _ = cr.fill();
+
+    if clamped > 0.01 {
+        let fill_color = if clamped >= 0.88 {
+            (1.0, 0.271, 0.227) // Critical Red
+        } else if clamped >= 0.72 {
+            (1.0, 0.624, 0.039) // Warm Amber
+        } else {
+            (0.94, 0.94, 0.97) // Crisp White
+        };
+        let fw = (bar_w * clamped).max(bar_h);
+        pill_path(cr, bar_x, bar_y, fw, bar_h);
+        cr.set_source_rgba(fill_color.0, fill_color.1, fill_color.2, 0.92 * alpha);
+        let _ = cr.fill();
     }
 }
 
