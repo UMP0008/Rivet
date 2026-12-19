@@ -246,7 +246,7 @@ impl DockSurface {
         {
             let h = handle.clone();
             click.connect_pressed(move |_, _, x, y| {
-                let target_addr = {
+                let (target_addr, clicked_preview) = {
                     let rt = h.runtime.borrow();
                     if let Some((addr, _)) = rt
                         .hits
@@ -254,16 +254,18 @@ impl DockSurface {
                         .iter()
                         .find(|(_, r)| r.contains(x, y))
                     {
-                        Some(addr.clone())
+                        (Some(addr.clone()), true)
                     } else if let Some(class_key) = rt.hits.icon_at(x, y) {
-                        rt.model
+                        let addr = rt
+                            .model
                             .slots
                             .iter()
                             .find(|s| s.class_key == class_key)
                             .and_then(|s| s.windows.first())
-                            .map(|w| w.address.clone())
+                            .map(|w| w.address.clone());
+                        (addr, false)
                     } else {
-                        None
+                        (None, false)
                     }
                 };
                 if let Some(addr) = target_addr {
@@ -271,7 +273,9 @@ impl DockSurface {
                     if let Some(f) = cb {
                         f(addr);
                     }
-                    h.close();
+                    if clicked_preview {
+                        h.close();
+                    }
                 }
             });
         }
