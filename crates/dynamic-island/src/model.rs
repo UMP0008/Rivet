@@ -1,7 +1,10 @@
 pub const WORKSPACE_HOLD_MS: u64 = 1_650;
 pub const CHARGING_HOLD_MS: u64 = 3_600;
-pub const NOTIFICATION_HOLD_MS: u64 = 5_000;
-pub const VANTA_DOT_PHASE_MS: u64 = 280;
+pub const NOTIFICATION_HOLD_MS: u64 = 4_600;
+pub const TEAR_OFF_MS: u64 = 240;
+pub const RETRACT_COLLAPSE_MS: u64 = 220;
+pub const RETRACT_ABSORB_MS: u64 = 280;
+pub const TOTAL_RETRACT_MS: u64 = RETRACT_COLLAPSE_MS + RETRACT_ABSORB_MS;
 pub const MAX_VISIBLE_NOTIFICATIONS: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +59,18 @@ pub enum NotificationPresentation {
     SideEmergence,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotificationPhase {
+    /// Droplet tearing off from the notch before expanding.
+    TearingOff,
+    /// Expanded notification card (iOS app-open morph complete).
+    Expanded,
+    /// Collapsing back from card into circular dot (iOS app-close morph).
+    CollapsingToDot,
+    /// Circular dot gliding back and re-absorbing into the notch.
+    AbsorbingIntoNotch,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotificationToast {
     pub seq: u64,
@@ -65,14 +80,36 @@ pub struct NotificationToast {
     pub presentation: NotificationPresentation,
     pub started_at_ms: u64,
     pub expires_at_ms: u64,
+    pub retract_started_at_ms: Option<u64>,
+}
+
+impl NotificationToast {
+    pub fn phase(&self, now_ms: u64) -> NotificationPhase {
+        if let Some(r0) = self.retract_started_at_ms {
+            let elapsed = now_ms.saturating_sub(r0);
+            if elapsed < RETRACT_COLLAPSE_MS {
+                NotificationPhase::CollapsingToDot
+            } else {
+                NotificationPhase::AbsorbingIntoNotch
+            }
+        } else if now_ms.saturating_sub(self.started_at_ms) < TEAR_OFF_MS {
+            NotificationPhase::TearingOff
+        } else {
+            NotificationPhase::Expanded
+        }
+    }
+
+    pub fn is_fully_retracted(&self, now_ms: u64) -> bool {
+        self.retract_started_at_ms
+            .is_some_and(|r0| now_ms.saturating_sub(r0) >= TOTAL_RETRACT_MS)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct IslandState {
     pub persistent_media: Option<MediaSummary>,
     pub transient_primary: Option<PrimaryActivity>,
-    /// Ordered newest-first (index 0 is at the top; arriving notifications push older ones down).
-    /// Expiration is FIFO: oldest notifications (at the bottom) expire and leave first.
+    /// Newest at index 0 (pushes older notifications down); FIFO expiry starts retraction on oldest first.
     pub notifications: Vec<NotificationToast>,
     pub hovered: bool,
     next_seq: u64,
@@ -139,7 +176,6 @@ impl IslandState {
         } else {
             NotificationPresentation::StandaloneDotToPill
         };
-        // Insert newest at index 0 so it pushes older notifications downward.
         self.notifications.insert(
             0,
             NotificationToast {
@@ -150,10 +186,13 @@ impl IslandState {
                 presentation,
                 started_at_ms: now_ms,
                 expires_at_ms: now_ms.saturating_add(NOTIFICATION_HOLD_MS),
+                retract_started_at_ms: None,
             },
         );
-        // FIFO cap: drop oldest from the tail if stack exceeds limit.
-        self.notifications.truncate(MAX_VISIBLE_NOTIFICATIONS);
+        // FIFO cap: begin smooth retraction on overflowed oldest notifications.
+        for extra in self.notifications.iter_mut().skip(MAX_VISIBLE_NOTIFICATIONS) {
+            extra.retract_started_at_ms.get_or_insert(now_ms);
+        }
     }
 
     pub fn clear_all(&mut self) {
@@ -162,8 +201,8 @@ impl IslandState {
         self.notifications.clear();
     }
 
-    /// Expires finished transient activities while strictly preserving `persistent_media`.
-    /// Notifications expire in strict FIFO order (oldest at tail expires first).
+    /// Advances FIFO lifecycle: oldest expired notifications smoothly collapse to dot -> re-absorb
+    /// into the notch before being removed, while strictly preserving `persistent_media`.
     pub fn expire_at(&mut self, now_ms: u64) {
         if let Some(ref primary) = self.transient_primary {
             let expired = match primary {
@@ -174,15 +213,15 @@ impl IslandState {
                 self.transient_primary = None;
             }
         }
+
         if !self.hovered {
-            while let Some(oldest) = self.notifications.last() {
-                if now_ms >= oldest.expires_at_ms {
-                    self.notifications.pop();
-                } else {
-                    break;
+            for notif in self.notifications.iter_mut().rev() {
+                if notif.retract_started_at_ms.is_none() && now_ms >= notif.expires_at_ms {
+                    notif.retract_started_at_ms = Some(now_ms);
                 }
             }
         }
+        self.notifications.retain(|n| !n.is_fully_retracted(now_ms));
     }
 }
 
@@ -200,8 +239,19 @@ mod tests {
         assert_eq!(notif.presentation, NotificationPresentation::SideEmergence);
         assert!(state.persistent_media.is_some());
 
-        state.expire_at(6_500);
+        // Trigger retraction at expiry, then verify full removal after TOTAL_RETRACT_MS.
+        state.expire_at(5_700);
+        assert_eq!(
+            state.notifications[0].phase(5_750),
+            NotificationPhase::CollapsingToDot
+        );
+        assert_eq!(
+            state.notifications[0].phase(5_700 + RETRACT_COLLAPSE_MS + 10),
+            NotificationPhase::AbsorbingIntoNotch
+        );
+        state.expire_at(5_700 + TOTAL_RETRACT_MS + 10);
         assert!(state.notifications.is_empty());
+
         let media = state.persistent_media.as_ref().expect("media preserved");
         assert_eq!(media.title, "Softly");
     }
@@ -212,19 +262,19 @@ mod tests {
         state.push_notification("A".into(), "First".into(), "".into(), 1_000);
         state.push_notification("B".into(), "Second".into(), "".into(), 2_500);
 
-        // Newest ("Second") sits at top (index 0) and pushes "First" down to index 1.
         assert_eq!(state.notifications.len(), 2);
         assert_eq!(state.notifications[0].summary, "Second");
         assert_eq!(state.notifications[1].summary, "First");
 
-        // At t = 6_200, "First" (expires at 6_000) expires first (FIFO), "Second" stays.
-        state.expire_at(6_200);
+        // At t = 5_700, "First" begins retracting while "Second" remains expanded.
+        state.expire_at(5_700);
+        assert!(state.notifications[1].retract_started_at_ms.is_some());
+        assert!(state.notifications[0].retract_started_at_ms.is_none());
+
+        // Once retraction finishes, "First" is gone and "Second" stays.
+        state.expire_at(5_700 + TOTAL_RETRACT_MS + 10);
         assert_eq!(state.notifications.len(), 1);
         assert_eq!(state.notifications[0].summary, "Second");
-
-        // At t = 7_600, "Second" (expires at 7_500) also expires.
-        state.expire_at(7_600);
-        assert!(state.notifications.is_empty());
     }
 
     #[test]

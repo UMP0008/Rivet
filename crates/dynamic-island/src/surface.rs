@@ -1,4 +1,4 @@
-use crate::model::{IslandState, PrimaryActivity, battery_color_tier};
+use crate::model::{IslandState, NotificationPhase, PrimaryActivity, battery_color_tier};
 use crate::physics::{IslandPhysics, IslandRenderFrame};
 use gtk::cairo;
 use gtk::glib;
@@ -12,8 +12,9 @@ use std::f64::consts::{FRAC_PI_2, PI};
 use std::rc::Rc;
 use std::time::Instant;
 
-const SURFACE_WIDTH: i32 = 680;
-const SURFACE_HEIGHT: i32 = 280;
+// Wide transparent canvas so a centered notch + right-side emerging notification never shifts the notch off-center.
+const SURFACE_WIDTH: i32 = 880;
+const SURFACE_HEIGHT: i32 = 300;
 
 struct IslandRuntime {
     epoch: Instant,
@@ -231,29 +232,55 @@ fn draw_notch_and_stack(
     }
 
     let has_main = state.has_main_activity();
-    let top_side = if has_main {
-        frame.notif_items.first()
-    } else {
-        None
-    };
-    let total_top_w = if let Some(side) = top_side {
-        frame.notch_w + side.x_offset.max(0.0) + side.w
-    } else {
-        frame.notch_w
-    };
-
-    let notch_x = (view_w - total_top_w) * 0.5 + frame.shake_x;
+    // ALWAYS keep the notch dead-centered on the monitor (never pushed sideways!).
     let notch_w = frame.notch_w;
     let notch_h = frame.notch_h;
+    let notch_x = (view_w - notch_w) * 0.5 + frame.shake_x;
 
-    // 1. Draw AMOLED black notch welded flush to y = 0 with inverted concave top bezel shoulders.
+    // 1. Draw gooey metaball tear-off / re-absorption bridges first (behind cards and notch).
+    for (idx, item) in frame.notif_items.iter().enumerate() {
+        if item.w < 6.0 || item.h < 6.0 || item.surface_alpha <= 0.02 {
+            continue;
+        }
+        let card_x = if item.side_mode {
+            notch_x + notch_w + item.x_offset
+        } else {
+            (view_w - item.w) * 0.5
+        };
+        let card_y = item.y;
+        let is_bridging = matches!(
+            item.phase,
+            NotificationPhase::TearingOff | NotificationPhase::AbsorbingIntoNotch
+        );
+
+        if item.side_mode && idx == 0 && is_bridging && item.x_offset < 18.0 {
+            draw_horizontal_metaball(
+                cr,
+                notch_x + notch_w,
+                card_x,
+                card_y + item.h * 0.5,
+                item.h * 0.44,
+                item.surface_alpha * frame.notch_alpha,
+            );
+        } else if !item.side_mode && is_bridging && card_y < 32.0 {
+            draw_vertical_metaball(
+                cr,
+                view_w * 0.5,
+                notch_h.max(4.0) - 4.0,
+                card_y + item.h * 0.5,
+                item.w * 0.36,
+                item.surface_alpha * frame.notch_alpha,
+            );
+        }
+    }
+
+    // 2. Draw AMOLED black notch welded flush to y = 0 with inverted concave top bezel shoulders.
     if notch_h >= 2.0 {
         cr.save().ok();
         notch_path(cr, notch_x, notch_w, notch_h);
         cr.set_source_rgba(0.0, 0.0, 0.0, frame.notch_alpha);
         let _ = cr.fill();
 
-        // 2. Render active main content clipped inside the notch.
         if has_main {
             notch_path(cr, notch_x, notch_w, notch_h);
             cr.clip();
@@ -303,15 +330,12 @@ fn draw_notch_and_stack(
         cr.restore().ok();
     }
 
-    // 3. Draw Vanta appearing-dot notifications stacked vertically (newest at top pushes older down; FIFO expiry):
-    // - Standalone: each notification drops out of the top bezel notch as a circular Vanta dot, then blooms into a pill.
-    // - While notch is active: circular Vanta dot emerges from the right side of the notch (preserving the left activity),
-    //   blooms into a side compartment, and pushes older notifications smoothly downward.
-    for (idx, item) in frame.notif_items.iter().enumerate() {
+    // 3. Draw each notification with Apple iOS app-open / app-close squircle morph + centered content zoom.
+    for item in &frame.notif_items {
         let Some(notif) = state.notifications.iter().find(|n| n.seq == item.seq) else {
             continue;
         };
-        if item.w < 6.0 || item.h < 6.0 || item.alpha <= 0.02 {
+        if item.w < 6.0 || item.h < 6.0 || item.surface_alpha <= 0.02 {
             continue;
         }
 
@@ -322,42 +346,22 @@ fn draw_notch_and_stack(
         };
         let card_y = item.y;
 
-        // Smooth liquid Vanta meniscus bridge while a circular dot is emerging from the notch.
-        if idx == 0 && item.side_mode && item.x_offset > -12.0 && item.x_offset < 12.0 {
-            let bridge_x0 = notch_x + notch_w - 8.0;
-            let bridge_x1 = card_x + 8.0;
-            let mid_y = card_y + item.h * 0.5;
-            let pinch = ((item.x_offset + 12.0) / 24.0).clamp(0.0, 1.0);
-            let neck = (item.h * 0.34) * (1.0 - pinch * 0.65);
-            cr.set_source_rgba(0.0, 0.0, 0.0, item.alpha * frame.notch_alpha);
-            cr.new_path();
-            cr.move_to(bridge_x0, mid_y - neck);
-            cr.line_to(bridge_x1, mid_y - neck);
-            cr.line_to(bridge_x1, mid_y + neck);
-            cr.line_to(bridge_x0, mid_y + neck);
-            cr.close_path();
-            let _ = cr.fill();
-        } else if idx == 0 && !item.side_mode && card_y < 14.0 {
-            let cx = view_w * 0.5;
-            let neck = (item.w * 0.28).clamp(8.0, 26.0);
-            cr.set_source_rgba(0.0, 0.0, 0.0, item.alpha * frame.notch_alpha);
-            cr.new_path();
-            cr.move_to(cx - neck, 0.0);
-            cr.line_to(cx + neck, 0.0);
-            cr.line_to(cx + neck * 0.7, card_y + item.h * 0.5);
-            cr.line_to(cx - neck * 0.7, card_y + item.h * 0.5);
-            cr.close_path();
-            let _ = cr.fill();
-        }
-
         cr.save().ok();
-        pill_path(cr, card_x, card_y, item.w, item.h);
-        cr.set_source_rgba(0.0, 0.0, 0.0, item.alpha);
+        rounded_rect_path(cr, card_x, card_y, item.w, item.h, item.radius);
+        cr.set_source_rgba(0.0, 0.0, 0.0, item.surface_alpha);
         let _ = cr.fill();
 
-        if !item.in_dot_phase && item.w > 92.0 {
-            pill_path(cr, card_x, card_y, item.w, item.h);
+        if item.content_alpha > 0.02 && item.w > 76.0 {
+            rounded_rect_path(cr, card_x, card_y, item.w, item.h, item.radius);
             cr.clip();
+
+            // iOS app-open / app-close subtle content scale from card center.
+            let cx = card_x + item.w * 0.5;
+            let cy = card_y + item.h * 0.5;
+            cr.translate(cx, cy);
+            cr.scale(item.content_scale, item.content_scale);
+            cr.translate(-cx, -cy);
+
             draw_notification_content(
                 cr,
                 card_x,
@@ -366,22 +370,91 @@ fn draw_notch_and_stack(
                 item.h,
                 &notif.summary,
                 &notif.body,
-                item.alpha,
+                item.content_alpha * item.surface_alpha,
             );
         } else {
-            // Crisp white Vanta pulse dot centered inside the circular black notification dot.
-            cr.arc(
-                card_x + item.w * 0.5,
-                card_y + item.h * 0.5,
-                4.5,
-                0.0,
-                2.0 * PI,
-            );
-            cr.set_source_rgba(0.96, 0.96, 0.98, item.alpha);
-            let _ = cr.fill();
+            // Subtle white pulse dot inside the torn-off circular Vanta droplet.
+            let dot_alpha = (1.0 - item.content_alpha) * item.surface_alpha;
+            if dot_alpha > 0.02 {
+                cr.arc(
+                    card_x + item.w * 0.5,
+                    card_y + item.h * 0.5,
+                    4.0,
+                    0.0,
+                    2.0 * PI,
+                );
+                cr.set_source_rgba(0.95, 0.95, 0.97, dot_alpha);
+                let _ = cr.fill();
+            }
         }
         cr.restore().ok();
     }
+}
+
+fn rounded_rect_path(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, radius: f64) {
+    let r = radius.min(w * 0.5).min(h * 0.5).max(1.0);
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -FRAC_PI_2, 0.0);
+    cr.arc(x + w - r, y + h - r, r, 0.0, FRAC_PI_2);
+    cr.arc(x + r, y + h - r, r, FRAC_PI_2, PI);
+    cr.arc(x + r, y + r, r, PI, 3.0 * FRAC_PI_2);
+    cr.close_path();
+}
+
+/// Smooth concave cubic-Bézier liquid bridge tearing horizontally from the notch's right edge.
+fn draw_horizontal_metaball(
+    cr: &cairo::Context,
+    notch_right_x: f64,
+    dot_left_x: f64,
+    mid_y: f64,
+    half_h: f64,
+    alpha: f64,
+) {
+    let gap = (dot_left_x - notch_right_x).max(0.0);
+    let tension = (1.0 - (gap / 18.0)).clamp(0.0, 1.0);
+    if tension <= 0.02 {
+        return;
+    }
+    let x0 = notch_right_x - 8.0;
+    let x1 = dot_left_x + 12.0;
+    let mx = (x0 + x1) * 0.5;
+    let waist = half_h * (0.22 + 0.58 * tension);
+
+    cr.set_source_rgba(0.0, 0.0, 0.0, alpha);
+    cr.new_path();
+    cr.move_to(x0, mid_y - half_h);
+    cr.curve_to(mx, mid_y - waist, mx, mid_y - waist, x1, mid_y - half_h * 0.85);
+    cr.line_to(x1, mid_y + half_h * 0.85);
+    cr.curve_to(mx, mid_y + waist, mx, mid_y + waist, x0, mid_y + half_h);
+    cr.close_path();
+    let _ = cr.fill();
+}
+
+/// Smooth concave cubic-Bézier liquid bridge tearing downward from the top bezel notch.
+fn draw_vertical_metaball(
+    cr: &cairo::Context,
+    cx: f64,
+    top_y: f64,
+    dot_cy: f64,
+    half_w: f64,
+    alpha: f64,
+) {
+    let dist = (dot_cy - top_y).max(0.0);
+    let tension = (1.0 - (dist / 42.0)).clamp(0.0, 1.0);
+    if tension <= 0.02 {
+        return;
+    }
+    let my = (top_y + dot_cy) * 0.5;
+    let waist = half_w * (0.20 + 0.55 * tension);
+
+    cr.set_source_rgba(0.0, 0.0, 0.0, alpha);
+    cr.new_path();
+    cr.move_to(cx - half_w * 1.15, top_y);
+    cr.curve_to(cx - waist, my, cx - waist, my, cx - half_w * 0.85, dot_cy);
+    cr.line_to(cx + half_w * 0.85, dot_cy);
+    cr.curve_to(cx + waist, my, cx + waist, my, cx + half_w * 1.15, top_y);
+    cr.close_path();
+    let _ = cr.fill();
 }
 
 /// Top-edge screen-welded AMOLED notch with smooth concave top shoulders and rounded bottom corners.
