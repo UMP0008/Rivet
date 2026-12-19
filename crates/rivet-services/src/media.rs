@@ -178,7 +178,7 @@ async fn pick_best_player(conn: &zbus::Connection) -> Option<MediaSnapshot> {
     let dbus = zbus::fdo::DBusProxy::new(conn).await.ok()?;
     let names = dbus.list_names().await.ok()?;
 
-    let mut paused_fallback: Option<MediaSnapshot> = None;
+    let mut best: Option<(u32, MediaSnapshot)> = None;
     for name in names {
         let s = name.as_str();
         if !s.starts_with(MPRIS_PREFIX) {
@@ -187,14 +187,27 @@ async fn pick_best_player(conn: &zbus::Connection) -> Option<MediaSnapshot> {
         let Some(snap) = read_player_snapshot(conn, s).await else {
             continue;
         };
-        if snap.status == MediaPlaybackStatus::Playing {
-            return Some(snap);
+        // Score players so Playing beats Paused, and players with real album artwork & artist
+        // (e.g. plasma-browser-integration, Spotify) beat bare Chromium/Brave MPRIS stubs.
+        let mut score = match snap.status {
+            MediaPlaybackStatus::Playing => 100,
+            MediaPlaybackStatus::Paused => 10,
+            MediaPlaybackStatus::Stopped => 0,
+        };
+        if snap.art_path.is_some() {
+            score += 40;
         }
-        if snap.status == MediaPlaybackStatus::Paused && paused_fallback.is_none() {
-            paused_fallback = Some(snap);
+        if !snap.artist.trim().is_empty() {
+            score += 20;
+        }
+        if snap.duration_ms > 0 {
+            score += 5;
+        }
+        if best.as_ref().is_none_or(|(best_score, _)| score > *best_score) {
+            best = Some((score, snap));
         }
     }
-    paused_fallback
+    best.map(|(_, snap)| snap)
 }
 
 async fn read_player_snapshot(conn: &zbus::Connection, bus_name: &str) -> Option<MediaSnapshot> {

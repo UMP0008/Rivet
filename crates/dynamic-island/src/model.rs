@@ -176,7 +176,7 @@ impl IslandState {
     }
 
     pub fn is_expanded_detail(&self) -> bool {
-        self.hovered || self.pinned_expanded
+        self.hovered
     }
 
     pub fn set_media_simple(&mut self, title: String, artist: String, now_ms: u64) {

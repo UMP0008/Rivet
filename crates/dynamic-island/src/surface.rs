@@ -151,14 +151,17 @@ impl DynamicIslandSurface {
             ticking: Rc::new(Cell::new(false)),
         };
 
-        // Interactive hover: smoothly expands details & tracks hovered collected dot.
+        // Interactive hover: smoothly expands details only while hovering the notch itself,
+        // and immediately collapses back to the smaller pill on unhover.
         let motion = EventControllerMotion::new();
         {
             let handle = surface_handle.clone();
             motion.connect_enter(move |_, x, y| {
                 let mut rt = handle.runtime.borrow_mut();
                 rt.pointer_xy = Some((x, y));
-                rt.state.hovered = true;
+                let on_notch = rt.hits.notch.is_some_and(|r| r.contains(x, y));
+                let on_card = rt.hits.notif_cards.iter().any(|(_, r)| r.contains(x, y));
+                rt.state.hovered = on_notch || on_card;
                 rt.state.hovered_dot_seq = rt
                     .hits
                     .collected_dots
@@ -174,18 +177,21 @@ impl DynamicIslandSurface {
             motion.connect_motion(move |_, x, y| {
                 let mut rt = handle.runtime.borrow_mut();
                 rt.pointer_xy = Some((x, y));
-                let dot = rt
+                let on_notch = rt.hits.notch.is_some_and(|r| r.contains(x, y));
+                let on_card = rt.hits.notif_cards.iter().any(|(_, r)| r.contains(x, y));
+                let next_hovered = on_notch || on_card;
+                let hover_changed = rt.state.hovered != next_hovered;
+                rt.state.hovered = next_hovered;
+                rt.state.hovered_dot_seq = rt
                     .hits
                     .collected_dots
                     .iter()
                     .find(|(_, r)| r.contains(x, y))
                     .map(|(seq, _)| *seq);
-                if rt.state.hovered_dot_seq != dot {
-                    rt.state.hovered_dot_seq = dot;
-                    drop(rt);
-                    handle.area.queue_draw();
+                drop(rt);
+                if hover_changed {
+                    handle.wake();
                 } else {
-                    drop(rt);
                     handle.area.queue_draw();
                 }
             });
@@ -196,6 +202,7 @@ impl DynamicIslandSurface {
                 let mut rt = handle.runtime.borrow_mut();
                 rt.pointer_xy = None;
                 rt.state.hovered = false;
+                rt.state.pinned_expanded = false;
                 rt.state.hovered_dot_seq = None;
                 drop(rt);
                 handle.wake();
@@ -785,9 +792,9 @@ fn draw_collected_idle_notch(
             x + 14.0,
             y + (h - 14.0) * 0.5,
             24.0,
-            "JetBrains Mono SemiBold 8.5",
+            "Inter SemiBold 9",
             pango::Alignment::Left,
-            (0.72, 0.72, 0.78, alpha),
+            (0.76, 0.76, 0.80, alpha),
         );
     }
 }
@@ -905,9 +912,9 @@ fn draw_media_content(
     let viz_cy = art_y + art_size * 0.5;
     draw_real_visualizer(cr, viz_x, viz_cy, &frame.viz_bars, media.playing, alpha);
 
-    // Expanded detail drawer: live synchronized lyrics + seekable duration bar + media controls!
-    if expand > 0.15 {
-        let detail_alpha = ((expand - 0.15) / 0.85).clamp(0.0, 1.0) * alpha;
+    // Expanded detail drawer: ONLY visible while hovering (fades out cleanly as pill shrinks).
+    if expand > 0.35 {
+        let detail_alpha = ((expand - 0.35) / 0.65).clamp(0.0, 1.0) * alpha;
         let inner_x = x + 16.0;
         let inner_w = (w - 32.0).max(80.0);
         let pos_ms = media.estimated_position_ms(now_ms);
@@ -962,8 +969,8 @@ fn draw_media_content(
             cursor_y += 6.0;
         }
 
-        // Seekable duration bar + tabular JetBrains Mono elapsed/total timing.
-        let time_w = 38.0;
+        // Seekable duration bar + crisp Inter tabular elapsed/total timing.
+        let time_w = 34.0;
         let bar_x = inner_x + time_w + 6.0;
         let bar_w = (inner_w - time_w * 2.0 - 12.0).max(40.0);
         let bar_cy = cursor_y + 7.0;
@@ -982,21 +989,21 @@ fn draw_media_content(
             cr,
             &format_time_mm_ss(pos_ms),
             inner_x,
-            bar_cy - 6.0,
+            bar_cy - 6.5,
             time_w,
-            "JetBrains Mono Medium 8",
+            "Inter Medium 8.5",
             pango::Alignment::Left,
-            (0.66, 0.66, 0.72, detail_alpha),
+            (0.68, 0.68, 0.74, detail_alpha),
         );
         draw_pango_text(
             cr,
             &format_time_mm_ss(media.duration_ms),
             inner_x + inner_w - time_w,
-            bar_cy - 6.0,
+            bar_cy - 6.5,
             time_w,
-            "JetBrains Mono Medium 8",
+            "Inter Medium 8.5",
             pango::Alignment::Right,
-            (0.66, 0.66, 0.72, detail_alpha),
+            (0.68, 0.68, 0.74, detail_alpha),
         );
 
         pill_path(cr, bar_x, bar_cy - bar_h * 0.5, bar_w, bar_h);
@@ -1074,6 +1081,7 @@ fn draw_real_visualizer(
     playing: bool,
     alpha: f64,
 ) {
+    cr.set_source_rgba(1.0, 1.0, 1.0, alpha);
     for (i, &level) in bars.iter().enumerate() {
         let min_h = 3.5;
         let max_h = 18.0;
@@ -1082,12 +1090,6 @@ fn draw_real_visualizer(
         } else {
             min_h
         };
-        let bar_alpha = if playing {
-            (0.45 + 0.55 * level) * alpha
-        } else {
-            0.35 * alpha
-        };
-        cr.set_source_rgba(0.96, 0.96, 0.98, bar_alpha);
         pill_path(cr, x + i as f64 * 5.2, cy - h * 0.5, 2.8, h);
         let _ = cr.fill();
     }
@@ -1160,7 +1162,7 @@ fn draw_workspace_content(
         bx,
         by + (badge - 15.0) * 0.5,
         badge,
-        "JetBrains Mono Bold 9.5",
+        "Inter Bold 9.5",
         pango::Alignment::Center,
         (0.0, 0.0, 0.0, alpha),
     );
@@ -1399,6 +1401,9 @@ fn draw_pango_text(
 ) {
     let layout = pangocairo::functions::create_layout(cr);
     layout.set_font_description(Some(&pango::FontDescription::from_string(font_desc)));
+    let attrs = pango::AttrList::new();
+    attrs.insert(pango::AttrFontFeatures::new("tnum=1, cv01=1"));
+    layout.set_attributes(Some(&attrs));
     layout.set_text(text);
     layout.set_width((max_w * pango::SCALE as f64) as i32);
     layout.set_ellipsize(pango::EllipsizeMode::End);
