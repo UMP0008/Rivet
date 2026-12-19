@@ -39,6 +39,8 @@ pub enum IpcRequest {
         artist: String,
     },
     IslandClear,
+    WindowToggleTile,
+    WorkspaceToggleTile,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

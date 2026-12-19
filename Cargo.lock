@@ -815,6 +815,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rivet-overview"
+version = "0.1.0"
+dependencies = [
+ "gtk4",
+ "gtk4-layer-shell",
+ "pangocairo",
+ "rivet-core",
+ "rivet-dynamic-island",
+ "rivet-services",
+ "rivet-ui",
+]
+
+[[package]]
 name = "rivet-services"
 version = "0.1.0"
 dependencies = [
@@ -835,6 +848,7 @@ dependencies = [
  "rivet-core",
  "rivet-dock",
  "rivet-dynamic-island",
+ "rivet-overview",
  "rivet-services",
  "rivet-system-controls",
  "rivet-ui",

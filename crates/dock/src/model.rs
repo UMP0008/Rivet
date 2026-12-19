@@ -328,6 +328,7 @@ mod tests {
             workspace_name: "1".into(),
             focus_history_id: fh,
             mapped: true,
+            floating: false,
         }
     }
 

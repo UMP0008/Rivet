@@ -8,6 +8,7 @@ use rivet_core::ipc::{IpcRequest, IpcResponse, RegionId};
 use rivet_core::state::ThemeState;
 use rivet_dock::DockSurface;
 use rivet_dynamic_island::DynamicIslandSurface;
+use rivet_overview::{OverviewAction, OverviewSurface};
 use rivet_system_controls::SystemControlsSurface;
 use rivet_wallpaper_switcher::WallpaperSwitcherSurface;
 use rivet_services::audio_viz::spawn_audio_visualizer;
@@ -34,8 +35,10 @@ struct ShellState {
     app_finder: AppFinderSurface,
     dynamic_island: DynamicIslandSurface,
     dock: DockSurface,
+    overview: OverviewSurface,
     system_controls: SystemControlsSurface,
     wallpaper_switcher: WallpaperSwitcherSurface,
+    overview_cmd_tx: tokio::sync::mpsc::Sender<OverviewAction>,
 }
 
 thread_local! {
@@ -66,6 +69,14 @@ fn with_controls(f: impl FnOnce(&SystemControlsSurface)) {
     });
 }
 
+fn with_overview(f: impl FnOnce(&OverviewSurface)) {
+    SHELL.with(|cell| {
+        if let Some(shell) = cell.borrow().as_ref() {
+            f(&shell.overview);
+        }
+    });
+}
+
 fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
     SHELL.with(|cell| {
         let borrow = cell.borrow();
@@ -87,6 +98,9 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 }
                 if shell.dock.is_open() {
                     visible_regions.push(RegionId::Dock);
+                }
+                if shell.overview.is_open() {
+                    visible_regions.push(RegionId::Overview);
                 }
                 if shell.system_controls.is_open() {
                     visible_regions.push(RegionId::SystemControls);
@@ -132,6 +146,44 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 shell.system_controls.close();
                 IpcResponse::Ok
             }
+            IpcRequest::ToggleRegion(RegionId::Overview) => {
+                if shell.overview.is_open() {
+                    shell.overview.close();
+                    shell.app_finder.close();
+                } else {
+                    shell.dock.close();
+                    shell.system_controls.close();
+                    shell.wallpaper_switcher.close();
+                    shell.overview.open();
+                    shell.app_finder.open_for_overview(None);
+                }
+                IpcResponse::Ok
+            }
+            IpcRequest::OpenRegion(RegionId::Overview) => {
+                shell.dock.close();
+                shell.system_controls.close();
+                shell.wallpaper_switcher.close();
+                shell.overview.open();
+                shell.app_finder.open_for_overview(None);
+                IpcResponse::Ok
+            }
+            IpcRequest::CloseRegion(RegionId::Overview) => {
+                shell.overview.close();
+                shell.app_finder.close();
+                IpcResponse::Ok
+            }
+            IpcRequest::WindowToggleTile => {
+                let _ = shell
+                    .overview_cmd_tx
+                    .try_send(OverviewAction::ToggleWindowFloating(String::new()));
+                IpcResponse::Ok
+            }
+            IpcRequest::WorkspaceToggleTile => {
+                let _ = shell
+                    .overview_cmd_tx
+                    .try_send(OverviewAction::ToggleWorkspaceTiling);
+                IpcResponse::Ok
+            }
             IpcRequest::ToggleRegion(RegionId::WallpaperSwitcher) => {
                 shell.wallpaper_switcher.toggle(None);
                 IpcResponse::Ok
@@ -151,6 +203,7 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
             IpcRequest::CloseAll => {
                 shell.app_finder.close();
                 shell.dock.close();
+                shell.overview.close();
                 shell.system_controls.close();
                 shell.wallpaper_switcher.close();
                 shell.dynamic_island.clear();
@@ -162,6 +215,7 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 shell.app_finder.reload_config(&fresh);
                 shell.dynamic_island.reload_config(&fresh);
                 shell.dock.reload_config(&fresh);
+                shell.overview.reload_config(&fresh);
                 shell.system_controls.reload_config(&fresh);
                 shell.wallpaper_switcher.reload_config(&fresh);
                 *shell.config.borrow_mut() = fresh;
@@ -193,10 +247,8 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 shell.dynamic_island.clear();
                 IpcResponse::Ok
             }
-            IpcRequest::ToggleRegion(other)
-            | IpcRequest::OpenRegion(other)
-            | IpcRequest::CloseRegion(other) => IpcResponse::Error {
-                message: format!("region {other:?} is not yet mounted in rivet-shell"),
+            IpcRequest::ToggleRegion(other) | IpcRequest::OpenRegion(other) => IpcResponse::Error {
+                message: format!("region {other:?} is not toggleable via IPC"),
             },
         }
     })
@@ -207,6 +259,7 @@ fn start_background_services(
     media_cmd_rx: tokio::sync::mpsc::Receiver<MediaCommand>,
     mut focus_win_rx: tokio::sync::mpsc::Receiver<String>,
     ctrl_cmd_rx: tokio::sync::mpsc::Receiver<SystemControlCommand>,
+    mut overview_cmd_rx: tokio::sync::mpsc::Receiver<OverviewAction>,
 ) {
     let socket_path = default_socket_path();
     std::thread::spawn(move || {
@@ -240,18 +293,93 @@ fn start_background_services(
                 }
             };
 
-            // 1. Hyprland compositor event stream (.socket2.sock) -> Workspace switching & live Dock windows.
+            // 1. Hyprland compositor event stream (.socket2.sock) -> Workspace switching, Dock & Overview.
             let hypr_backend = HyprlandBackend::from_env();
             if let Some(hypr) = hypr_backend.clone() {
-                let initial_clients = hypr.query_clients().await;
+                let (initial_clients, initial_ws, initial_active_ws) = tokio::join!(
+                    hypr.query_clients(),
+                    hypr.query_workspaces(),
+                    hypr.query_active_workspace_id(),
+                );
+                let clients_for_overview = initial_clients.clone();
                 glib::MainContext::default().invoke(move || {
                     with_dock(|dock| dock.update_windows(initial_clients));
+                    with_overview(|ov| {
+                        ov.update_state(initial_active_ws, initial_ws, clients_for_overview);
+                    });
                 });
 
                 let hypr_focus = hypr.clone();
                 tokio::spawn(async move {
                     while let Some(addr) = focus_win_rx.recv().await {
                         hypr_focus.focus_window(&addr).await;
+                    }
+                });
+
+                let hypr_ov = hypr.clone();
+                tokio::spawn(async move {
+                    while let Some(action) = overview_cmd_rx.recv().await {
+                        match action {
+                            OverviewAction::FocusWindow(addr) => {
+                                hypr_ov.focus_window(&addr).await;
+                            }
+                            OverviewAction::CloseWindow(addr) => {
+                                hypr_ov.close_window(&addr).await;
+                            }
+                            OverviewAction::ToggleWindowFloating(addr) => {
+                                if addr.is_empty() {
+                                    hypr_ov.toggle_active_floating().await;
+                                    let is_float = hypr_ov.query_active_window_floating().await;
+                                    glib::MainContext::default().invoke(move || {
+                                        with_island(|island| {
+                                            island.on_osd(OsdEvent {
+                                                kind: OsdKind::WindowMode,
+                                                percent: if is_float { 100 } else { 0 },
+                                                muted: !is_float,
+                                                label: if is_float {
+                                                    "Window · Floating".into()
+                                                } else {
+                                                    "Window · Tiled".into()
+                                                },
+                                            });
+                                        });
+                                    });
+                                } else {
+                                    hypr_ov.toggle_window_floating(&addr).await;
+                                }
+                            }
+                            OverviewAction::SwitchWorkspace(id) => {
+                                hypr_ov.switch_workspace(id).await;
+                            }
+                            OverviewAction::ToggleWorkspaceTiling => {
+                                let now_floating = hypr_ov.toggle_workspace_tiling().await;
+                                glib::MainContext::default().invoke(move || {
+                                    with_island(|island| {
+                                        island.on_osd(OsdEvent {
+                                            kind: OsdKind::WindowMode,
+                                            percent: if now_floating { 100 } else { 0 },
+                                            muted: !now_floating,
+                                            label: if now_floating {
+                                                "Workspace · Floating".into()
+                                            } else {
+                                                "Workspace · Tiled".into()
+                                            },
+                                        });
+                                    });
+                                });
+                            }
+                            OverviewAction::Closed => {}
+                        }
+                        let (clients, ws_list, active_ws) = tokio::join!(
+                            hypr_ov.query_clients(),
+                            hypr_ov.query_workspaces(),
+                            hypr_ov.query_active_workspace_id(),
+                        );
+                        let clients_ov = clients.clone();
+                        glib::MainContext::default().invoke(move || {
+                            with_dock(|dock| dock.update_windows(clients));
+                            with_overview(|ov| ov.update_state(active_ws, ws_list, clients_ov));
+                        });
                     }
                 });
 
@@ -265,16 +393,32 @@ fn start_background_services(
                                 glib::MainContext::default().invoke(move || {
                                     with_island(|island| island.on_workspace_switch(id, name));
                                 });
-                                let clients = hypr_query.query_clients().await;
+                                let (clients, ws_list, active_ws) = tokio::join!(
+                                    hypr_query.query_clients(),
+                                    hypr_query.query_workspaces(),
+                                    hypr_query.query_active_workspace_id(),
+                                );
+                                let clients_ov = clients.clone();
                                 glib::MainContext::default().invoke(move || {
                                     with_dock(|dock| dock.update_windows(clients));
+                                    with_overview(|ov| {
+                                        ov.update_state(active_ws, ws_list, clients_ov);
+                                    });
                                 });
                             }
                             CompositorEvent::WindowsChanged
                             | CompositorEvent::FocusedMonitorChanged { .. } => {
-                                let clients = hypr_query.query_clients().await;
+                                let (clients, ws_list, active_ws) = tokio::join!(
+                                    hypr_query.query_clients(),
+                                    hypr_query.query_workspaces(),
+                                    hypr_query.query_active_workspace_id(),
+                                );
+                                let clients_ov = clients.clone();
                                 glib::MainContext::default().invoke(move || {
                                     with_dock(|dock| dock.update_windows(clients));
+                                    with_overview(|ov| {
+                                        ov.update_state(active_ws, ws_list, clients_ov);
+                                    });
                                 });
                             }
                         }
@@ -583,13 +727,16 @@ fn main() -> glib::ExitCode {
         let app_finder = AppFinderSurface::mount(app, config.clone(), backdrop.clone());
         let dynamic_island = DynamicIslandSurface::mount(app, config.clone());
         let dock = DockSurface::mount(app, config.clone());
+        let overview = OverviewSurface::mount(app, config.clone());
         let system_controls = SystemControlsSurface::mount(app, config.clone(), backdrop.clone());
         if let Some(rgb) = theme_state.accent_rgb {
             dynamic_island.set_accent_rgb(rgb);
+            overview.set_accent_rgb(rgb);
             system_controls.set_accent_rgb(rgb);
         }
 
         let island_for_accent = dynamic_island.clone();
+        let overview_for_accent = overview.clone();
         let controls_for_accent = system_controls.clone();
         let wallpaper_switcher = WallpaperSwitcherSurface::mount(
             app,
@@ -599,6 +746,7 @@ fn main() -> glib::ExitCode {
             move |wall_path, accent_rgb| {
                 install_accent_css(Some(accent_rgb));
                 island_for_accent.set_accent_rgb(accent_rgb);
+                overview_for_accent.set_accent_rgb(accent_rgb);
                 controls_for_accent.set_accent_rgb(accent_rgb);
                 let saved = ThemeState {
                     active_wallpaper: wall_path,
@@ -607,6 +755,23 @@ fn main() -> glib::ExitCode {
                 let _ = saved.save();
             },
         );
+
+        let (overview_cmd_tx, overview_cmd_rx) = tokio::sync::mpsc::channel(16);
+        let finder_for_ov = app_finder.clone();
+        let ov_tx_cb = overview_cmd_tx.clone();
+        overview.set_action_handler(move |action| {
+            if matches!(action, OverviewAction::Closed) {
+                finder_for_ov.close();
+                return;
+            }
+            let _ = ov_tx_cb.try_send(action);
+        });
+        let ov_for_finder = overview.clone();
+        app_finder.set_on_close_handler(move || {
+            if ov_for_finder.is_open() {
+                ov_for_finder.close();
+            }
+        });
 
         let (media_cmd_tx, media_cmd_rx) = tokio::sync::mpsc::channel(16);
         dynamic_island.set_media_command_handler(move |cmd| {
@@ -697,12 +862,20 @@ fn main() -> glib::ExitCode {
                 app_finder,
                 dynamic_island,
                 dock,
+                overview,
                 system_controls,
                 wallpaper_switcher,
+                overview_cmd_tx,
             });
         });
 
-        start_background_services(replace_notifications, media_cmd_rx, focus_win_rx, ctrl_cmd_rx);
+        start_background_services(
+            replace_notifications,
+            media_cmd_rx,
+            focus_win_rx,
+            ctrl_cmd_rx,
+            overview_cmd_rx,
+        );
     });
 
     // Pass empty args to GTK so custom flags like `--replace-notifications` aren't rejected.

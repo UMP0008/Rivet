@@ -7,6 +7,7 @@ members = [
     "crates/app-finder",
     "crates/dynamic-island",
     "crates/dock",
+    "crates/overview",
     "crates/system-controls",
     "crates/wallpaper-switcher",
     "crates/shell",
@@ -27,6 +28,7 @@ rivet-ui = { path = "crates/rivet-ui" }
 rivet-app-finder = { path = "crates/app-finder" }
 rivet-dynamic-island = { path = "crates/dynamic-island" }
 rivet-dock = { path = "crates/dock" }
+rivet-overview = { path = "crates/overview" }
 rivet-system-controls = { path = "crates/system-controls" }
 rivet-wallpaper-switcher = { path = "crates/wallpaper-switcher" }
 

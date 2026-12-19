@@ -13,6 +13,14 @@ pub struct WindowInfo {
     pub workspace_name: String,
     pub focus_history_id: i32,
     pub mapped: bool,
+    pub floating: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceInfo {
+    pub id: i32,
+    pub name: String,
+    pub window_count: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,6 +90,8 @@ struct RawClient {
     workspace: RawWorkspace,
     #[serde(rename = "focusHistoryID", default)]
     focus_history_id: i32,
+    #[serde(default)]
+    floating: bool,
 }
 
 pub fn parse_hyprland_clients_json(raw: &str) -> Vec<WindowInfo> {
@@ -99,6 +109,30 @@ pub fn parse_hyprland_clients_json(raw: &str) -> Vec<WindowInfo> {
             workspace_name: c.workspace.name,
             focus_history_id: c.focus_history_id,
             mapped: c.mapped,
+            floating: c.floating,
+        })
+        .collect()
+}
+
+#[derive(Deserialize)]
+struct RawWorkspaceEntry {
+    id: i32,
+    name: String,
+    #[serde(default)]
+    windows: usize,
+}
+
+pub fn parse_hyprland_workspaces_json(raw: &str) -> Vec<WorkspaceInfo> {
+    let Ok(mut ws) = serde_json::from_str::<Vec<RawWorkspaceEntry>>(raw) else {
+        return Vec::new();
+    };
+    ws.retain(|w| w.id > 0);
+    ws.sort_by_key(|w| w.id);
+    ws.into_iter()
+        .map(|w| WorkspaceInfo {
+            id: w.id,
+            name: w.name,
+            window_count: w.windows,
         })
         .collect()
 }
@@ -160,6 +194,58 @@ impl HyprlandBackend {
 
     pub async fn toggle_active_floating(&self) {
         let _ = self.send_cmd("dispatch togglefloating").await;
+    }
+
+    pub async fn query_workspaces(&self) -> Vec<WorkspaceInfo> {
+        self.send_cmd("j/workspaces")
+            .await
+            .map(|raw| parse_hyprland_workspaces_json(&raw))
+            .unwrap_or_default()
+    }
+
+    pub async fn query_active_workspace_id(&self) -> i32 {
+        self.send_cmd("j/activeworkspace")
+            .await
+            .and_then(|raw| serde_json::from_str::<RawWorkspace>(&raw).ok())
+            .map(|w| w.id)
+            .unwrap_or(1)
+    }
+
+    pub async fn switch_workspace(&self, id: i32) {
+        let cmd = format!("dispatch workspace {id}");
+        let _ = self.send_cmd(&cmd).await;
+    }
+
+    pub async fn close_window(&self, address: &str) {
+        let cmd = format!("dispatch closewindow address:{address}");
+        let _ = self.send_cmd(&cmd).await;
+    }
+
+    pub async fn toggle_window_floating(&self, address: &str) {
+        let cmd = format!("dispatch togglefloating address:{address}");
+        let _ = self.send_cmd(&cmd).await;
+    }
+
+    /// Toggles tiling across all mapped windows on the active workspace:
+    /// if any window is floating, tiles all floating windows; otherwise floats all tiled windows.
+    pub async fn toggle_workspace_tiling(&self) -> bool {
+        let active_ws = self.query_active_workspace_id().await;
+        let clients: Vec<WindowInfo> = self
+            .query_clients()
+            .await
+            .into_iter()
+            .filter(|w| w.workspace_id == active_ws)
+            .collect();
+        if clients.is_empty() {
+            return false;
+        }
+        let any_floating = clients.iter().any(|w| w.floating);
+        for w in &clients {
+            if any_floating == w.floating {
+                self.toggle_window_floating(&w.address).await;
+            }
+        }
+        !any_floating
     }
 
     pub fn spawn_event_stream(&self, tx: mpsc::Sender<CompositorEvent>) {
