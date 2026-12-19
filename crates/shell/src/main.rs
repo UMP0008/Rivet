@@ -8,6 +8,7 @@ use rivet_core::ipc::{IpcRequest, IpcResponse, RegionId};
 use rivet_core::state::ThemeState;
 use rivet_dock::DockSurface;
 use rivet_dynamic_island::DynamicIslandSurface;
+use rivet_system_controls::SystemControlsSurface;
 use rivet_wallpaper_switcher::WallpaperSwitcherSurface;
 use rivet_services::audio_viz::spawn_audio_visualizer;
 use rivet_services::compositor::{CompositorEvent, HyprlandBackend};
@@ -18,6 +19,7 @@ use rivet_services::media::{MediaCommand, MediaPlaybackStatus, spawn_mpris_watch
 use rivet_services::notifications::{NotificationServerStatus, spawn_notification_server};
 use rivet_services::osd::{OsdEvent, OsdKind, spawn_osd_watchers};
 use rivet_services::power::{PowerEvent, spawn_upower_watcher};
+use rivet_services::system_controls::{SystemControlCommand, spawn_system_controls_worker};
 use rivet_ui::edge_trigger::spawn_edge_triggers_all_monitors;
 use rivet_ui::fluid_surface::{BackdropCatcher, OpenTriggerSource};
 use rivet_ui::tokens::{install_accent_css, install_base_css};
@@ -32,6 +34,7 @@ struct ShellState {
     app_finder: AppFinderSurface,
     dynamic_island: DynamicIslandSurface,
     dock: DockSurface,
+    system_controls: SystemControlsSurface,
     wallpaper_switcher: WallpaperSwitcherSurface,
 }
 
@@ -51,6 +54,14 @@ fn with_dock(f: impl FnOnce(&DockSurface)) {
     SHELL.with(|cell| {
         if let Some(shell) = cell.borrow().as_ref() {
             f(&shell.dock);
+        }
+    });
+}
+
+fn with_controls(f: impl FnOnce(&SystemControlsSurface)) {
+    SHELL.with(|cell| {
+        if let Some(shell) = cell.borrow().as_ref() {
+            f(&shell.system_controls);
         }
     });
 }
@@ -76,6 +87,9 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 }
                 if shell.dock.is_open() {
                     visible_regions.push(RegionId::Dock);
+                }
+                if shell.system_controls.is_open() {
+                    visible_regions.push(RegionId::SystemControls);
                 }
                 if shell.wallpaper_switcher.is_open() {
                     visible_regions.push(RegionId::WallpaperSwitcher);
@@ -106,6 +120,18 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 shell.dock.close();
                 IpcResponse::Ok
             }
+            IpcRequest::ToggleRegion(RegionId::SystemControls) => {
+                shell.system_controls.toggle(None);
+                IpcResponse::Ok
+            }
+            IpcRequest::OpenRegion(RegionId::SystemControls) => {
+                shell.system_controls.open(OpenTriggerSource::Shortcut, None);
+                IpcResponse::Ok
+            }
+            IpcRequest::CloseRegion(RegionId::SystemControls) => {
+                shell.system_controls.close();
+                IpcResponse::Ok
+            }
             IpcRequest::ToggleRegion(RegionId::WallpaperSwitcher) => {
                 shell.wallpaper_switcher.toggle(None);
                 IpcResponse::Ok
@@ -125,6 +151,7 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
             IpcRequest::CloseAll => {
                 shell.app_finder.close();
                 shell.dock.close();
+                shell.system_controls.close();
                 shell.wallpaper_switcher.close();
                 shell.dynamic_island.clear();
                 IpcResponse::Ok
@@ -135,6 +162,7 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 shell.app_finder.reload_config(&fresh);
                 shell.dynamic_island.reload_config(&fresh);
                 shell.dock.reload_config(&fresh);
+                shell.system_controls.reload_config(&fresh);
                 shell.wallpaper_switcher.reload_config(&fresh);
                 *shell.config.borrow_mut() = fresh;
                 IpcResponse::Ok
@@ -178,6 +206,7 @@ fn start_background_services(
     replace_notifications: bool,
     media_cmd_rx: tokio::sync::mpsc::Receiver<MediaCommand>,
     mut focus_win_rx: tokio::sync::mpsc::Receiver<String>,
+    ctrl_cmd_rx: tokio::sync::mpsc::Receiver<SystemControlCommand>,
 ) {
     let socket_path = default_socket_path();
     std::thread::spawn(move || {
@@ -212,7 +241,8 @@ fn start_background_services(
             };
 
             // 1. Hyprland compositor event stream (.socket2.sock) -> Workspace switching & live Dock windows.
-            if let Some(hypr) = HyprlandBackend::from_env() {
+            let hypr_backend = HyprlandBackend::from_env();
+            if let Some(hypr) = hypr_backend.clone() {
                 let initial_clients = hypr.query_clients().await;
                 glib::MainContext::default().invoke(move || {
                     with_dock(|dock| dock.update_windows(initial_clients));
@@ -252,6 +282,19 @@ fn start_background_services(
                 });
             }
 
+            // 1b. System Controls on-demand hardware worker (zero idle polling).
+            {
+                let (snap_tx, mut snap_rx) = tokio::sync::mpsc::channel(8);
+                spawn_system_controls_worker(ctrl_cmd_rx, snap_tx, hypr_backend.clone());
+                tokio::spawn(async move {
+                    while let Some(snap) = snap_rx.recv().await {
+                        glib::MainContext::default().invoke(move || {
+                            with_controls(|ctrl| ctrl.apply_snapshot(snap));
+                        });
+                    }
+                });
+            }
+
             // 2. UPower D-Bus DisplayDevice watcher -> Charging wave + shake animation.
             {
                 let (pwr_tx, mut pwr_rx) = tokio::sync::mpsc::channel(16);
@@ -262,11 +305,13 @@ fn start_background_services(
                             PowerEvent::ChargerConnected { percent } => {
                                 glib::MainContext::default().invoke(move || {
                                     with_island(|island| island.on_charging(percent, true));
+                                    with_controls(|ctrl| ctrl.set_battery(percent, true));
                                 });
                             }
                             PowerEvent::ChargerDisconnected { percent } => {
                                 glib::MainContext::default().invoke(move || {
                                     with_island(|island| island.on_charging(percent, false));
+                                    with_controls(|ctrl| ctrl.set_battery(percent, false));
                                 });
                             }
                             PowerEvent::BatteryUpdated { percent, charging } => {
@@ -274,6 +319,7 @@ fn start_background_services(
                                     with_island(|island| {
                                         island.set_ambient_battery(percent, charging);
                                     });
+                                    with_controls(|ctrl| ctrl.set_battery(percent, charging));
                                 });
                             }
                         }
@@ -441,6 +487,18 @@ fn start_background_services(
                 tokio::spawn(async move {
                     while let Some(ev) = osd_rx.recv().await {
                         glib::MainContext::default().invoke(move || {
+                            match ev.kind {
+                                OsdKind::Volume => {
+                                    let pct = ev.percent;
+                                    let muted = ev.muted;
+                                    with_controls(|ctrl| ctrl.set_volume(pct, muted));
+                                }
+                                OsdKind::Brightness => {
+                                    let pct = ev.percent;
+                                    with_controls(|ctrl| ctrl.set_brightness(pct));
+                                }
+                                _ => {}
+                            }
                             with_island(|island| island.on_osd(ev));
                         });
                     }
@@ -525,11 +583,14 @@ fn main() -> glib::ExitCode {
         let app_finder = AppFinderSurface::mount(app, config.clone(), backdrop.clone());
         let dynamic_island = DynamicIslandSurface::mount(app, config.clone());
         let dock = DockSurface::mount(app, config.clone());
+        let system_controls = SystemControlsSurface::mount(app, config.clone(), backdrop.clone());
         if let Some(rgb) = theme_state.accent_rgb {
             dynamic_island.set_accent_rgb(rgb);
+            system_controls.set_accent_rgb(rgb);
         }
 
         let island_for_accent = dynamic_island.clone();
+        let controls_for_accent = system_controls.clone();
         let wallpaper_switcher = WallpaperSwitcherSurface::mount(
             app,
             config.clone(),
@@ -538,6 +599,7 @@ fn main() -> glib::ExitCode {
             move |wall_path, accent_rgb| {
                 install_accent_css(Some(accent_rgb));
                 island_for_accent.set_accent_rgb(accent_rgb);
+                controls_for_accent.set_accent_rgb(accent_rgb);
                 let saved = ThemeState {
                     active_wallpaper: wall_path,
                     accent_rgb: Some(accent_rgb),
@@ -554,6 +616,11 @@ fn main() -> glib::ExitCode {
         let (focus_win_tx, focus_win_rx) = tokio::sync::mpsc::channel(16);
         dock.set_focus_window_handler(move |addr| {
             let _ = focus_win_tx.try_send(addr);
+        });
+
+        let (ctrl_cmd_tx, ctrl_cmd_rx) = tokio::sync::mpsc::channel(16);
+        system_controls.set_command_handler(move |cmd| {
+            let _ = ctrl_cmd_tx.try_send(cmd);
         });
 
         let finder_for_edge = app_finder.clone();
@@ -599,6 +666,21 @@ fn main() -> glib::ExitCode {
             }),
         );
 
+        // Bottom-right edge trigger: hovering the bottom-right corner reveals System Controls.
+        let controls_for_edge = system_controls.clone();
+        spawn_edge_triggers_all_monitors(
+            app,
+            AnchorOrigin::BottomRight,
+            140,
+            4,
+            dwell_ms,
+            Rc::new(move |monitor| {
+                if !controls_for_edge.is_open() {
+                    controls_for_edge.open(OpenTriggerSource::EdgeDwell, monitor.as_ref());
+                }
+            }),
+        );
+
         SHELL.with(|cell| {
             *cell.borrow_mut() = Some(ShellState {
                 app: app.clone(),
@@ -606,11 +688,12 @@ fn main() -> glib::ExitCode {
                 app_finder,
                 dynamic_island,
                 dock,
+                system_controls,
                 wallpaper_switcher,
             });
         });
 
-        start_background_services(replace_notifications, media_cmd_rx, focus_win_rx);
+        start_background_services(replace_notifications, media_cmd_rx, focus_win_rx, ctrl_cmd_rx);
     });
 
     // Pass empty args to GTK so custom flags like `--replace-notifications` aren't rejected.

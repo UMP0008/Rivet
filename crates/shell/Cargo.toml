@@ -11,6 +11,7 @@ layer-shell = [
     "rivet-app-finder/layer-shell",
     "rivet-dynamic-island/layer-shell",
     "rivet-dock/layer-shell",
+    "rivet-system-controls/layer-shell",
     "rivet-wallpaper-switcher/layer-shell",
 ]
 
@@ -27,6 +28,7 @@ rivet-app-finder.workspace = true
 rivet-core.workspace = true
 rivet-dynamic-island.workspace = true
 rivet-dock.workspace = true
+rivet-system-controls.workspace = true
 rivet-wallpaper-switcher.workspace = true
 rivet-services.workspace = true
 rivet-ui.workspace = true

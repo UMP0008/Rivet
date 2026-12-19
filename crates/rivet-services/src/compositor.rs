@@ -146,6 +146,22 @@ impl HyprlandBackend {
         let _ = self.send_cmd(&cmd).await;
     }
 
+    pub async fn query_active_window_floating(&self) -> bool {
+        #[derive(serde::Deserialize)]
+        struct ActiveWin {
+            #[serde(default)]
+            floating: bool,
+        }
+        self.send_cmd("j/activewindow")
+            .await
+            .and_then(|raw| serde_json::from_str::<ActiveWin>(&raw).ok())
+            .is_some_and(|w| w.floating)
+    }
+
+    pub async fn toggle_active_floating(&self) {
+        let _ = self.send_cmd("dispatch togglefloating").await;
+    }
+
     pub fn spawn_event_stream(&self, tx: mpsc::Sender<CompositorEvent>) {
         let path = self.event_socket.clone();
         tokio::spawn(async move {
