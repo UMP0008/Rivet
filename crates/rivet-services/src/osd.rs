@@ -59,6 +59,7 @@ pub fn spawn_osd_watchers(tx: mpsc::Sender<OsdEvent>) {
 
 fn spawn_audio_osd_watcher(tx: mpsc::Sender<OsdEvent>) {
     tokio::spawn(async move {
+        let mut last_sink = query_wpctl("@DEFAULT_AUDIO_SINK@").await;
         let mut last_source_muted = query_wpctl("@DEFAULT_AUDIO_SOURCE@").await.map(|(_, m)| m);
 
         let Ok(mut child) = Command::new("pactl")
@@ -78,8 +79,13 @@ fn spawn_audio_osd_watcher(tx: mpsc::Sender<OsdEvent>) {
 
         while let Ok(Some(line)) = lines.next_line().await {
             if line.contains("Event 'change' on sink ") {
-                // Always display volume OSD on sink change (even when clamped at 0% or 100%).
-                if let Some((percent, muted)) = query_wpctl("@DEFAULT_AUDIO_SINK@").await {
+                // Only emit Volume OSD when volume or mute state actually changed
+                // (ignore sink RUNNING/IDLE state changes from play/pause or audio streams).
+                if let Some(cur) = query_wpctl("@DEFAULT_AUDIO_SINK@").await
+                    && last_sink != Some(cur)
+                {
+                    last_sink = Some(cur);
+                    let (percent, muted) = cur;
                     let label = if muted {
                         "Muted".to_string()
                     } else {
