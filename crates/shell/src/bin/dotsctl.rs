@@ -1,0 +1,141 @@
+use dots_core::ipc::{IpcRequest, IpcResponse, RegionId};
+use dots_services::ipc_bus::{default_socket_path, send_request};
+use std::path::Path;
+use std::process::{Command, ExitCode, Stdio};
+use std::time::Duration;
+
+fn parse_region(name: &str) -> Result<RegionId, String> {
+    match name {
+        "app-finder" | "finder" => Ok(RegionId::AppFinder),
+        "dynamic-island" | "island" => Ok(RegionId::DynamicIsland),
+        "dock" => Ok(RegionId::Dock),
+        "system-controls" | "controls" => Ok(RegionId::SystemControls),
+        "overview" => Ok(RegionId::Overview),
+        other => Err(format!("unknown region '{other}'")),
+    }
+}
+
+pub fn parse_cli_args(args: &[&str]) -> Result<IpcRequest, String> {
+    match args {
+        ["ping"] => Ok(IpcRequest::Ping),
+        ["status"] => Ok(IpcRequest::Status),
+        ["close-all"] => Ok(IpcRequest::CloseAll),
+        ["reload"] => Ok(IpcRequest::ReloadConfig),
+        ["toggle", region] => Ok(IpcRequest::ToggleRegion(parse_region(region)?)),
+        ["open", region] => Ok(IpcRequest::OpenRegion(parse_region(region)?)),
+        ["close", region] => Ok(IpcRequest::CloseRegion(parse_region(region)?)),
+        _ => Err(
+            "usage: dotsctl <ping|status|close-all|reload|toggle <region>|open <region>|close <region>>"
+                .into(),
+        ),
+    }
+}
+
+fn spawn_shell_detached() -> std::io::Result<()> {
+    let sibling = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("dots-shell")));
+    let bin = match sibling {
+        Some(path) if path.exists() => path,
+        _ => std::path::PathBuf::from("dots-shell"),
+    };
+    Command::new(bin)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    Ok(())
+}
+
+async fn send_with_autostart(path: &Path, req: &IpcRequest) -> Result<IpcResponse, String> {
+    if let Ok(resp) = send_request(path, req).await {
+        return Ok(resp);
+    }
+
+    if matches!(
+        req,
+        IpcRequest::ToggleRegion(_) | IpcRequest::OpenRegion(_)
+    ) {
+        spawn_shell_detached().map_err(|err| format!("failed to launch dots-shell: {err}"))?;
+        for _ in 0..16 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if let Ok(IpcResponse::Pong) = send_request(path, &IpcRequest::Ping).await {
+                return send_request(path, req)
+                    .await
+                    .map_err(|err| format!("IPC request failed after autostart: {err}"));
+            }
+        }
+    }
+
+    Err(format!(
+        "dots-shell is not responding at {}",
+        path.display()
+    ))
+}
+
+fn main() -> ExitCode {
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let refs: Vec<&str> = raw.iter().map(String::as_str).collect();
+    let req = match parse_cli_args(&refs) {
+        Ok(req) => req,
+        Err(msg) => {
+            eprintln!("{msg}");
+            return ExitCode::from(2);
+        }
+    };
+
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(err) => {
+            eprintln!("dotsctl: runtime error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let sock = default_socket_path();
+    match rt.block_on(send_with_autostart(&sock, &req)) {
+        Ok(IpcResponse::Pong) => {
+            println!("pong");
+            ExitCode::SUCCESS
+        }
+        Ok(IpcResponse::Ok) => ExitCode::SUCCESS,
+        Ok(IpcResponse::Status { visible_regions }) => {
+            println!("{visible_regions:?}");
+            ExitCode::SUCCESS
+        }
+        Ok(IpcResponse::Error { message }) => {
+            eprintln!("dotsctl: {message}");
+            ExitCode::FAILURE
+        }
+        Err(msg) => {
+            eprintln!("dotsctl: {msg}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_dotsctl_subcommands() {
+        assert_eq!(
+            parse_cli_args(&["toggle", "app-finder"]).unwrap(),
+            IpcRequest::ToggleRegion(RegionId::AppFinder)
+        );
+        assert_eq!(parse_cli_args(&["ping"]).unwrap(), IpcRequest::Ping);
+        assert_eq!(
+            parse_cli_args(&["close-all"]).unwrap(),
+            IpcRequest::CloseAll
+        );
+        assert_eq!(
+            parse_cli_args(&["reload"]).unwrap(),
+            IpcRequest::ReloadConfig
+        );
+        assert!(parse_cli_args(&["toggle", "unknown"]).is_err());
+    }
+}

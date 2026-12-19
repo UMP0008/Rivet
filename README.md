@@ -1,36 +1,45 @@
 # Dots
 
-Dots is an early Linux desktop shell prototype built in Rust. The first milestone is the **Application Finder**, one of the four hidden-on-idle desktop regions described in [`prd.md`](prd.md).
+Dots is a custom Linux desktop shell built in Rust for Hyprland, guided by one rule:
 
-## Run
+> **Appear with purpose. Disappear with grace.**
 
-Requirements: Rust (via rustup), GTK 4 development libraries, and a Hyprland Wayland session.
+See [`prd.md`](prd.md) for the product specification, [`docs/architecture.md`](docs/architecture.md) for the system architecture, and [`docs/plans/2026-12-19-dots-master-roadmap.md`](docs/plans/2026-12-19-dots-master-roadmap.md) for the 8-phase build roadmap.
+
+## Workspace layout
+
+- `crates/dots-core` — Pure-Rust configuration, atomic state persistence, IPC codec, and 4-edge `FluidContour` spring/wave physics (zero GTK dependency).
+- `crates/dots-services` — Headless async services: XDG `.desktop` discovery & ranked search, resilient Unix-socket IPC bus (zero GTK dependency).
+- `crates/dots-ui` — Shared GTK 4 fluid surface widget, `gtk4-layer-shell` anchoring (optional `layer-shell` feature with graceful fallback), click-outside `BackdropCatcher`, and dwell `EdgeTrigger`.
+- `crates/app-finder` — Bottom-left Application Finder (`AppFinderSurface`) with Favourites, Recent, All, ranked search, and AT-SPI accessibility labels.
+- `crates/shell` — Resident `dots-shell` daemon and sub-millisecond `dotsctl` IPC CLI.
+
+## Build & Run
+
+Requirements: Rust (Edition 2024), GTK 4 development libraries, and a Hyprland Wayland session. For native `zwlr-layer-shell-v1` edge anchoring and pointer hot-zones, install `gtk4-layer-shell` (`sudo pacman -S gtk4-layer-shell` on Arch) and build with `--features layer-shell`.
 
 ```sh
-cargo install --path .
-dots
+cargo install --path crates/shell
+# Or with native layer-shell anchoring:
+cargo install --path crates/shell --features layer-shell
 ```
 
-The Finder is a compact, undecorated panel for the bottom-left desktop corner. It reads installed `.desktop` application entries from the user's XDG data directory and system application directories, respecting XDG override precedence.
+Run the resident shell or trigger the Application Finder directly (`dotsctl` auto-starts `dots-shell` if not yet running):
 
-- Type to search by name, generic name, keywords, or description.
-- Use `↑` / `↓` to navigate (section headers are skipped automatically).
-- Press `Enter` or click an application to launch it.
-- Press `Ctrl+D` or click the star button to add or remove favourites.
-- Press `Esc` to close the panel.
+```sh
+dotsctl toggle app-finder
+dotsctl status
+dotsctl close-all
+dotsctl reload
+```
 
-Favourites and recently launched applications are persisted to `$XDG_STATE_HOME/dots/finder-state` (falling back to `~/.local/state/dots/finder-state`).
+Bind `Super+Shift+A` in Hyprland using [`config/hyprland-application-finder.lua`](config/hyprland-application-finder.lua).
 
-To place it at the bottom-left and open it with `Super+Shift+A`, copy the `hl.window_rule` block from [`config/hyprland-application-finder.lua`](config/hyprland-application-finder.lua) into your window rules module and the `hl.bind` block into your keybinds module.
+## Tests
 
-## Current milestone
+All core, service, and view-model tests run headlessly with no Wayland display:
 
-- Modular Rust layout (`src/desktop.rs`, `src/state.rs`, `src/ui.rs`, `src/style.css`, `src/main.rs`) using GTK 4 with zero extra crate dependencies.
-- Installed application discovery from `.desktop` files with icon, generic name, comment, keyword parsing, and XDG override deduplication.
-- **Favourites**, **Recent**, and **All applications** sections with persistent state.
-- Ranked search, keyboard navigation with auto-scroll, mouse interaction, and deep charcoal PRD-aligned styling.
-- Unit tests for `.desktop` parsing, override precedence, search ranking, and state persistence (`cargo test`).
-
-## Next steps
-
-Following [`prd.md`](prd.md) Section 15 (incremental development): test and refine the Application Finder on real hardware, then move to the next component (Dynamic Island, Bottom-centre Dock, System Controls, Workspace Overview, or Lock Screen).
+```sh
+WAYLAND_DISPLAY="" cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+```

@@ -1,0 +1,25 @@
+[package]
+name = "dots-shell"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[features]
+default = []
+layer-shell = ["dots-ui/layer-shell", "dots-app-finder/layer-shell"]
+
+[[bin]]
+name = "dots-shell"
+path = "src/main.rs"
+
+[[bin]]
+name = "dotsctl"
+path = "src/bin/dotsctl.rs"
+
+[dependencies]
+dots-app-finder.workspace = true
+dots-core.workspace = true
+dots-services.workspace = true
+dots-ui.workspace = true
+gtk.workspace = true
+tokio.workspace = true

@@ -1,11 +1,11 @@
 [workspace]
 resolver = "3"
 members = [
-    ".",
     "crates/dots-core",
     "crates/dots-services",
     "crates/dots-ui",
     "crates/app-finder",
+    "crates/shell",
 ]
 
 [workspace.dependencies]
@@ -17,13 +17,4 @@ tokio = { version = "1", features = ["net", "sync", "rt", "io-util", "macros", "
 dots-core = { path = "crates/dots-core" }
 dots-services = { path = "crates/dots-services" }
 dots-ui = { path = "crates/dots-ui" }
-
-[package]
-name = "dots"
-version = "0.1.0"
-edition = "2024"
-description = "A lightweight, keyboard-first Linux desktop shell prototype"
-license = "MIT"
-
-[dependencies]
-gtk.workspace = true
+dots-app-finder = { path = "crates/app-finder" }

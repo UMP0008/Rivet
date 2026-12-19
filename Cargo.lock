@@ -54,13 +54,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dots"
-version = "0.1.0"
-dependencies = [
- "gtk4",
-]
-
-[[package]]
 name = "dots-app-finder"
 version = "0.1.0"
 dependencies = [
@@ -84,6 +77,18 @@ name = "dots-services"
 version = "0.1.0"
 dependencies = [
  "dots-core",
+ "tokio",
+]
+
+[[package]]
+name = "dots-shell"
+version = "0.1.0"
+dependencies = [
+ "dots-app-finder",
+ "dots-core",
+ "dots-services",
+ "dots-ui",
+ "gtk4",
  "tokio",
 ]
 

@@ -61,7 +61,6 @@ pub fn spawn_edge_triggers_all_monitors(
     #[cfg(not(feature = "layer-shell"))]
     {
         let _ = (app, origin, width, height, dwell_ms, on_activate);
-        return;
     }
 
     #[cfg(feature = "layer-shell")]

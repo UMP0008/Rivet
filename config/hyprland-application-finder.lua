@@ -1,9 +1,14 @@
--- Add the rule to your Hyprland window rules module (or custom/windowrules.lua)
--- and the bind to your keybinds module (or custom/keybinds.lua).
+-- Add the autostart line to your Hyprland autostart module and the bind to
+-- your keybinds module (e.g. ~/.config/hypr/custom/keybinds.lua).
+--
+-- When built with `--features layer-shell` (requires `gtk4-layer-shell`),
+-- Dots anchors itself natively to the bottom-left screen border via
+-- `zwlr-layer-shell-v1` and needs no floating window rule at all.
+-- If running without `layer-shell`, keep the fallback window rule below.
 
 hl.window_rule({
     name  = "dots-application-finder",
-    match = { class = "^(dev\\.dots\\.ApplicationFinder)$" },
+    match = { class = "^(dev\\.dots\\.(Shell|ApplicationFinder))$" },
 
     float       = true,
     size        = {400, 540},
@@ -15,6 +20,6 @@ hl.window_rule({
     no_blur     = true,
 })
 
-hl.bind("SUPER + SHIFT + A", hl.dsp.exec_cmd("dots"), {
-    description = "Dots · Open the application finder",
+hl.bind("SUPER + SHIFT + A", hl.dsp.exec_cmd("dotsctl toggle app-finder"), {
+    description = "Dots · Toggle the application finder",
 })

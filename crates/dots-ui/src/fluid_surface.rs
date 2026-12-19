@@ -8,6 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 type CloseCallback = Box<dyn FnOnce()>;
+type DismissSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenTriggerSource {
@@ -228,7 +229,7 @@ pub fn set_target_monitor(window: &ApplicationWindow, monitor: Option<&gtk::gdk:
 #[derive(Clone)]
 pub struct BackdropCatcher {
     window: ApplicationWindow,
-    on_dismiss: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
+    on_dismiss: DismissSlot,
 }
 
 impl BackdropCatcher {
@@ -256,7 +257,7 @@ impl BackdropCatcher {
             }
         }
 
-        let on_dismiss: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+        let on_dismiss: DismissSlot = Rc::new(RefCell::new(None));
         let click = GestureClick::new();
         let cb_slot = on_dismiss.clone();
         click.connect_pressed(move |_, _, _, _| {

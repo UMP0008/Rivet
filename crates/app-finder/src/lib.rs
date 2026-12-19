@@ -105,11 +105,13 @@ pub fn build_display_sections<'a>(
     sections
 }
 
+type OpenFn = Rc<dyn Fn(OpenTriggerSource, Option<&gdk::Monitor>)>;
+
 #[derive(Clone)]
 pub struct AppFinderSurface {
     window: ApplicationWindow,
     fluid: FluidWidget,
-    open_fn: Rc<dyn Fn(OpenTriggerSource, Option<&gdk::Monitor>)>,
+    open_fn: OpenFn,
     close_fn: Rc<dyn Fn()>,
     closing: Rc<Cell<bool>>,
 }
@@ -225,7 +227,7 @@ impl AppFinderSurface {
             })
         };
 
-        let open_fn: Rc<dyn Fn(OpenTriggerSource, Option<&gdk::Monitor>)> = {
+        let open_fn: OpenFn = {
             let window = window.clone();
             let fluid = fluid.clone();
             let inner = inner.clone();

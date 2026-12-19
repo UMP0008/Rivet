@@ -1,0 +1,172 @@
+use dots_app_finder::AppFinderSurface;
+use dots_core::config::DotsConfig;
+use dots_core::fluid::AnchorOrigin;
+use dots_core::ipc::{IpcRequest, IpcResponse, RegionId};
+use dots_services::ipc_bus::{BindOutcome, IpcServer, default_socket_path};
+use dots_ui::edge_trigger::spawn_edge_triggers_all_monitors;
+use dots_ui::fluid_surface::{BackdropCatcher, OpenTriggerSource};
+use dots_ui::tokens::install_base_css;
+use gtk::glib;
+use gtk::prelude::*;
+use gtk::Application;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+const APP_ID: &str = "dev.dots.Shell";
+
+struct ShellState {
+    app: Application,
+    config: Rc<RefCell<DotsConfig>>,
+    app_finder: AppFinderSurface,
+}
+
+thread_local! {
+    static SHELL: RefCell<Option<ShellState>> = const { RefCell::new(None) };
+}
+
+fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
+    SHELL.with(|cell| {
+        let borrow = cell.borrow();
+        let Some(shell) = borrow.as_ref() else {
+            return IpcResponse::Error {
+                message: "shell not initialized".into(),
+            };
+        };
+
+        match req {
+            IpcRequest::Ping => IpcResponse::Pong,
+            IpcRequest::Status => {
+                let mut visible_regions = Vec::new();
+                if shell.app_finder.is_open() {
+                    visible_regions.push(RegionId::AppFinder);
+                }
+                IpcResponse::Status { visible_regions }
+            }
+            IpcRequest::ToggleRegion(RegionId::AppFinder) => {
+                shell.app_finder.toggle(None);
+                IpcResponse::Ok
+            }
+            IpcRequest::OpenRegion(RegionId::AppFinder) => {
+                shell.app_finder.open(OpenTriggerSource::Shortcut, None);
+                IpcResponse::Ok
+            }
+            IpcRequest::CloseRegion(RegionId::AppFinder) => {
+                shell.app_finder.close();
+                IpcResponse::Ok
+            }
+            IpcRequest::CloseAll => {
+                shell.app_finder.close();
+                IpcResponse::Ok
+            }
+            IpcRequest::ReloadConfig => {
+                let fresh = DotsConfig::load();
+                install_base_css(fresh.high_contrast);
+                shell.app_finder.reload_config(&fresh);
+                *shell.config.borrow_mut() = fresh;
+                IpcResponse::Ok
+            }
+            IpcRequest::ToggleRegion(other)
+            | IpcRequest::OpenRegion(other)
+            | IpcRequest::CloseRegion(other) => IpcResponse::Error {
+                message: format!("region {other:?} is not yet mounted in dots-shell"),
+            },
+        }
+    })
+}
+
+fn start_ipc_thread() {
+    let socket_path = default_socket_path();
+    std::thread::spawn(move || {
+        let rt = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(rt) => rt,
+            Err(err) => {
+                eprintln!("Dots: failed to start IPC runtime: {err}");
+                return;
+            }
+        };
+
+        rt.block_on(async move {
+            match IpcServer::bind_or_detect_running(&socket_path).await {
+                Ok(BindOutcome::AlreadyRunning) => {
+                    glib::MainContext::default().invoke(|| {
+                        SHELL.with(|cell| {
+                            if let Some(shell) = cell.borrow().as_ref() {
+                                shell.app.quit();
+                            }
+                        });
+                    });
+                }
+                Ok(BindOutcome::Bound(server)) => {
+                    let serve_res = server
+                        .serve(|req| async move {
+                            let (tx, rx) = tokio::sync::oneshot::channel();
+                            glib::MainContext::default().invoke(move || {
+                                let resp = handle_request_on_gtk_thread(req);
+                                let _ = tx.send(resp);
+                            });
+                            rx.await.unwrap_or_else(|_| IpcResponse::Error {
+                                message: "shell UI thread dropped IPC request".into(),
+                            })
+                        })
+                        .await;
+                    if let Err(err) = serve_res {
+                        eprintln!("Dots: IPC server stopped: {err}");
+                    }
+                }
+                Err(err) => {
+                    eprintln!("Dots: could not bind {}: {err}", socket_path.display());
+                }
+            }
+        });
+    });
+}
+
+fn main() -> glib::ExitCode {
+    let application = Application::builder().application_id(APP_ID).build();
+
+    application.connect_activate(|app| {
+        let already_mounted = SHELL.with(|cell| cell.borrow().is_some());
+        if already_mounted {
+            return;
+        }
+
+        // Keep resident daemon alive even when all surfaces are unmapped/hidden.
+        let _hold = Box::leak(Box::new(app.hold()));
+
+        let config = Rc::new(RefCell::new(DotsConfig::load()));
+        install_base_css(config.borrow().high_contrast);
+
+        let backdrop = BackdropCatcher::new(app);
+        let app_finder = AppFinderSurface::mount(app, config.clone(), backdrop);
+
+        let finder_for_edge = app_finder.clone();
+        let dwell_ms = config.borrow().edge_dwell_ms;
+        spawn_edge_triggers_all_monitors(
+            app,
+            AnchorOrigin::BottomLeft,
+            140,
+            2,
+            dwell_ms,
+            Rc::new(move |monitor| {
+                if !finder_for_edge.is_open() {
+                    finder_for_edge.open(OpenTriggerSource::EdgeDwell, monitor.as_ref());
+                }
+            }),
+        );
+
+        SHELL.with(|cell| {
+            *cell.borrow_mut() = Some(ShellState {
+                app: app.clone(),
+                config,
+                app_finder,
+            });
+        });
+
+        start_ipc_thread();
+    });
+
+    application.run()
+}
