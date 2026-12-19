@@ -86,6 +86,10 @@ pub fn query_current_wallpaper() -> Option<PathBuf> {
 pub fn apply_wallpaper(path: &Path) {
     let path_str = path.to_string_lossy().into_owned();
     std::thread::spawn(move || {
+        // Clear any legacy static wallpaper layer (e.g. `skwd-wall-still`) stacked above `awww-daemon`.
+        let _ = Command::new("pkill")
+            .args(["-x", "skwd-wall-still"])
+            .status();
         let ok = Command::new("awww")
             .args([
                 "img",

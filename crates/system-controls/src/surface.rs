@@ -381,6 +381,7 @@ impl SystemControlsSurface {
             let h = handle.clone();
             click.connect_pressed(move |_, _, x, y| {
                 let mut should_close = false;
+                let mut open_wallpapers_after_close = false;
                 {
                     let mut rt = h.runtime.borrow_mut();
                     let Some(target) = rt.hits.at(x, y) else {
@@ -545,7 +546,7 @@ impl SystemControlsSurface {
                                     should_close = true;
                                 }
                                 ControlTileId::Wallpapers => {
-                                    rt.emit(SystemControlCommand::OpenWallpapers);
+                                    open_wallpapers_after_close = true;
                                     should_close = true;
                                 }
                                 ControlTileId::VolumeSlider | ControlTileId::BrightnessSlider => {}
@@ -612,6 +613,11 @@ impl SystemControlsSurface {
                 h.area.queue_draw();
                 if should_close {
                     h.close();
+                }
+                if open_wallpapers_after_close {
+                    h.runtime
+                        .borrow()
+                        .emit(SystemControlCommand::OpenWallpapers);
                 }
             });
         }
