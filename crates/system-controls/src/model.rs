@@ -4,6 +4,9 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 pub const GRID_COLS: usize = 4;
+pub const NIGHT_LIGHT_MIN_K: u16 = 2200;
+pub const NIGHT_LIGHT_MAX_K: u16 = 6000;
+pub const NIGHT_LIGHT_PRESETS: &[u16] = &[2700, 3400, 4200, 5000];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlacedWidget {
@@ -213,7 +216,8 @@ impl ControlsModel {
             ControlTileId::Screenshot
             | ControlTileId::Wallpapers
             | ControlTileId::VolumeSlider
-            | ControlTileId::BrightnessSlider => false,
+            | ControlTileId::BrightnessSlider
+            | ControlTileId::NightLightSlider => false,
         }
     }
 
@@ -232,6 +236,7 @@ impl ControlsModel {
             ControlTileId::Wallpapers => "Wallpaper",
             ControlTileId::VolumeSlider => "Volume",
             ControlTileId::BrightnessSlider => "Brightness",
+            ControlTileId::NightLightSlider => "Warmth",
         }
     }
 
@@ -255,9 +260,9 @@ impl ControlsModel {
             }
             ControlTileId::NightLight => {
                 if self.night_light {
-                    "4200K".into()
+                    format!("{}K", self.night_light_temp())
                 } else {
-                    "Off".into()
+                    format!("Off · {}K", self.night_light_temp())
                 }
             }
             ControlTileId::WindowMode => {
@@ -310,7 +315,32 @@ impl ControlsModel {
                 }
             }
             ControlTileId::BrightnessSlider => format!("{}%", self.brightness_percent),
+            ControlTileId::NightLightSlider => format!("{}K", self.night_light_temp()),
         }
+    }
+
+    pub fn night_light_temp(&self) -> u16 {
+        self.layout
+            .night_light_temp
+            .clamp(NIGHT_LIGHT_MIN_K, NIGHT_LIGHT_MAX_K)
+    }
+
+    pub fn set_night_light_temp(&mut self, temp_k: u16) -> u16 {
+        let clamped = temp_k.clamp(NIGHT_LIGHT_MIN_K, NIGHT_LIGHT_MAX_K);
+        self.layout.night_light_temp = clamped;
+        clamped
+    }
+
+    /// Cycles to the next curated warmth preset (`2700K` → `3400K` → `4200K` → `5000K`).
+    pub fn cycle_night_light_temp(&mut self) -> u16 {
+        let cur = self.night_light_temp();
+        let next = NIGHT_LIGHT_PRESETS
+            .iter()
+            .copied()
+            .find(|&p| p > cur + 100)
+            .unwrap_or(NIGHT_LIGHT_PRESETS[0]);
+        self.layout.night_light_temp = next;
+        next
     }
 
     pub fn available_widgets(&self) -> Vec<ControlTileId> {
@@ -440,6 +470,18 @@ mod tests {
             model.request_power_action(PowerAction::Reboot),
             Some(PowerAction::Reboot)
         );
+    }
+
+    #[test]
+    fn cycles_and_clamps_night_light_temperature() {
+        let mut model = ControlsModel::default();
+        assert_eq!(model.night_light_temp(), 4200);
+        assert_eq!(model.cycle_night_light_temp(), 5000);
+        assert_eq!(model.cycle_night_light_temp(), 2700);
+        assert_eq!(model.cycle_night_light_temp(), 3400);
+        assert_eq!(model.cycle_night_light_temp(), 4200);
+        assert_eq!(model.set_night_light_temp(900), NIGHT_LIGHT_MIN_K);
+        assert_eq!(model.set_night_light_temp(9000), NIGHT_LIGHT_MAX_K);
     }
 
     #[test]

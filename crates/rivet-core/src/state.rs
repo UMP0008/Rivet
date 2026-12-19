@@ -229,6 +229,7 @@ pub enum ControlTileId {
     Wallpapers,
     VolumeSlider,
     BrightnessSlider,
+    NightLightSlider,
 }
 
 impl ControlTileId {
@@ -246,16 +247,20 @@ impl ControlTileId {
         Self::Wallpapers,
         Self::VolumeSlider,
         Self::BrightnessSlider,
+        Self::NightLightSlider,
     ];
 
     pub fn is_slider(self) -> bool {
-        matches!(self, Self::VolumeSlider | Self::BrightnessSlider)
+        matches!(
+            self,
+            Self::VolumeSlider | Self::BrightnessSlider | Self::NightLightSlider
+        )
     }
 
     pub fn default_span(self) -> (u8, u8) {
         match self {
             Self::Wifi | Self::Bluetooth => (2, 1),
-            Self::VolumeSlider | Self::BrightnessSlider => (4, 1),
+            Self::VolumeSlider | Self::BrightnessSlider | Self::NightLightSlider => (4, 1),
             _ => (1, 1),
         }
     }
@@ -278,10 +283,16 @@ impl ControlWidget {
     }
 }
 
+fn default_night_light_temp() -> u16 {
+    4200
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct ControlsLayoutState {
     pub widgets: Vec<ControlWidget>,
+    #[serde(default = "default_night_light_temp")]
+    pub night_light_temp: u16,
 }
 
 impl Default for ControlsLayoutState {
@@ -297,6 +308,7 @@ impl Default for ControlsLayoutState {
                 ControlWidget::new(ControlTileId::VolumeSlider, 4, 1),
                 ControlWidget::new(ControlTileId::BrightnessSlider, 4, 1),
             ],
+            night_light_temp: default_night_light_temp(),
         }
     }
 }

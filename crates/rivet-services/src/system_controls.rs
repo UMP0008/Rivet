@@ -55,7 +55,8 @@ pub enum SystemControlCommand {
     Refresh,
     ToggleWifi(bool),
     ToggleBluetooth(bool),
-    ToggleNightLight(bool),
+    ToggleNightLight(bool, u16),
+    SetNightLightTemp(u16),
     ToggleFloating,
     SetVolume(u8),
     ToggleMute,
@@ -81,7 +82,9 @@ pub fn spawn_system_controls_worker(
             // instead of building a laggy subprocess queue that snaps the slider backward.
             if matches!(
                 cmd,
-                SystemControlCommand::SetVolume(_) | SystemControlCommand::SetBrightness(_)
+                SystemControlCommand::SetVolume(_)
+                    | SystemControlCommand::SetBrightness(_)
+                    | SystemControlCommand::SetNightLightTemp(_)
             ) {
                 while let Ok(next) = cmd_rx.try_recv() {
                     if std::mem::discriminant(&next) == std::mem::discriminant(&cmd) {
@@ -125,8 +128,19 @@ async fn execute_single_cmd(
                 let _ = snap_tx.send(snap).await;
             }
         }
-        SystemControlCommand::ToggleNightLight(enable) => {
-            execute_hub_command(HubCommand::SetNightLight(enable)).await;
+        SystemControlCommand::ToggleNightLight(enable, temp_k) => {
+            execute_hub_command(HubCommand::SetNightLightTemp {
+                enabled: enable,
+                temp_k,
+            })
+            .await;
+        }
+        SystemControlCommand::SetNightLightTemp(temp_k) => {
+            execute_hub_command(HubCommand::SetNightLightTemp {
+                enabled: true,
+                temp_k,
+            })
+            .await;
         }
         SystemControlCommand::ToggleFloating => {
             if let Some(h) = hypr {

@@ -1,4 +1,6 @@
-use crate::model::{ControlsModel, GRID_COLS, pack_widgets};
+use crate::model::{
+    ControlsModel, GRID_COLS, NIGHT_LIGHT_MAX_K, NIGHT_LIGHT_MIN_K, pack_widgets,
+};
 use gtk::cairo;
 use gtk::gdk;
 use gtk::glib;
@@ -60,6 +62,7 @@ enum HitTarget {
     VolumeMute,
     VolumeTrack(SliderOrientation),
     BrightnessTrack(SliderOrientation),
+    NightLightTrack(SliderOrientation),
     EditToggle,
     PowerToggle,
     PowerAction(PowerAction),
@@ -72,6 +75,7 @@ struct ControlsHitMap {
     widget_rects: Vec<(ControlWidget, RectF)>,
     vol_track: Option<RectF>,
     bright_track: Option<RectF>,
+    night_track: Option<RectF>,
 }
 
 impl ControlsHitMap {
@@ -100,6 +104,7 @@ impl ControlsHitMap {
 enum ActiveDrag {
     Volume(SliderOrientation),
     Brightness(SliderOrientation),
+    NightLight(SliderOrientation),
     ReorderWidget(ControlTileId),
     ResizeWidget {
         id: ControlTileId,
@@ -375,11 +380,38 @@ impl SystemControlsSurface {
         }
         area.add_controller(motion);
 
-        // 3. Click handling for widgets, edit add/remove, sliders, and power actions.
+        // 3. Click handling (left-click: toggle/scrub/edit; right-click on Night Light: cycle warmth preset).
         let click = GestureClick::new();
+        click.set_button(0);
         {
             let h = handle.clone();
-            click.connect_pressed(move |_, _, x, y| {
+            click.connect_pressed(move |gesture, _, x, y| {
+                let button = gesture.current_button();
+                if button == gdk::BUTTON_SECONDARY {
+                    let mut rt = h.runtime.borrow_mut();
+                    if !rt.model.edit_mode
+                        && matches!(rt.hits.at(x, y), Some(HitTarget::Widget(ControlTileId::NightLight)))
+                    {
+                        let next_k = rt.model.cycle_night_light_temp();
+                        rt.save_layout();
+                        rt.model.hold_tile(ControlTileId::NightLight, 1500);
+                        if rt.model.night_light {
+                            rt.emit(SystemControlCommand::SetNightLightTemp(next_k));
+                        }
+                        rt.emit_osd(
+                            OsdKind::NightLight,
+                            100,
+                            !rt.model.night_light,
+                            format!("Night Light · {next_k}K"),
+                        );
+                        drop(rt);
+                        h.area.queue_draw();
+                    }
+                    return;
+                }
+                if button != gdk::BUTTON_PRIMARY {
+                    return;
+                }
                 let mut should_close = false;
                 let mut open_wallpapers_after_close = false;
                 {
@@ -444,17 +476,18 @@ impl SystemControlsSurface {
                                 }
                                 ControlTileId::NightLight => {
                                     let next = !rt.model.night_light;
+                                    let temp_k = rt.model.night_light_temp();
                                     rt.model.night_light = next;
                                     rt.model.hold_tile(id, 1500);
-                                    rt.emit(SystemControlCommand::ToggleNightLight(next));
+                                    rt.emit(SystemControlCommand::ToggleNightLight(next, temp_k));
                                     rt.emit_osd(
                                         OsdKind::NightLight,
                                         if next { 100 } else { 0 },
                                         !next,
                                         if next {
-                                            "Night Light · 4200K"
+                                            format!("Night Light · {temp_k}K")
                                         } else {
-                                            "Night Light Off"
+                                            "Night Light Off".into()
                                         },
                                     );
                                 }
@@ -549,7 +582,9 @@ impl SystemControlsSurface {
                                     open_wallpapers_after_close = true;
                                     should_close = true;
                                 }
-                                ControlTileId::VolumeSlider | ControlTileId::BrightnessSlider => {}
+                                ControlTileId::VolumeSlider
+                                | ControlTileId::BrightnessSlider
+                                | ControlTileId::NightLightSlider => {}
                             }
                         }
                         HitTarget::VolumeMute => {
@@ -592,6 +627,24 @@ impl SystemControlsSurface {
                                 rt.model.hold_brightness(700);
                                 rt.emit(SystemControlCommand::SetBrightness(pct));
                                 rt.emit_osd(OsdKind::Brightness, pct, false, format!("{pct}%"));
+                            }
+                        }
+                        HitTarget::NightLightTrack(orient) => {
+                            if !rt.model.edit_mode
+                                && let Some(rect) = rt.hits.night_track
+                            {
+                                let temp_k = slider_temp_k(x, y, rect, orient);
+                                rt.model.set_night_light_temp(temp_k);
+                                rt.model.night_light = true;
+                                rt.model.hold_tile(ControlTileId::NightLight, 1500);
+                                rt.save_layout();
+                                rt.emit(SystemControlCommand::SetNightLightTemp(temp_k));
+                                rt.emit_osd(
+                                    OsdKind::NightLight,
+                                    100,
+                                    false,
+                                    format!("Night Light · {temp_k}K"),
+                                );
                             }
                         }
                         HitTarget::PowerToggle => {
@@ -658,6 +711,10 @@ impl SystemControlsSurface {
                             rt.model.hold_brightness(2000);
                             Some(ActiveDrag::Brightness(o))
                         }
+                        Some(HitTarget::NightLightTrack(o)) => {
+                            rt.model.hold_tile(ControlTileId::NightLight, 2000);
+                            Some(ActiveDrag::NightLight(o))
+                        }
                         _ => None,
                     };
                 }
@@ -705,6 +762,27 @@ impl SystemControlsSurface {
                                     if throttle_ok {
                                         rt.last_slider_emit = Some(now);
                                         rt.emit(SystemControlCommand::SetBrightness(pct));
+                                    }
+                                    changed = true;
+                                }
+                            }
+                        }
+                        Some(ActiveDrag::NightLight(orient)) => {
+                            if let Some(rect) = rt.hits.night_track {
+                                let temp_k = slider_temp_k(cur_x, cur_y, rect, orient);
+                                rt.model.hold_tile(ControlTileId::NightLight, 1500);
+                                if temp_k != rt.model.night_light_temp() || !rt.model.night_light {
+                                    rt.model.set_night_light_temp(temp_k);
+                                    rt.model.night_light = true;
+                                    rt.emit_osd(
+                                        OsdKind::NightLight,
+                                        100,
+                                        false,
+                                        format!("Night Light · {temp_k}K"),
+                                    );
+                                    if throttle_ok {
+                                        rt.last_slider_emit = Some(now);
+                                        rt.emit(SystemControlCommand::SetNightLightTemp(temp_k));
                                     }
                                     changed = true;
                                 }
@@ -763,6 +841,12 @@ impl SystemControlsSurface {
                         let pct = rt.model.brightness_percent;
                         rt.model.hold_brightness(700);
                         rt.emit(SystemControlCommand::SetBrightness(pct));
+                    }
+                    Some(ActiveDrag::NightLight(_)) => {
+                        let temp_k = rt.model.night_light_temp();
+                        rt.model.hold_tile(ControlTileId::NightLight, 1500);
+                        rt.save_layout();
+                        rt.emit(SystemControlCommand::SetNightLightTemp(temp_k));
                     }
                     _ => {}
                 }
@@ -1006,6 +1090,19 @@ fn slider_percent(
     };
     let raw = min_pct as f64 + frac * (max_pct - min_pct) as f64;
     raw.round().clamp(min_pct as f64, max_pct as f64) as u8
+}
+
+/// Maps slider position to Night Light color temperature (0 = cool 6000K, 1 = warm 2200K),
+/// rounded to crisp 100K increments.
+fn slider_temp_k(x: f64, y: f64, track: RectF, orient: SliderOrientation) -> u16 {
+    let frac = match orient {
+        SliderOrientation::Horizontal => ((x - track.x) / track.w.max(1.0)).clamp(0.0, 1.0),
+        SliderOrientation::Vertical => (1.0 - (y - track.y) / track.h.max(1.0)).clamp(0.0, 1.0),
+    };
+    let span = (NIGHT_LIGHT_MAX_K - NIGHT_LIGHT_MIN_K) as f64;
+    let raw = NIGHT_LIGHT_MAX_K as f64 - frac * span;
+    let rounded = (raw / 100.0).round() * 100.0;
+    rounded.clamp(NIGHT_LIGHT_MIN_K as f64, NIGHT_LIGHT_MAX_K as f64) as u16
 }
 
 /// Converts the wallpaper RGB into a solid, vivid One UI / Material You accent color
@@ -1650,6 +1747,7 @@ fn draw_adaptive_slider_widget(
     hits: &mut ControlsHitMap,
 ) {
     let is_vol = widget.id == ControlTileId::VolumeSlider;
+    let is_night = widget.id == ControlTileId::NightLightSlider;
     let orient = if widget.row_span > widget.col_span {
         SliderOrientation::Vertical
     } else {
@@ -1661,8 +1759,17 @@ fn draw_adaptive_slider_widget(
         } else {
             model.volume_percent as f64 / 100.0
         }
+    } else if is_night {
+        let span = (NIGHT_LIGHT_MAX_K - NIGHT_LIGHT_MIN_K) as f64;
+        ((NIGHT_LIGHT_MAX_K - model.night_light_temp()) as f64 / span).clamp(0.0, 1.0)
     } else {
         model.brightness_percent as f64 / 100.0
+    };
+    let (fill_accent, fill_dark_ink) = if is_night {
+        // Warm amber-gold capsule fill for the Night Light warmth slider.
+        ((1.0, 0.64, 0.14), true)
+    } else {
+        (accent, dark_ink)
     };
     let value_text = model.tile_subtitle(widget.id);
 
@@ -1687,12 +1794,16 @@ fn draw_adaptive_slider_widget(
                 }
                 let t = if is_vol {
                     HitTarget::VolumeTrack(orient)
+                } else if is_night {
+                    HitTarget::NightLightTrack(orient)
                 } else {
                     HitTarget::BrightnessTrack(orient)
                 };
                 hits.targets.push((t, track_rect));
                 if is_vol {
                     hits.vol_track = Some(track_rect);
+                } else if is_night {
+                    hits.night_track = Some(track_rect);
                 } else {
                     hits.bright_track = Some(track_rect);
                 }
@@ -1718,12 +1829,16 @@ fn draw_adaptive_slider_widget(
                 }
                 let t = if is_vol {
                     HitTarget::VolumeTrack(orient)
+                } else if is_night {
+                    HitTarget::NightLightTrack(orient)
                 } else {
                     HitTarget::BrightnessTrack(orient)
                 };
                 hits.targets.push((t, track_rect));
                 if is_vol {
                     hits.vol_track = Some(track_rect);
+                } else if is_night {
+                    hits.night_track = Some(track_rect);
                 } else {
                     hits.bright_track = Some(track_rect);
                 }
@@ -1750,25 +1865,27 @@ fn draw_adaptive_slider_widget(
             };
             if fill_w > 1.0 {
                 rounded_rect_path(cr, rect.x, rect.y, fill_w, rect.h, radius);
-                cr.set_source_rgba(accent.0, accent.1, accent.2, alpha);
+                cr.set_source_rgba(fill_accent.0, fill_accent.1, fill_accent.2, alpha);
                 let _ = cr.fill();
             }
 
             let icon_cx = (rect.x + 24.0).round();
             let icon_cy = (rect.y + rect.h * 0.5).round();
             let icon_rgba = if fill_w >= 32.0 {
-                ink_color(dark_ink, alpha)
+                ink_color(fill_dark_ink, alpha)
             } else {
                 (0.92, 0.92, 0.96, alpha)
             };
             if is_vol {
                 draw_speaker_icon(cr, icon_cx, icon_cy, model.volume_muted, icon_rgba);
+            } else if is_night {
+                draw_night_light_icon(cr, icon_cx, icon_cy, icon_rgba);
             } else {
                 draw_sun_icon(cr, icon_cx, icon_cy, icon_rgba);
             }
 
             let val_rgba = if fill_w >= rect.w - 40.0 {
-                ink_color(dark_ink, alpha)
+                ink_color(fill_dark_ink, alpha)
             } else {
                 (0.80, 0.82, 0.88, alpha)
             };
@@ -1776,9 +1893,9 @@ fn draw_adaptive_slider_widget(
                 draw_pango_text(
                     cr,
                     &value_text,
-                    rect.x + rect.w - 64.0,
+                    rect.x + rect.w - 68.0,
                     rect.y + (rect.h - 15.0) * 0.5,
-                    50.0,
+                    54.0,
                     "Inter SemiBold 8.8",
                     pango::Alignment::Right,
                     val_rgba,
@@ -1794,25 +1911,27 @@ fn draw_adaptive_slider_widget(
             };
             if fill_h > 1.0 {
                 rounded_rect_path(cr, rect.x, rect.y + rect.h - fill_h, rect.w, fill_h, radius);
-                cr.set_source_rgba(accent.0, accent.1, accent.2, alpha);
+                cr.set_source_rgba(fill_accent.0, fill_accent.1, fill_accent.2, alpha);
                 let _ = cr.fill();
             }
 
             let icon_cx = (rect.x + rect.w * 0.5).round();
             let icon_cy = (rect.y + rect.h - 22.0).round();
             let icon_rgba = if fill_h >= 30.0 {
-                ink_color(dark_ink, alpha)
+                ink_color(fill_dark_ink, alpha)
             } else {
                 (0.92, 0.92, 0.96, alpha)
             };
             if is_vol {
                 draw_speaker_icon(cr, icon_cx, icon_cy, model.volume_muted, icon_rgba);
+            } else if is_night {
+                draw_night_light_icon(cr, icon_cx, icon_cy, icon_rgba);
             } else {
                 draw_sun_icon(cr, icon_cx, icon_cy, icon_rgba);
             }
 
             let val_rgba = if fill_h >= rect.h - 28.0 {
-                ink_color(dark_ink, alpha)
+                ink_color(fill_dark_ink, alpha)
             } else {
                 (0.80, 0.82, 0.88, alpha)
             };
@@ -1927,6 +2046,7 @@ fn draw_tile_icon(
         ControlTileId::Wallpapers => draw_wallpaper_icon(cr, cx, cy, rgba),
         ControlTileId::VolumeSlider => draw_speaker_icon(cr, cx, cy, false, rgba),
         ControlTileId::BrightnessSlider => draw_sun_icon(cr, cx, cy, rgba),
+        ControlTileId::NightLightSlider => draw_night_light_icon(cr, cx, cy, rgba),
     }
 }
 

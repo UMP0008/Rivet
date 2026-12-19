@@ -44,7 +44,37 @@ pub enum HubCommand {
     ToggleMute,
     SetBrightness(u8),
     SetNightLight(bool),
+    SetNightLightTemp { enabled: bool, temp_k: u16 },
     OpenAppFinder,
+}
+
+/// Executes an interactive control command triggered from the expanded idle notch Hub.
+pub async fn apply_night_light(enabled: bool, temp_k: u16) {
+    let clamped = temp_k.clamp(2200, 6000);
+    if enabled {
+        // Prefer flicker-free live IPC update when hyprsunset is already running.
+        let live_ok = Command::new("/usr/bin/hyprctl")
+            .args(["hyprsunset", "temperature", &clamped.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .status()
+            .await
+            .is_ok_and(|s| s.success());
+        if !live_ok {
+            let _ = Command::new("hyprsunset")
+                .args(["-t", &clamped.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
+    } else {
+        let _ = Command::new("pkill")
+            .args(["-x", "hyprsunset"])
+            .kill_on_drop(true)
+            .status()
+            .await;
+    }
 }
 
 /// Reads initial system volume `(percent, muted)` and screen brightness `%` for the idle Hub.
@@ -83,19 +113,10 @@ pub async fn execute_hub_command(cmd: HubCommand) {
                 .await;
         }
         HubCommand::SetNightLight(enabled) => {
-            if enabled {
-                let _ = Command::new("hyprsunset")
-                    .args(["-t", "4200"])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn();
-            } else {
-                let _ = Command::new("pkill")
-                    .args(["-x", "hyprsunset"])
-                    .kill_on_drop(true)
-                    .status()
-                    .await;
-            }
+            apply_night_light(enabled, 4200).await;
+        }
+        HubCommand::SetNightLightTemp { enabled, temp_k } => {
+            apply_night_light(enabled, temp_k).await;
         }
         HubCommand::OpenAppFinder => {}
     }
