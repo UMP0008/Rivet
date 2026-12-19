@@ -27,6 +27,8 @@ pub struct SystemControlSnapshot {
     pub active_floating: bool,
     pub volume_percent: u8,
     pub volume_muted: bool,
+    pub mic_muted: bool,
+    pub power_profile: String,
     pub brightness_percent: u8,
 }
 
@@ -41,6 +43,8 @@ impl Default for SystemControlSnapshot {
             active_floating: false,
             volume_percent: 50,
             volume_muted: false,
+            mic_muted: false,
+            power_profile: "balanced".into(),
             brightness_percent: 70,
         }
     }
@@ -55,6 +59,10 @@ pub enum SystemControlCommand {
     ToggleFloating,
     SetVolume(u8),
     ToggleMute,
+    ToggleMicMute,
+    CyclePowerProfile,
+    TakeScreenshot,
+    OpenWallpapers,
     SetBrightness(u8),
     Power(PowerAction),
 }
@@ -104,6 +112,24 @@ pub fn spawn_system_controls_worker(
                     let snap = query_snapshot(sys_conn.as_ref(), hypr.as_ref()).await;
                     let _ = snap_tx.send(snap).await;
                 }
+                SystemControlCommand::ToggleMicMute => {
+                    let _ = Command::new("wpctl")
+                        .args(["set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"])
+                        .kill_on_drop(true)
+                        .status()
+                        .await;
+                    let snap = query_snapshot(sys_conn.as_ref(), hypr.as_ref()).await;
+                    let _ = snap_tx.send(snap).await;
+                }
+                SystemControlCommand::CyclePowerProfile => {
+                    cycle_power_profile().await;
+                    let snap = query_snapshot(sys_conn.as_ref(), hypr.as_ref()).await;
+                    let _ = snap_tx.send(snap).await;
+                }
+                SystemControlCommand::TakeScreenshot => {
+                    spawn_screenshot();
+                }
+                SystemControlCommand::OpenWallpapers => {}
                 SystemControlCommand::SetBrightness(pct) => {
                     execute_hub_command(HubCommand::SetBrightness(pct)).await;
                 }
@@ -119,7 +145,15 @@ async fn query_snapshot(
     sys_conn: Option<&Connection>,
     hypr: Option<&HyprlandBackend>,
 ) -> SystemControlSnapshot {
-    let ((vol, bl), (wifi_enabled, wifi_ssid), (bt_enabled, bt_device), night_light, active_floating) = tokio::join!(
+    let (
+        (vol, bl),
+        (wifi_enabled, wifi_ssid),
+        (bt_enabled, bt_device),
+        night_light,
+        active_floating,
+        mic_muted,
+        power_profile,
+    ) = tokio::join!(
         read_initial_hub_levels(),
         query_wifi_state(sys_conn),
         query_bluetooth_state(sys_conn),
@@ -130,7 +164,9 @@ async fn query_snapshot(
             } else {
                 false
             }
-        }
+        },
+        query_mic_muted(),
+        query_power_profile(),
     );
 
     let (volume_percent, volume_muted) = vol.unwrap_or((50, false));
@@ -145,8 +181,70 @@ async fn query_snapshot(
         active_floating,
         volume_percent,
         volume_muted,
+        mic_muted,
+        power_profile,
         brightness_percent,
     }
+}
+
+async fn query_mic_muted() -> bool {
+    let Ok(out) = Command::new("wpctl")
+        .args(["get-volume", "@DEFAULT_AUDIO_SOURCE@"])
+        .kill_on_drop(true)
+        .output()
+        .await
+    else {
+        return false;
+    };
+    String::from_utf8_lossy(&out.stdout).contains("[MUTED]")
+}
+
+async fn query_power_profile() -> String {
+    if let Ok(out) = Command::new("powerprofilesctl")
+        .arg("get")
+        .kill_on_drop(true)
+        .output()
+        .await
+        && out.status.success()
+    {
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !s.is_empty() {
+            return s;
+        }
+    }
+    if let Ok(raw) = std::fs::read_to_string("/sys/firmware/acpi/platform_profile") {
+        let s = raw.trim().to_string();
+        if !s.is_empty() {
+            return s;
+        }
+    }
+    "balanced".into()
+}
+
+async fn cycle_power_profile() {
+    let cur = query_power_profile().await;
+    let next = match cur.as_str() {
+        "balanced" => "performance",
+        "performance" => "power-saver",
+        _ => "balanced",
+    };
+    let _ = Command::new("powerprofilesctl")
+        .args(["set", next])
+        .kill_on_drop(true)
+        .status()
+        .await;
+}
+
+fn spawn_screenshot() {
+    let _ = std::process::Command::new("sh")
+        .args([
+            "-c",
+            "sleep 0.25 && mkdir -p \"$HOME/Pictures/Screenshots\" && if command -v hyprshot >/dev/null 2>&1; then hyprshot -m region -o \"$HOME/Pictures/Screenshots\"; elif command -v grim >/dev/null 2>&1 && command -v slurp >/dev/null 2>&1; then grim -g \"$(slurp)\" \"$HOME/Pictures/Screenshots/rivet-$(date +%Y%m%d-%H%M%S).png\"; fi",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 }
 
 async fn query_wifi_state(conn: Option<&Connection>) -> (bool, Option<String>) {

@@ -619,7 +619,12 @@ fn main() -> glib::ExitCode {
         });
 
         let (ctrl_cmd_tx, ctrl_cmd_rx) = tokio::sync::mpsc::channel(16);
+        let wallpaper_for_ctrl = wallpaper_switcher.clone();
         system_controls.set_command_handler(move |cmd| {
+            if matches!(cmd, SystemControlCommand::OpenWallpapers) {
+                wallpaper_for_ctrl.open(None);
+                return;
+            }
             let _ = ctrl_cmd_tx.try_send(cmd);
         });
 

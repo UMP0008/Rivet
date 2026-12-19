@@ -213,6 +213,113 @@ fn default_dock_state_path() -> Option<PathBuf> {
     Some(PathBuf::from(home).join(".local/state/rivet/dock-state.json"))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ControlTileId {
+    Wifi,
+    Bluetooth,
+    NightLight,
+    WindowMode,
+    MuteAudio,
+    MicMute,
+    PowerProfile,
+    Caffeine,
+    DoNotDisturb,
+    Screenshot,
+    Wallpapers,
+}
+
+impl ControlTileId {
+    pub const ALL: &'static [ControlTileId] = &[
+        Self::Wifi,
+        Self::Bluetooth,
+        Self::NightLight,
+        Self::WindowMode,
+        Self::MuteAudio,
+        Self::MicMute,
+        Self::PowerProfile,
+        Self::Caffeine,
+        Self::DoNotDisturb,
+        Self::Screenshot,
+        Self::Wallpapers,
+    ];
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SizePreset {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ControlsLayoutState {
+    pub tiles: Vec<ControlTileId>,
+    pub icon_size: SizePreset,
+    pub slider_size: SizePreset,
+    pub show_volume: bool,
+    pub show_brightness: bool,
+}
+
+impl Default for ControlsLayoutState {
+    fn default() -> Self {
+        Self {
+            tiles: vec![
+                ControlTileId::Wifi,
+                ControlTileId::Bluetooth,
+                ControlTileId::NightLight,
+                ControlTileId::WindowMode,
+                ControlTileId::PowerProfile,
+                ControlTileId::MicMute,
+                ControlTileId::Screenshot,
+                ControlTileId::Wallpapers,
+            ],
+            icon_size: SizePreset::Medium,
+            slider_size: SizePreset::Medium,
+            show_volume: true,
+            show_brightness: true,
+        }
+    }
+}
+
+impl ControlsLayoutState {
+    pub fn load() -> Self {
+        let Some(path) = default_controls_layout_path() else {
+            return Self::default();
+        };
+        let Ok(raw) = fs::read_to_string(path) else {
+            return Self::default();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    pub fn save(&self) -> io::Result<()> {
+        let Some(path) = default_controls_layout_path() else {
+            return Ok(());
+        };
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp_path = path.with_file_name("controls-layout.json.tmp");
+        let data = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
+        fs::write(&tmp_path, data)?;
+        fs::rename(&tmp_path, path)
+    }
+}
+
+fn default_controls_layout_path() -> Option<PathBuf> {
+    if let Some(state_home) = std::env::var_os("XDG_STATE_HOME")
+        && !state_home.is_empty()
+    {
+        return Some(PathBuf::from(state_home).join("rivet/controls-layout.json"));
+    }
+    let home = std::env::var_os("HOME")?;
+    Some(PathBuf::from(home).join(".local/state/rivet/controls-layout.json"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
