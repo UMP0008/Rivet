@@ -81,6 +81,14 @@ async fn run_upower_loop(tx: mpsc::Sender<PowerEvent>) -> zbus::Result<()> {
     let mut current_pct = init_pct;
     let mut current_charging = is_upower_charging_state(init_state);
 
+    // Emit initial battery & plug state immediately on startup.
+    let _ = tx
+        .send(PowerEvent::BatteryUpdated {
+            percent: current_pct,
+            charging: current_charging,
+        })
+        .await;
+
     let mut stream = props.receive_properties_changed().await?;
     while let Some(signal) = stream.next().await {
         let Ok(args) = signal.args() else {

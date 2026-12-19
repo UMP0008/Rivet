@@ -455,10 +455,13 @@ impl DynamicIslandSurface {
     }
 
     pub fn set_ambient_battery(&self, percent: u8, plugged: bool) {
-        self.runtime
-            .borrow_mut()
-            .state
-            .set_ambient_battery(percent, plugged);
+        {
+            let mut rt = self.runtime.borrow_mut();
+            rt.state.set_ambient_battery(percent, plugged);
+        }
+        if plugged || self.window.is_visible() {
+            self.wake();
+        }
     }
 
     pub fn set_ambient_audio(&self, percent: u8, muted: bool) {
@@ -1977,7 +1980,7 @@ fn draw_peek_hub_notch(
     expand: f64,
     dots_reserved_w: f64,
     alpha: f64,
-    pointer_xy: Option<(f64, f64)>,
+    _pointer_xy: Option<(f64, f64)>,
     sys_res: Option<SysResourceSnapshot>,
     hits: &mut HitRegions,
 ) {
@@ -2104,7 +2107,8 @@ fn draw_peek_hub_notch(
         );
     }
 
-    // 5. Click-expanded interactive Control & Activity Hub drawer.
+    // 5. Click-expanded Activity & Resource Details drawer (no volume/brightness/settings here;
+    //    those live in the Bottom-Right System Controls panel).
     if expand > 0.30 {
         let d_alpha = ((expand - 0.30) / 0.70).clamp(0.0, 1.0) * alpha;
         let inner_x = x + 16.0;
@@ -2113,108 +2117,64 @@ fn draw_peek_hub_notch(
         // Hairline separator below header row.
         cr.set_source_rgba(1.0, 1.0, 1.0, 0.10 * d_alpha);
         cr.set_line_width(1.0);
-        cr.move_to(inner_x, y + header_h + 0.5);
-        cr.line_to(inner_x + inner_w, y + header_h + 0.5);
+        cr.move_to(inner_x, (y + header_h).round() + 0.5);
+        cr.line_to(inner_x + inner_w, (y + header_h).round() + 0.5);
         let _ = cr.stroke();
 
-        // Row A: Volume slider (clickable mute icon + clickable bar).
-        let vol_cy = y + header_h + 24.0;
-        let mute_rect = RectF {
-            x: inner_x - 4.0,
-            y: vol_cy - 13.0,
-            w: 26.0,
-            h: 26.0,
-        };
-        hits.hub_mute_btn = Some(mute_rect);
-        draw_speaker_icon(
-            cr,
-            inner_x + 9.0,
-            vol_cy,
-            state.ambient_volume_muted,
-            state.ambient_volume_percent,
-            d_alpha,
-        );
-
-        let bar_x = inner_x + 30.0;
-        let pct_w = 40.0;
-        let bar_w = (inner_w - 30.0 - pct_w - 8.0).max(60.0);
-        let vol_hit = RectF {
-            x: bar_x,
-            y: vol_cy - 11.0,
-            w: bar_w,
-            h: 22.0,
-        };
-        hits.hub_vol_bar = Some(vol_hit);
-        let vol_hov = pointer_xy.is_some_and(|(px, py)| vol_hit.contains(px, py));
-        let bar_h = if vol_hov { 7.0 } else { 5.5 };
-        pill_path(cr, bar_x, vol_cy - bar_h * 0.5, bar_w, bar_h);
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.16 * d_alpha);
-        let _ = cr.fill();
-        if !state.ambient_volume_muted && state.ambient_volume_percent > 0 {
-            let ratio = (state.ambient_volume_percent as f64 / 100.0).clamp(0.0, 1.0);
-            let fw = (bar_w * ratio).max(bar_h);
-            pill_path(cr, bar_x, vol_cy - bar_h * 0.5, fw, bar_h);
-            let (ar, ag, ab) = state.theme_accent_rgb.unwrap_or((1.0, 1.0, 1.0));
-            cr.set_source_rgba(ar, ag, ab, 0.96 * d_alpha);
-            let _ = cr.fill();
-        }
-        let vol_label = if state.ambient_volume_muted {
-            "Muted".into()
+        // Row A: Live Battery Bar with subtle color glow.
+        let bat_y = y + header_h + 10.0;
+        let bat_h = 26.0;
+        let bat_cy = bat_y + bat_h * 0.5;
+        let bat_pct = state.ambient_battery_percent.unwrap_or(100);
+        let (br, bg, bb) = battery_color_tier(bat_pct).rgb();
+        draw_radial_glow(cr, inner_x + 9.0, bat_cy, 10.0, (br, bg, bb), 0.34 * d_alpha);
+        if state.ambient_battery_plugged {
+            draw_lightning_bolt(cr, inner_x + 9.0, bat_cy, 12.0, (br, bg, bb, d_alpha));
         } else {
-            format!("{}%", state.ambient_volume_percent)
-        };
-        draw_pango_label_centered_y(
-            cr,
-            &vol_label,
-            inner_x + inner_w - pct_w,
-            vol_cy,
-            pct_w,
-            "Inter Medium 8.5",
-            pango::Alignment::Right,
-            if state.ambient_volume_muted {
-                (1.0, 0.271, 0.227, d_alpha)
-            } else {
-                (0.76, 0.76, 0.82, d_alpha)
-            },
-        );
-
-        // Row B: Brightness slider.
-        let bl_cy = vol_cy + 30.0;
-        draw_sun_icon(cr, inner_x + 9.0, bl_cy, d_alpha);
-        let bl_hit = RectF {
-            x: bar_x,
-            y: bl_cy - 11.0,
-            w: bar_w,
-            h: 22.0,
-        };
-        hits.hub_bl_bar = Some(bl_hit);
-        let bl_hov = pointer_xy.is_some_and(|(px, py)| bl_hit.contains(px, py));
-        let bl_bar_h = if bl_hov { 7.0 } else { 5.5 };
-        pill_path(cr, bar_x, bl_cy - bl_bar_h * 0.5, bar_w, bl_bar_h);
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.16 * d_alpha);
-        let _ = cr.fill();
-        if state.ambient_brightness_percent > 0 {
-            let ratio = (state.ambient_brightness_percent as f64 / 100.0).clamp(0.0, 1.0);
-            let fw = (bar_w * ratio).max(bl_bar_h);
-            pill_path(cr, bar_x, bl_cy - bl_bar_h * 0.5, fw, bl_bar_h);
-            let (ar, ag, ab) = state.theme_accent_rgb.unwrap_or((1.0, 1.0, 1.0));
-            cr.set_source_rgba(ar, ag, ab, 0.96 * d_alpha);
+            cr.arc(inner_x + 9.0, bat_cy, 4.2, 0.0, 2.0 * PI);
+            cr.set_source_rgba(br, bg, bb, d_alpha);
             let _ = cr.fill();
         }
+
+        let status_w = 96.0;
+        let bar_x = inner_x + 24.0;
+        let bar_w = (inner_w - 24.0 - status_w - 10.0).max(60.0);
+        let bar_h = 5.5;
+        pill_path(cr, bar_x, bat_cy - bar_h * 0.5, bar_w, bar_h);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.14 * d_alpha);
+        let _ = cr.fill();
+
+        let bat_ratio = (bat_pct as f64 / 100.0).clamp(0.0, 1.0);
+        if bat_ratio > 0.01 {
+            let fw = (bar_w * bat_ratio).max(bar_h);
+            pill_path(cr, bar_x, bat_cy - bar_h * 0.5, fw, bar_h);
+            cr.set_source_rgba(br, bg, bb, 0.94 * d_alpha);
+            let _ = cr.fill();
+        }
+
+        let bat_label = if state.ambient_battery_plugged {
+            if bat_pct >= 100 {
+                "Charged · 100%".into()
+            } else {
+                format!("Charging · {bat_pct}%")
+            }
+        } else {
+            format!("Battery · {bat_pct}%")
+        };
         draw_pango_label_centered_y(
             cr,
-            &format!("{}%", state.ambient_brightness_percent),
-            inner_x + inner_w - pct_w,
-            bl_cy,
-            pct_w,
+            &bat_label,
+            inner_x + inner_w - status_w,
+            bat_cy,
+            status_w,
             "Inter Medium 8.5",
             pango::Alignment::Right,
-            (0.76, 0.76, 0.82, d_alpha),
+            (0.84, 0.84, 0.88, d_alpha),
         );
 
-        // Row C: Compact System Resources strip (CPU · RAM · Temp).
-        let res_y = bl_cy + 19.0;
-        let res_h = 34.0;
+        // Row B: Compact System Resources strip (CPU · RAM · Temp).
+        let res_y = bat_y + bat_h + 12.0;
+        let res_h = 36.0;
         if let Some(sys) = sys_res {
             let has_temp = sys.temp_c.is_some();
             let gap = 8.0;
@@ -2264,63 +2224,6 @@ fn draw_peek_hub_notch(
                 );
             }
         }
-
-        // Row D: Quick action pills (Do Not Disturb | Night Light | Apps).
-        let btn_y = (h - 40.0).max(res_y + res_h + 10.0);
-        let btn_h = 28.0;
-        let gap = 8.0;
-        let btn_w = (inner_w - gap * 2.0) / 3.0;
-
-        let dnd_rect = RectF {
-            x: inner_x,
-            y: btn_y,
-            w: btn_w,
-            h: btn_h,
-        };
-        let night_rect = RectF {
-            x: inner_x + btn_w + gap,
-            y: btn_y,
-            w: btn_w,
-            h: btn_h,
-        };
-        let apps_rect = RectF {
-            x: inner_x + (btn_w + gap) * 2.0,
-            y: btn_y,
-            w: btn_w,
-            h: btn_h,
-        };
-        hits.hub_dnd_btn = Some(dnd_rect);
-        hits.hub_night_btn = Some(night_rect);
-        hits.hub_apps_btn = Some(apps_rect);
-
-        let accent = state.theme_accent_rgb.unwrap_or((1.0, 1.0, 1.0));
-        draw_hub_action_pill(
-            cr,
-            dnd_rect,
-            "Do Not Disturb",
-            state.dnd_enabled,
-            accent,
-            pointer_xy.is_some_and(|(px, py)| dnd_rect.contains(px, py)),
-            d_alpha,
-        );
-        draw_hub_action_pill(
-            cr,
-            night_rect,
-            "Night Light",
-            state.night_light_enabled,
-            (1.0, 0.624, 0.039),
-            pointer_xy.is_some_and(|(px, py)| night_rect.contains(px, py)),
-            d_alpha,
-        );
-        draw_hub_action_pill(
-            cr,
-            apps_rect,
-            "Apps",
-            false,
-            (1.0, 1.0, 1.0),
-            pointer_xy.is_some_and(|(px, py)| apps_rect.contains(px, py)),
-            d_alpha,
-        );
     }
 }
 
@@ -2379,40 +2282,6 @@ fn draw_resource_chip(
         cr.set_source_rgba(fill_color.0, fill_color.1, fill_color.2, 0.92 * alpha);
         let _ = cr.fill();
     }
-}
-
-fn draw_hub_action_pill(
-    cr: &cairo::Context,
-    rect: RectF,
-    label: &str,
-    active: bool,
-    active_rgb: (f64, f64, f64),
-    hovered: bool,
-    alpha: f64,
-) {
-    rounded_rect_path(cr, rect.x, rect.y, rect.w, rect.h, 10.0);
-    if active {
-        cr.set_source_rgba(active_rgb.0, active_rgb.1, active_rgb.2, 0.92 * alpha);
-    } else {
-        cr.set_source_rgba(1.0, 1.0, 1.0, (if hovered { 0.18 } else { 0.10 }) * alpha);
-    }
-    let _ = cr.fill();
-
-    let text_rgba = if active {
-        (0.0, 0.0, 0.0, alpha)
-    } else {
-        (0.94, 0.94, 0.97, alpha)
-    };
-    draw_pango_label_centered_y(
-        cr,
-        label,
-        rect.x + 4.0,
-        rect.y + rect.h * 0.5,
-        (rect.w - 8.0).max(20.0),
-        "Inter SemiBold 8.5",
-        pango::Alignment::Center,
-        text_rgba,
-    );
 }
 
 fn draw_radial_glow(

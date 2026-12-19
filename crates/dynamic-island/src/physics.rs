@@ -178,7 +178,10 @@ impl IslandPhysics {
                 }
             })
             .unwrap_or(self.osd_fill.pos);
-        let is_charging = state.charging.is_some();
+        let is_charging_wave = state
+            .charging
+            .as_ref()
+            .is_some_and(|c| c.plugged && now_ms < c.wave_until_ms);
 
         let spawn_y = (self.notch_h.pos - DOT_DIAMETER * 0.55).max(-8.0);
         self.notif_anims
@@ -315,7 +318,7 @@ impl IslandPhysics {
             0.0
         };
 
-        let wave_amp = if is_charging {
+        let wave_amp = if is_charging_wave {
             self.wave_phase += 2.8 * raw_dt;
             4.2
         } else {
@@ -339,7 +342,7 @@ impl IslandPhysics {
             || (self.osd_presence.pos - target_osd_pres).abs() > 0.01
             || self.shake_time.is_some();
 
-        let needs_continuous_tick = is_charging
+        let needs_continuous_tick = is_charging_wave
             || state.workspace.is_some()
             || state.osd.is_some()
             || !state.notifications.is_empty()
@@ -582,7 +585,7 @@ fn target_notch_size(state: &IslandState) -> (f64, f64) {
 
     if state.peek_open {
         if state.peek_expanded {
-            return (432.0, 232.0);
+            return (416.0, 148.0);
         }
         return ((352.0 + dots_w).min(460.0), 48.0);
     }

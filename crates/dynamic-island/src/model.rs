@@ -86,7 +86,11 @@ pub struct ChargingSlot {
     pub percent: u8,
     pub plugged: bool,
     pub message: String,
-    pub expires_at_ms: u64,
+    /// `None` while persistently plugged in (stays visible until unplugged);
+    /// `Some(ts)` for transient "On battery" disconnect feedback.
+    pub expires_at_ms: Option<u64>,
+    /// Liquid wave + shake celebration window on fresh plug-in.
+    pub wave_until_ms: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -215,8 +219,34 @@ impl IslandState {
     }
 
     pub fn set_ambient_battery(&mut self, percent: u8, plugged: bool) {
-        self.ambient_battery_percent = Some(percent.min(100));
+        let clamped = percent.min(100);
+        self.ambient_battery_percent = Some(clamped);
         self.ambient_battery_plugged = plugged;
+        if plugged {
+            let message = if clamped >= 100 {
+                "Fully charged · 100%".into()
+            } else {
+                format!("Charging · {clamped}%")
+            };
+            let wave_until = self
+                .charging
+                .as_ref()
+                .map(|c| c.wave_until_ms)
+                .unwrap_or(0);
+            self.charging = Some(ChargingSlot {
+                percent: clamped,
+                plugged: true,
+                message,
+                expires_at_ms: None,
+                wave_until_ms: wave_until,
+            });
+        } else if self
+            .charging
+            .as_ref()
+            .is_some_and(|c| c.plugged && c.expires_at_ms.is_none())
+        {
+            self.charging = None;
+        }
     }
 
     pub fn set_ambient_audio(&mut self, percent: u8, muted: bool) {
@@ -364,7 +394,16 @@ impl IslandState {
             percent: clamped,
             plugged,
             message,
-            expires_at_ms: now_ms.saturating_add(CHARGING_HOLD_MS),
+            expires_at_ms: if plugged {
+                None
+            } else {
+                Some(now_ms.saturating_add(2_400))
+            },
+            wave_until_ms: if plugged {
+                now_ms.saturating_add(CHARGING_HOLD_MS)
+            } else {
+                0
+            },
         });
         plugged && !already_charging
     }
@@ -494,7 +533,8 @@ impl IslandState {
             if self
                 .charging
                 .as_ref()
-                .is_some_and(|c| now_ms >= c.expires_at_ms)
+                .and_then(|c| c.expires_at_ms)
+                .is_some_and(|exp| now_ms >= exp)
             {
                 self.charging = None;
             }
