@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub enum RegionId {
     AppFinder,
     DynamicIsland,
+    WallpaperSwitcher,
     Dock,
     SystemControls,
     Overview,

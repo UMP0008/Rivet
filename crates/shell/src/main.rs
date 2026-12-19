@@ -5,7 +5,9 @@ use rivet_app_finder::AppFinderSurface;
 use rivet_core::config::RivetConfig;
 use rivet_core::fluid::AnchorOrigin;
 use rivet_core::ipc::{IpcRequest, IpcResponse, RegionId};
+use rivet_core::state::ThemeState;
 use rivet_dynamic_island::DynamicIslandSurface;
+use rivet_wallpaper_switcher::WallpaperSwitcherSurface;
 use rivet_services::audio_viz::spawn_audio_visualizer;
 use rivet_services::compositor::{CompositorEvent, HyprlandBackend};
 use rivet_services::ipc_bus::{BindOutcome, IpcServer, default_socket_path};
@@ -19,7 +21,7 @@ use rivet_services::osd::{
 use rivet_services::power::{PowerEvent, spawn_upower_watcher};
 use rivet_ui::edge_trigger::spawn_edge_triggers_all_monitors;
 use rivet_ui::fluid_surface::{BackdropCatcher, OpenTriggerSource};
-use rivet_ui::tokens::install_base_css;
+use rivet_ui::tokens::{install_accent_css, install_base_css};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -30,6 +32,7 @@ struct ShellState {
     config: Rc<RefCell<RivetConfig>>,
     app_finder: AppFinderSurface,
     dynamic_island: DynamicIslandSurface,
+    wallpaper_switcher: WallpaperSwitcherSurface,
 }
 
 thread_local! {
@@ -63,6 +66,9 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 if shell.dynamic_island.is_active() {
                     visible_regions.push(RegionId::DynamicIsland);
                 }
+                if shell.wallpaper_switcher.is_open() {
+                    visible_regions.push(RegionId::WallpaperSwitcher);
+                }
                 IpcResponse::Status { visible_regions }
             }
             IpcRequest::ToggleRegion(RegionId::AppFinder) => {
@@ -77,12 +83,25 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 shell.app_finder.close();
                 IpcResponse::Ok
             }
+            IpcRequest::ToggleRegion(RegionId::WallpaperSwitcher) => {
+                shell.wallpaper_switcher.toggle(None);
+                IpcResponse::Ok
+            }
+            IpcRequest::OpenRegion(RegionId::WallpaperSwitcher) => {
+                shell.wallpaper_switcher.open(None);
+                IpcResponse::Ok
+            }
+            IpcRequest::CloseRegion(RegionId::WallpaperSwitcher) => {
+                shell.wallpaper_switcher.close();
+                IpcResponse::Ok
+            }
             IpcRequest::CloseRegion(RegionId::DynamicIsland) => {
                 shell.dynamic_island.clear();
                 IpcResponse::Ok
             }
             IpcRequest::CloseAll => {
                 shell.app_finder.close();
+                shell.wallpaper_switcher.close();
                 shell.dynamic_island.clear();
                 IpcResponse::Ok
             }
@@ -91,6 +110,7 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 install_base_css(fresh.high_contrast);
                 shell.app_finder.reload_config(&fresh);
                 shell.dynamic_island.reload_config(&fresh);
+                shell.wallpaper_switcher.reload_config(&fresh);
                 *shell.config.borrow_mut() = fresh;
                 IpcResponse::Ok
             }
@@ -426,11 +446,33 @@ fn main() -> glib::ExitCode {
         let _hold = Box::leak(Box::new(app.hold()));
 
         let config = Rc::new(RefCell::new(RivetConfig::load()));
+        let theme_state = ThemeState::load();
         install_base_css(config.borrow().high_contrast);
+        install_accent_css(theme_state.accent_rgb);
 
         let backdrop = BackdropCatcher::new(app);
-        let app_finder = AppFinderSurface::mount(app, config.clone(), backdrop);
+        let app_finder = AppFinderSurface::mount(app, config.clone(), backdrop.clone());
         let dynamic_island = DynamicIslandSurface::mount(app, config.clone());
+        if let Some(rgb) = theme_state.accent_rgb {
+            dynamic_island.set_accent_rgb(rgb);
+        }
+
+        let island_for_accent = dynamic_island.clone();
+        let wallpaper_switcher = WallpaperSwitcherSurface::mount(
+            app,
+            config.clone(),
+            backdrop,
+            theme_state,
+            move |wall_path, accent_rgb| {
+                install_accent_css(Some(accent_rgb));
+                island_for_accent.set_accent_rgb(accent_rgb);
+                let saved = ThemeState {
+                    active_wallpaper: wall_path,
+                    accent_rgb: Some(accent_rgb),
+                };
+                let _ = saved.save();
+            },
+        );
 
         let (media_cmd_tx, media_cmd_rx) = tokio::sync::mpsc::channel(32);
         dynamic_island.set_media_command_handler(move |cmd| {
@@ -481,6 +523,7 @@ fn main() -> glib::ExitCode {
                 config,
                 app_finder,
                 dynamic_island,
+                wallpaper_switcher,
             });
         });
 

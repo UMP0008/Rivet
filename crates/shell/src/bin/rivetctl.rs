@@ -8,6 +8,7 @@ fn parse_region(name: &str) -> Result<RegionId, String> {
     match name {
         "app-finder" | "finder" => Ok(RegionId::AppFinder),
         "dynamic-island" | "island" => Ok(RegionId::DynamicIsland),
+        "wallpaper" | "wallpapers" | "wallpaper-switcher" => Ok(RegionId::WallpaperSwitcher),
         "dock" => Ok(RegionId::Dock),
         "system-controls" | "controls" => Ok(RegionId::SystemControls),
         "overview" => Ok(RegionId::Overview),

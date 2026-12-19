@@ -187,6 +187,8 @@ pub struct IslandState {
     pub ambient_volume_percent: u8,
     pub ambient_volume_muted: bool,
     pub ambient_brightness_percent: u8,
+    /// Live accent RGB integrated from the active wallpaper palette (`0.0..=1.0`).
+    pub theme_accent_rgb: Option<(f64, f64, f64)>,
     pub hovered: bool,
     pub pinned_expanded: bool,
     pub hovered_dot_seq: Option<u64>,

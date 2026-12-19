@@ -445,6 +445,15 @@ impl DynamicIslandSurface {
         self.wake();
     }
 
+    pub fn set_accent_rgb(&self, rgb: [u8; 3]) {
+        self.runtime.borrow_mut().state.theme_accent_rgb = Some((
+            rgb[0] as f64 / 255.0,
+            rgb[1] as f64 / 255.0,
+            rgb[2] as f64 / 255.0,
+        ));
+        self.area.queue_draw();
+    }
+
     pub fn set_ambient_battery(&self, percent: u8, plugged: bool) {
         self.runtime
             .borrow_mut()
@@ -2145,7 +2154,8 @@ fn draw_peek_hub_notch(
             let ratio = (state.ambient_volume_percent as f64 / 100.0).clamp(0.0, 1.0);
             let fw = (bar_w * ratio).max(bar_h);
             pill_path(cr, bar_x, vol_cy - bar_h * 0.5, fw, bar_h);
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.94 * d_alpha);
+            let (ar, ag, ab) = state.theme_accent_rgb.unwrap_or((1.0, 1.0, 1.0));
+            cr.set_source_rgba(ar, ag, ab, 0.96 * d_alpha);
             let _ = cr.fill();
         }
         let vol_label = if state.ambient_volume_muted {
@@ -2187,7 +2197,8 @@ fn draw_peek_hub_notch(
             let ratio = (state.ambient_brightness_percent as f64 / 100.0).clamp(0.0, 1.0);
             let fw = (bar_w * ratio).max(bl_bar_h);
             pill_path(cr, bar_x, bl_cy - bl_bar_h * 0.5, fw, bl_bar_h);
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.94 * d_alpha);
+            let (ar, ag, ab) = state.theme_accent_rgb.unwrap_or((1.0, 1.0, 1.0));
+            cr.set_source_rgba(ar, ag, ab, 0.96 * d_alpha);
             let _ = cr.fill();
         }
         draw_pango_label_centered_y(
@@ -2282,12 +2293,13 @@ fn draw_peek_hub_notch(
         hits.hub_night_btn = Some(night_rect);
         hits.hub_apps_btn = Some(apps_rect);
 
+        let accent = state.theme_accent_rgb.unwrap_or((1.0, 1.0, 1.0));
         draw_hub_action_pill(
             cr,
             dnd_rect,
             "Do Not Disturb",
             state.dnd_enabled,
-            (1.0, 1.0, 1.0),
+            accent,
             pointer_xy.is_some_and(|(px, py)| dnd_rect.contains(px, py)),
             d_alpha,
         );

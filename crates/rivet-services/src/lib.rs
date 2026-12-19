@@ -8,3 +8,4 @@ pub mod notifications;
 pub mod osd;
 pub mod power;
 pub mod sysmon;
+pub mod wallpaper;

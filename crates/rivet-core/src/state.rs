@@ -116,6 +116,47 @@ fn default_state_path() -> Option<PathBuf> {
     Some(PathBuf::from(home).join(".local/state/rivet/finder-state"))
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ThemeState {
+    pub active_wallpaper: Option<String>,
+    pub accent_rgb: Option<[u8; 3]>,
+}
+
+impl ThemeState {
+    pub fn load() -> Self {
+        let Some(path) = default_theme_state_path() else {
+            return Self::default();
+        };
+        let Ok(raw) = fs::read_to_string(path) else {
+            return Self::default();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    pub fn save(&self) -> io::Result<()> {
+        let Some(path) = default_theme_state_path() else {
+            return Ok(());
+        };
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp_path = path.with_file_name("theme-state.json.tmp");
+        let data = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
+        fs::write(&tmp_path, data)?;
+        fs::rename(&tmp_path, path)
+    }
+}
+
+fn default_theme_state_path() -> Option<PathBuf> {
+    if let Some(state_home) = std::env::var_os("XDG_STATE_HOME")
+        && !state_home.is_empty()
+    {
+        return Some(PathBuf::from(state_home).join("rivet/theme-state.json"));
+    }
+    let home = std::env::var_os("HOME")?;
+    Some(PathBuf::from(home).join(".local/state/rivet/theme-state.json"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
