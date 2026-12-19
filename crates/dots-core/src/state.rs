@@ -1,0 +1,189 @@
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+const MAX_RECENT: usize = 8;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FinderState {
+    pub favourites: Vec<String>,
+    pub recent: Vec<String>,
+}
+
+impl FinderState {
+    pub fn load() -> Self {
+        let Some(path) = default_state_path() else {
+            return Self::default();
+        };
+        Self::load_from(&path)
+    }
+
+    pub fn load_from(path: &Path) -> Self {
+        let Ok(content) = fs::read_to_string(path) else {
+            return Self::default();
+        };
+        Self::parse(&content)
+    }
+
+    pub fn save(&self) -> io::Result<()> {
+        let Some(path) = default_state_path() else {
+            return Ok(());
+        };
+        self.save_to(&path)
+    }
+
+    pub fn save_to(&self, path: &Path) -> io::Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp_name = format!(
+            "{}.tmp",
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("finder-state")
+        );
+        let tmp_path = path.with_file_name(tmp_name);
+        fs::write(&tmp_path, self.serialize())?;
+        fs::rename(&tmp_path, path)
+    }
+
+    pub fn is_favourite(&self, app_id: &str) -> bool {
+        self.favourites.iter().any(|id| id == app_id)
+    }
+
+    /// Toggles favourite status and returns the new state (`true` if now favourited).
+    pub fn toggle_favourite(&mut self, app_id: &str) -> bool {
+        if let Some(pos) = self.favourites.iter().position(|id| id == app_id) {
+            self.favourites.remove(pos);
+            false
+        } else {
+            self.favourites.push(app_id.to_string());
+            true
+        }
+    }
+
+    pub fn record_launch(&mut self, app_id: &str) {
+        self.recent.retain(|id| id != app_id);
+        self.recent.insert(0, app_id.to_string());
+        self.recent.truncate(MAX_RECENT);
+    }
+
+    fn parse(content: &str) -> Self {
+        let mut state = Self::default();
+        for line in content.lines() {
+            let line = line.trim();
+            if let Some(id) = line.strip_prefix("fav:") {
+                let id = id.trim();
+                if !id.is_empty() && !state.is_favourite(id) {
+                    state.favourites.push(id.to_string());
+                }
+            } else if let Some(id) = line.strip_prefix("recent:") {
+                let id = id.trim();
+                if !id.is_empty()
+                    && state.recent.len() < MAX_RECENT
+                    && !state.recent.iter().any(|r| r == id)
+                {
+                    state.recent.push(id.to_string());
+                }
+            }
+        }
+        state
+    }
+
+    fn serialize(&self) -> String {
+        let mut out = String::new();
+        for id in &self.favourites {
+            out.push_str("fav:");
+            out.push_str(id);
+            out.push('\n');
+        }
+        for id in &self.recent {
+            out.push_str("recent:");
+            out.push_str(id);
+            out.push('\n');
+        }
+        out
+    }
+}
+
+fn default_state_path() -> Option<PathBuf> {
+    if let Some(state_home) = std::env::var_os("XDG_STATE_HOME")
+        && !state_home.is_empty()
+    {
+        return Some(PathBuf::from(state_home).join("dots/finder-state"));
+    }
+    let home = std::env::var_os("HOME")?;
+    Some(PathBuf::from(home).join(".local/state/dots/finder-state"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn toggles_favourites_without_duplicates() {
+        let mut state = FinderState::default();
+        assert!(!state.is_favourite("a.desktop"));
+        assert!(state.toggle_favourite("a.desktop"));
+        assert!(state.is_favourite("a.desktop"));
+        assert!(!state.toggle_favourite("a.desktop"));
+        assert!(!state.is_favourite("a.desktop"));
+    }
+
+    #[test]
+    fn recent_orders_most_recent_first_and_caps_length() {
+        let mut state = FinderState::default();
+        for i in 0..10 {
+            state.record_launch(&format!("app-{i}.desktop"));
+        }
+        assert_eq!(state.recent.len(), MAX_RECENT);
+        assert_eq!(state.recent[0], "app-9.desktop");
+
+        state.record_launch("app-5.desktop");
+        assert_eq!(state.recent[0], "app-5.desktop");
+        assert_eq!(state.recent.len(), MAX_RECENT);
+    }
+
+    #[test]
+    fn round_trips_through_disk() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir()
+            .join(format!("dots-state-test-{nanos}"))
+            .join("finder-state");
+
+        let mut state = FinderState::default();
+        state.toggle_favourite("kitty.desktop");
+        state.toggle_favourite("firefox.desktop");
+        state.record_launch("firefox.desktop");
+        state.record_launch("code.desktop");
+
+        state.save_to(&path).unwrap();
+        let loaded = FinderState::load_from(&path);
+        assert_eq!(loaded, state);
+
+        if let Some(dir) = path.parent() {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn atomic_save_leaves_no_tmp_file_and_preserves_round_trip() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("dots-core-atomic-state-test-{nanos}"));
+        let path = dir.join("finder-state");
+        let mut state = FinderState::default();
+        state.toggle_favourite("kitty.desktop");
+        state.record_launch("firefox.desktop");
+        state.save_to(&path).unwrap();
+        assert!(!dir.join("finder-state.tmp").exists());
+        assert_eq!(FinderState::load_from(&path), state);
+        let _ = fs::remove_dir_all(dir);
+    }
+}

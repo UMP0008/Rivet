@@ -1,0 +1,101 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AnimationMode {
+    #[default]
+    Full,
+    Reduced,
+    Off,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DotsConfig {
+    pub animation_mode: AnimationMode,
+    pub high_contrast: bool,
+    pub ui_scale: f64,
+    pub edge_dwell_ms: u32,
+}
+
+impl Default for DotsConfig {
+    fn default() -> Self {
+        Self {
+            animation_mode: AnimationMode::Full,
+            high_contrast: false,
+            ui_scale: 1.0,
+            edge_dwell_ms: 140,
+        }
+    }
+}
+
+impl DotsConfig {
+    pub fn parse_or_default(toml_str: &str) -> (Self, Option<String>) {
+        match toml::from_str::<Self>(toml_str) {
+            Ok(mut cfg) => {
+                cfg.ui_scale = cfg.ui_scale.clamp(0.75, 2.0);
+                cfg.edge_dwell_ms = cfg.edge_dwell_ms.clamp(20, 1000);
+                (cfg, None)
+            }
+            Err(err) => (
+                Self::default(),
+                Some(format!("invalid dots config, using defaults: {err}")),
+            ),
+        }
+    }
+
+    pub fn load() -> Self {
+        let Some(path) = default_config_path() else {
+            return Self::default();
+        };
+        Self::load_from(&path)
+    }
+
+    pub fn load_from(path: &Path) -> Self {
+        let Ok(content) = fs::read_to_string(path) else {
+            return Self::default();
+        };
+        let (cfg, warn) = Self::parse_or_default(&content);
+        if let Some(msg) = warn {
+            eprintln!("Dots: {msg}");
+        }
+        cfg
+    }
+}
+
+pub fn default_config_path() -> Option<PathBuf> {
+    if let Some(config_home) = std::env::var_os("XDG_CONFIG_HOME")
+        && !config_home.is_empty()
+    {
+        return Some(PathBuf::from(config_home).join("dots/config.toml"));
+    }
+    let home = std::env::var_os("HOME")?;
+    Some(PathBuf::from(home).join(".config/dots/config.toml"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_toml_falls_back_to_defaults_with_warning() {
+        let (cfg, warn) = DotsConfig::parse_or_default("animation_mode = [broken");
+        assert_eq!(cfg.animation_mode, AnimationMode::Full);
+        assert_eq!(cfg.edge_dwell_ms, 140);
+        assert!(!cfg.high_contrast);
+        assert!(warn.is_some());
+    }
+
+    #[test]
+    fn parses_valid_toml_overrides() {
+        let (cfg, warn) = DotsConfig::parse_or_default(
+            "animation_mode = \"reduced\"\nhigh_contrast = true\nedge_dwell_ms = 200\n",
+        );
+        assert!(warn.is_none());
+        assert_eq!(cfg.animation_mode, AnimationMode::Reduced);
+        assert!(cfg.high_contrast);
+        assert_eq!(cfg.edge_dwell_ms, 200);
+    }
+}
