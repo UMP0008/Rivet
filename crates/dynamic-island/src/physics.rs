@@ -71,6 +71,7 @@ pub struct IslandRenderFrame {
     pub notch_h: f64,
     pub notch_alpha: f64,
     pub media_expand: f64,
+    pub peek_expand: f64,
     pub ws_presence: f64,
     pub charge_presence: f64,
     pub osd_presence: f64,
@@ -89,6 +90,7 @@ pub struct IslandPhysics {
     notch_h: Spring,
     notch_alpha: f64,
     media_expand: Spring,
+    peek_expand: Spring,
     ws_presence: Spring,
     charge_presence: Spring,
     osd_presence: Spring,
@@ -113,6 +115,7 @@ impl IslandPhysics {
             notch_h: Spring::new(0.0),
             notch_alpha: 0.0,
             media_expand: Spring::new(0.0),
+            peek_expand: Spring::new(0.0),
             ws_presence: Spring::new(0.0),
             charge_presence: Spring::new(0.0),
             osd_presence: Spring::new(0.0),
@@ -144,6 +147,12 @@ impl IslandPhysics {
         let (target_w, target_h) = target_notch_size(state);
         let target_notch_alpha = if active { 1.0 } else { 0.0 };
         let target_media_expand = if state.persistent_media.is_some() && state.is_expanded_detail()
+        {
+            1.0
+        } else {
+            0.0
+        };
+        let target_peek_expand = if state.peek_open && state.peek_expanded && !state.has_main_activity()
         {
             1.0
         } else {
@@ -210,6 +219,7 @@ impl IslandPhysics {
             self.notch_h.snap(target_h);
             self.notch_alpha = target_notch_alpha;
             self.media_expand.snap(target_media_expand);
+            self.peek_expand.snap(target_peek_expand);
             self.ws_presence.snap(target_ws);
             self.charge_presence.snap(target_charge_pres);
             self.osd_presence.snap(target_osd_pres);
@@ -224,6 +234,7 @@ impl IslandPhysics {
                 notch_h: self.notch_h.pos,
                 notch_alpha: self.notch_alpha,
                 media_expand: self.media_expand.pos,
+                peek_expand: self.peek_expand.pos,
                 ws_presence: self.ws_presence.pos,
                 charge_presence: self.charge_presence.pos,
                 osd_presence: self.osd_presence.pos,
@@ -243,6 +254,7 @@ impl IslandPhysics {
             let step = raw_dt / 0.18;
             self.notch_alpha = move_toward(self.notch_alpha, target_notch_alpha, step);
             self.media_expand.snap(target_media_expand);
+            self.peek_expand.snap(target_peek_expand);
             self.ws_presence.snap(target_ws);
             self.charge_presence.snap(target_charge_pres);
             self.osd_presence.snap(target_osd_pres);
@@ -259,6 +271,7 @@ impl IslandPhysics {
                 notch_h: self.notch_h.pos,
                 notch_alpha: self.notch_alpha,
                 media_expand: self.media_expand.pos,
+                peek_expand: self.peek_expand.pos,
                 ws_presence: self.ws_presence.pos,
                 charge_presence: self.charge_presence.pos,
                 osd_presence: self.osd_presence.pos,
@@ -282,6 +295,7 @@ impl IslandPhysics {
             (self.notch_h.pos / 3.0).clamp(0.0, 1.0)
         };
         self.media_expand.step(target_media_expand, 180.0, 24.0, dt);
+        self.peek_expand.step(target_peek_expand, 180.0, 24.0, dt);
         self.ws_presence.step(target_ws, 185.0, 24.5, dt);
         self.charge_presence.step(target_charge_pres, 185.0, 24.5, dt);
         self.osd_presence.step(target_osd_pres, 185.0, 24.5, dt);
@@ -319,6 +333,7 @@ impl IslandPhysics {
         let still_animating = !self.notch_w.is_settled(target_w)
             || !self.notch_h.is_settled(target_h)
             || (self.media_expand.pos - target_media_expand).abs() > 0.01
+            || (self.peek_expand.pos - target_peek_expand).abs() > 0.01
             || (self.ws_presence.pos - target_ws).abs() > 0.01
             || (self.charge_presence.pos - target_charge_pres).abs() > 0.01
             || (self.osd_presence.pos - target_osd_pres).abs() > 0.01
@@ -337,6 +352,7 @@ impl IslandPhysics {
             notch_h: self.notch_h.pos.max(0.0),
             notch_alpha: self.notch_alpha,
             media_expand: self.media_expand.pos.clamp(0.0, 1.0),
+            peek_expand: self.peek_expand.pos.clamp(0.0, 1.0),
             ws_presence: self.ws_presence.pos.clamp(0.0, 1.0),
             charge_presence: self.charge_presence.pos.clamp(0.0, 1.0),
             osd_presence: self.osd_presence.pos.clamp(0.0, 1.0),
@@ -565,6 +581,9 @@ fn target_notch_size(state: &IslandState) -> (f64, f64) {
     }
 
     if state.peek_open {
+        if state.peek_expanded {
+            return (432.0, 186.0);
+        }
         return ((352.0 + dots_w).min(460.0), 48.0);
     }
 

@@ -31,6 +31,69 @@ pub struct OsdEvent {
     pub label: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HubCommand {
+    SetVolume(u8),
+    ToggleMute,
+    SetBrightness(u8),
+    SetNightLight(bool),
+    OpenAppFinder,
+}
+
+/// Reads initial system volume `(percent, muted)` and screen brightness `%` for the idle Hub.
+pub async fn read_initial_hub_levels() -> (Option<(u8, bool)>, Option<u8>) {
+    let vol = query_wpctl("@DEFAULT_AUDIO_SINK@").await;
+    let bl = first_child_dir(Path::new("/sys/class/backlight"))
+        .as_deref()
+        .and_then(read_sysfs_percent);
+    (vol, bl)
+}
+
+/// Executes an interactive control command triggered from the expanded idle notch Hub.
+pub async fn execute_hub_command(cmd: HubCommand) {
+    match cmd {
+        HubCommand::SetVolume(pct) => {
+            let clamped = pct.min(100);
+            let _ = Command::new("wpctl")
+                .args(["set-volume", "@DEFAULT_AUDIO_SINK@", &format!("{clamped}%")])
+                .kill_on_drop(true)
+                .status()
+                .await;
+        }
+        HubCommand::ToggleMute => {
+            let _ = Command::new("wpctl")
+                .args(["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
+                .kill_on_drop(true)
+                .status()
+                .await;
+        }
+        HubCommand::SetBrightness(pct) => {
+            let clamped = pct.clamp(2, 100);
+            let _ = Command::new("brightnessctl")
+                .args(["set", &format!("{clamped}%")])
+                .kill_on_drop(true)
+                .status()
+                .await;
+        }
+        HubCommand::SetNightLight(enabled) => {
+            if enabled {
+                let _ = Command::new("hyprsunset")
+                    .args(["-t", "4200"])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn();
+            } else {
+                let _ = Command::new("pkill")
+                    .args(["-x", "hyprsunset"])
+                    .kill_on_drop(true)
+                    .status()
+                    .await;
+            }
+        }
+        HubCommand::OpenAppFinder => {}
+    }
+}
+
 /// Parses `wpctl get-volume` output such as `"Volume: 0.72"` or `"Volume: 0.45 [MUTED]"`.
 pub fn parse_wpctl_volume(output: &str) -> Option<(u8, bool)> {
     let trimmed = output.trim();

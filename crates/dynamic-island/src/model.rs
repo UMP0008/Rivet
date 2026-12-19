@@ -173,11 +173,20 @@ pub struct IslandState {
     /// True when the user hovers the top-middle screen edge while idle to peek at
     /// activities, clock, workspace, battery, and notifications.
     pub peek_open: bool,
-    /// Ambient status remembered for the idle peek hub (never wakes the notch on its own).
+    /// True when the user clicks the idle peek notch to expand full details & quick controls.
+    pub peek_expanded: bool,
+    /// Do Not Disturb: silently collects incoming notifications as dots without popping cards.
+    pub dnd_enabled: bool,
+    /// Night Light warm color temperature toggle (`hyprsunset`).
+    pub night_light_enabled: bool,
+    /// Ambient status remembered for the idle peek/control hub.
     pub ambient_workspace_id: i32,
     pub ambient_workspace_name: String,
     pub ambient_battery_percent: Option<u8>,
     pub ambient_battery_plugged: bool,
+    pub ambient_volume_percent: u8,
+    pub ambient_volume_muted: bool,
+    pub ambient_brightness_percent: u8,
     pub hovered: bool,
     pub pinned_expanded: bool,
     pub hovered_dot_seq: Option<u64>,
@@ -206,6 +215,15 @@ impl IslandState {
     pub fn set_ambient_battery(&mut self, percent: u8, plugged: bool) {
         self.ambient_battery_percent = Some(percent.min(100));
         self.ambient_battery_plugged = plugged;
+    }
+
+    pub fn set_ambient_audio(&mut self, percent: u8, muted: bool) {
+        self.ambient_volume_percent = percent.min(150);
+        self.ambient_volume_muted = muted;
+    }
+
+    pub fn set_ambient_brightness(&mut self, percent: u8) {
+        self.ambient_brightness_percent = percent.min(100);
     }
 
     pub fn is_expanded_detail(&self) -> bool {
@@ -308,6 +326,16 @@ impl IslandState {
     }
 
     pub fn on_osd(&mut self, ev: OsdEvent, now_ms: u64) {
+        match ev.kind {
+            OsdKind::Volume => {
+                self.ambient_volume_percent = ev.percent.min(150);
+                self.ambient_volume_muted = ev.muted;
+            }
+            OsdKind::Brightness => {
+                self.ambient_brightness_percent = ev.percent.min(100);
+            }
+            _ => {}
+        }
         self.osd = Some(OsdSlot {
             kind: ev.kind,
             percent: ev.percent,
@@ -350,6 +378,23 @@ impl IslandState {
         now_ms: u64,
     ) {
         self.next_seq = self.next_seq.wrapping_add(1);
+        if self.dnd_enabled {
+            self.collected_notifications.insert(
+                0,
+                CollectedNotification {
+                    seq: self.next_seq,
+                    app_name,
+                    app_icon,
+                    summary,
+                    body,
+                    accent_rgb,
+                },
+            );
+            if self.collected_notifications.len() > MAX_COLLECTED_DOTS {
+                self.collected_notifications.truncate(MAX_COLLECTED_DOTS);
+            }
+            return;
+        }
         let presentation = if self.has_main_activity() {
             NotificationPresentation::SideEmergence
         } else {
@@ -430,6 +475,7 @@ impl IslandState {
         self.notifications.clear();
         self.collected_notifications.clear();
         self.peek_open = false;
+        self.peek_expanded = false;
         self.pinned_expanded = false;
         self.hovered_dot_seq = None;
     }

@@ -16,7 +16,7 @@ use rivet_core::fluid::AnchorOrigin;
 use rivet_services::audio_viz::VIZ_BANDS;
 use rivet_services::lyrics::SyncedLyrics;
 use rivet_services::media::MediaCommand;
-use rivet_services::osd::{OsdEvent, OsdKind};
+use rivet_services::osd::{HubCommand, OsdEvent, OsdKind};
 use rivet_ui::fluid_surface::{LayerKeyboardPolicy, configure_layer_window};
 use std::cell::{Cell, RefCell};
 use std::f64::consts::{FRAC_PI_2, PI};
@@ -50,6 +50,13 @@ struct HitRegions {
     media_play_pause: Option<RectF>,
     media_next: Option<RectF>,
     media_progress: Option<RectF>,
+    hub_peek_toggle: Option<RectF>,
+    hub_mute_btn: Option<RectF>,
+    hub_vol_bar: Option<RectF>,
+    hub_bl_bar: Option<RectF>,
+    hub_dnd_btn: Option<RectF>,
+    hub_night_btn: Option<RectF>,
+    hub_apps_btn: Option<RectF>,
 }
 
 impl HitRegions {
@@ -61,10 +68,18 @@ impl HitRegions {
             || self.media_play_pause.is_some_and(|r| r.contains(x, y))
             || self.media_next.is_some_and(|r| r.contains(x, y))
             || self.media_progress.is_some_and(|r| r.contains(x, y))
+            || self.hub_mute_btn.is_some_and(|r| r.contains(x, y))
+            || self.hub_vol_bar.is_some_and(|r| r.contains(x, y))
+            || self.hub_bl_bar.is_some_and(|r| r.contains(x, y))
+            || self.hub_dnd_btn.is_some_and(|r| r.contains(x, y))
+            || self.hub_night_btn.is_some_and(|r| r.contains(x, y))
+            || self.hub_apps_btn.is_some_and(|r| r.contains(x, y))
+            || self.hub_peek_toggle.is_some_and(|r| r.contains(x, y))
     }
 }
 
 type MediaCmdCallback = Rc<dyn Fn(MediaCommand)>;
+type HubCmdCallback = Rc<dyn Fn(HubCommand)>;
 
 struct IslandRuntime {
     epoch: Instant,
@@ -79,6 +94,7 @@ struct IslandRuntime {
     pointer_cursor: bool,
     last_input_rects: Vec<(i32, i32, i32, i32)>,
     on_media_cmd: Option<MediaCmdCallback>,
+    on_hub_cmd: Option<HubCmdCallback>,
 }
 
 impl IslandRuntime {
@@ -137,6 +153,7 @@ impl DynamicIslandSurface {
             pointer_cursor: false,
             last_input_rects: Vec::new(),
             on_media_cmd: None,
+            on_hub_cmd: None,
         }));
 
         let rt_draw = runtime.clone();
@@ -209,6 +226,7 @@ impl DynamicIslandSurface {
                 rt.state.hovered = next_hovered;
                 if !next_hovered && rt.state.peek_open {
                     rt.state.peek_open = false;
+                    rt.state.peek_expanded = false;
                 }
                 let next_dot = rt
                     .hits
@@ -221,8 +239,9 @@ impl DynamicIslandSurface {
                 let clickable = rt.hits.is_clickable(x, y);
                 let cursor_changed = rt.pointer_cursor != clickable;
                 rt.pointer_cursor = clickable;
-                let needs_hover_redraw = rt.state.persistent_media.is_some()
-                    && rt.state.is_expanded_detail();
+                let needs_hover_redraw = (rt.state.persistent_media.is_some()
+                    && rt.state.is_expanded_detail())
+                    || (rt.state.peek_open && rt.state.peek_expanded);
                 drop(rt);
                 if cursor_changed {
                     handle
@@ -243,6 +262,7 @@ impl DynamicIslandSurface {
                 rt.pointer_xy = None;
                 rt.state.hovered = false;
                 rt.state.peek_open = false;
+                rt.state.peek_expanded = false;
                 rt.state.pinned_expanded = false;
                 rt.state.hovered_dot_seq = None;
                 let cursor_changed = rt.pointer_cursor;
@@ -256,12 +276,13 @@ impl DynamicIslandSurface {
         }
         area.add_controller(motion);
 
-        // Interactive click: collected dots, media controls, seek bar, notification cards, notch pin.
+        // Interactive click: collected dots, media controls, seek bar, hub controls, notification cards.
         let click = GestureClick::new();
         {
             let handle = surface_handle.clone();
             click.connect_pressed(move |_, _, x, y| {
                 let mut media_action: Option<(MediaCmdCallback, MediaCommand)> = None;
+                let mut hub_action: Option<(HubCmdCallback, HubCommand)> = None;
                 {
                     let mut rt = handle.runtime.borrow_mut();
                     let now_ms = rt.now_ms();
@@ -294,7 +315,45 @@ impl DynamicIslandSurface {
                     {
                         rt.state.dismiss_notification(seq, now_ms);
                     }
-                    // 4. Media controls & seekable progress bar
+                    // 4. Expanded Idle Control Hub interactive controls
+                    else if rt.hits.hub_mute_btn.is_some_and(|r| r.contains(x, y)) {
+                        rt.state.ambient_volume_muted = !rt.state.ambient_volume_muted;
+                        if let Some(cb) = rt.on_hub_cmd.clone() {
+                            hub_action = Some((cb, HubCommand::ToggleMute));
+                        }
+                    } else if let Some(bar) = rt.hits.hub_vol_bar
+                        && bar.contains(x, y)
+                    {
+                        let pct = (((x - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0) * 100.0).round() as u8;
+                        rt.state.ambient_volume_percent = pct;
+                        rt.state.ambient_volume_muted = false;
+                        if let Some(cb) = rt.on_hub_cmd.clone() {
+                            hub_action = Some((cb, HubCommand::SetVolume(pct)));
+                        }
+                    } else if let Some(bar) = rt.hits.hub_bl_bar
+                        && bar.contains(x, y)
+                    {
+                        let pct = (((x - bar.x) / bar.w.max(1.0)).clamp(0.02, 1.0) * 100.0).round() as u8;
+                        rt.state.ambient_brightness_percent = pct;
+                        if let Some(cb) = rt.on_hub_cmd.clone() {
+                            hub_action = Some((cb, HubCommand::SetBrightness(pct)));
+                        }
+                    } else if rt.hits.hub_dnd_btn.is_some_and(|r| r.contains(x, y)) {
+                        rt.state.dnd_enabled = !rt.state.dnd_enabled;
+                    } else if rt.hits.hub_night_btn.is_some_and(|r| r.contains(x, y)) {
+                        let next = !rt.state.night_light_enabled;
+                        rt.state.night_light_enabled = next;
+                        if let Some(cb) = rt.on_hub_cmd.clone() {
+                            hub_action = Some((cb, HubCommand::SetNightLight(next)));
+                        }
+                    } else if rt.hits.hub_apps_btn.is_some_and(|r| r.contains(x, y)) {
+                        rt.state.peek_open = false;
+                        rt.state.peek_expanded = false;
+                        if let Some(cb) = rt.on_hub_cmd.clone() {
+                            hub_action = Some((cb, HubCommand::OpenAppFinder));
+                        }
+                    }
+                    // 5. Media controls & seekable progress bar
                     else if rt.hits.media_prev.is_some_and(|r| r.contains(x, y)) {
                         if let Some(cb) = rt.on_media_cmd.clone() {
                             media_action = Some((cb, MediaCommand::Previous));
@@ -321,13 +380,16 @@ impl DynamicIslandSurface {
                             media_action = Some((cb, MediaCommand::SeekRatio(ratio)));
                         }
                     }
-                    // 5. Clicking the notch body toggles pinned expanded details.
-                    else if rt.hits.notch.is_some_and(|r| r.contains(x, y)) {
-                        rt.state.pinned_expanded = !rt.state.pinned_expanded;
+                    // 6. Clicking idle peek notch expands/collapses the full Control & Activity Hub!
+                    else if rt.state.peek_open && rt.hits.notch.is_some_and(|r| r.contains(x, y)) {
+                        rt.state.peek_expanded = !rt.state.peek_expanded;
                     }
                 }
 
                 if let Some((cb, cmd)) = media_action {
+                    cb(cmd);
+                }
+                if let Some((cb, cmd)) = hub_action {
                     cb(cmd);
                 }
                 handle.wake();
@@ -340,6 +402,10 @@ impl DynamicIslandSurface {
 
     pub fn set_media_command_handler(&self, handler: impl Fn(MediaCommand) + 'static) {
         self.runtime.borrow_mut().on_media_cmd = Some(Rc::new(handler));
+    }
+
+    pub fn set_hub_command_handler(&self, handler: impl Fn(HubCommand) + 'static) {
+        self.runtime.borrow_mut().on_hub_cmd = Some(Rc::new(handler));
     }
 
     pub fn on_peek_open(&self) {
@@ -358,6 +424,20 @@ impl DynamicIslandSurface {
             .borrow_mut()
             .state
             .set_ambient_battery(percent, plugged);
+    }
+
+    pub fn set_ambient_audio(&self, percent: u8, muted: bool) {
+        self.runtime
+            .borrow_mut()
+            .state
+            .set_ambient_audio(percent, muted);
+    }
+
+    pub fn set_ambient_brightness(&self, percent: u8) {
+        self.runtime
+            .borrow_mut()
+            .state
+            .set_ambient_brightness(percent);
     }
 
     pub fn on_workspace_switch(&self, id: i32, name: String) {
@@ -729,8 +809,11 @@ fn draw_notch_and_stack(
                 notch_w,
                 notch_h,
                 state,
+                frame.peek_expand,
                 dots_reserved_w,
                 content_alpha,
+                pointer_xy,
+                hits,
             );
         } else if !state.collected_notifications.is_empty() {
             draw_collected_idle_notch(
@@ -748,8 +831,10 @@ fn draw_notch_and_stack(
         // Draw collected unread notification dots neatly on the right side of the notch.
         let standalone_charging = slots == 1 && state.charging.is_some();
         if !state.collected_notifications.is_empty() && !standalone_charging {
-            let dots_cy = if state.persistent_media.is_some() && frame.media_expand > 0.35 {
-                28.0
+            let dots_cy = if (state.persistent_media.is_some() && frame.media_expand > 0.35)
+                || (state.peek_open && frame.peek_expand > 0.35)
+            {
+                24.0
             } else {
                 notch_h * 0.5
             };
@@ -1137,7 +1222,7 @@ fn draw_compact_charging_slot(
     let px = x + (w - pill_w) * 0.5;
     let py = cy - pill_h * 0.5;
 
-    // Subtle tinted battery capsule with live fill bar inside.
+    // Subtle tinted battery capsule with live fill bar + gentle color rim glow.
     cr.save().ok();
     pill_path(cr, px, py, pill_w, pill_h);
     cr.set_source_rgba(r, g, b, 0.18 * alpha);
@@ -1146,10 +1231,16 @@ fn draw_compact_charging_slot(
     cr.clip();
     let fill_w = pill_w * charge_fill.clamp(0.0, 1.0);
     cr.rectangle(px, py, fill_w, pill_h);
-    cr.set_source_rgba(r, g, b, 0.34 * alpha);
+    cr.set_source_rgba(r, g, b, 0.36 * alpha);
     let _ = cr.fill();
     cr.restore().ok();
 
+    pill_path(cr, px, py, pill_w, pill_h);
+    cr.set_source_rgba(r, g, b, 0.32 * alpha);
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+
+    draw_radial_glow(cr, px + 14.0, cy, 10.5, (r, g, b), 0.36 * alpha);
     draw_lightning_bolt(cr, px + 14.0, cy, 11.5, (r, g, b, alpha));
     draw_pango_label_centered_y(
         cr,
@@ -1656,6 +1747,33 @@ fn draw_charging_content(
     cr.close_path();
     let _ = cr.fill();
 
+    // Subtle luminous glow along the liquid wave crest.
+    if frame.charge_fill > 0.02 && frame.charge_fill < 0.99 {
+        cr.new_path();
+        for i in 0..=steps {
+            let u = i as f64 / steps as f64;
+            let py = y + u * h;
+            let wave = frame.wave_amp * (u * 2.0 * PI + frame.wave_phase).sin();
+            let px = (fill_x + wave).clamp(x - 16.0, x + w + 16.0);
+            if i == 0 {
+                cr.move_to(px, py);
+            } else {
+                cr.line_to(px, py);
+            }
+        }
+        cr.set_source_rgba(r, g, b, 0.30 * frame.notch_alpha);
+        cr.set_line_width(6.0);
+        let _ = cr.stroke_preserve();
+        cr.set_source_rgba(
+            (r + 0.35).min(1.0),
+            (g + 0.35).min(1.0),
+            (b + 0.35).min(1.0),
+            0.55 * frame.notch_alpha,
+        );
+        cr.set_line_width(1.8);
+        let _ = cr.stroke();
+    }
+
     let pill_w = (w * 0.64).min(224.0);
     let pill_h = 28.0;
     let px = x + (w - pill_w) * 0.5;
@@ -1664,6 +1782,14 @@ fn draw_charging_content(
     cr.set_source_rgba(0.0, 0.0, 0.0, 0.66 * frame.notch_alpha);
     let _ = cr.fill();
 
+    draw_radial_glow(
+        cr,
+        px + 18.0,
+        py + pill_h * 0.5,
+        12.0,
+        (r, g, b),
+        0.42 * frame.notch_alpha,
+    );
     draw_lightning_bolt(
         cr,
         px + 18.0,
@@ -1810,13 +1936,20 @@ fn draw_peek_hub_notch(
     w: f64,
     h: f64,
     state: &IslandState,
+    expand: f64,
     dots_reserved_w: f64,
     alpha: f64,
+    pointer_xy: Option<(f64, f64)>,
+    hits: &mut HitRegions,
 ) {
     if alpha <= 0.02 {
         return;
     }
-    let cy = y + h * 0.5;
+    let header_h = 48.0_f64.min(h);
+    let cy = y + header_h * 0.5;
+    if !state.peek_expanded {
+        hits.hub_peek_toggle = Some(RectF { x, y, w, h: header_h });
+    }
     let mut cursor_x = x + 12.0;
 
     // 1. Active workspace badge on far left.
@@ -1830,7 +1963,7 @@ fn draw_peek_hub_notch(
     } else {
         state.ambient_workspace_name.clone()
     };
-    draw_compact_workspace_slot(cr, cursor_x - 4.0, y, 34.0, h, ws_id, &ws_name, alpha);
+    draw_compact_workspace_slot(cr, cursor_x - 4.0, y, 34.0, header_h, ws_id, &ws_name, alpha);
     cursor_x += 36.0;
 
     // 2. Live local clock & date.
@@ -1871,11 +2004,12 @@ fn draw_peek_hub_notch(
     );
     cursor_x += 98.0;
 
-    // 3. Live battery status if available.
+    // 3. Live battery status with subtle color glow.
     if let Some(pct) = state.ambient_battery_percent {
-        draw_slot_divider(cr, cursor_x, y, h, alpha);
+        draw_slot_divider(cr, cursor_x, y, header_h, alpha);
         cursor_x += 12.0;
         let (r, g, b) = battery_color_tier(pct).rgb();
+        draw_radial_glow(cr, cursor_x + 5.0, cy, 10.0, (r, g, b), 0.34 * alpha);
         if state.ambient_battery_plugged {
             draw_lightning_bolt(cr, cursor_x + 5.0, cy, 11.5, (r, g, b, alpha));
         } else {
@@ -1900,7 +2034,7 @@ fn draw_peek_hub_notch(
     let right_limit = x + w - dots_reserved_w - 14.0;
     let rem_w = (right_limit - cursor_x).max(0.0);
     if rem_w >= 48.0 {
-        draw_slot_divider(cr, cursor_x, y, h, alpha);
+        draw_slot_divider(cr, cursor_x, y, header_h, alpha);
         let status_label = state
             .hovered_dot_seq
             .and_then(|seq| state.collected_notifications.iter().find(|c| c.seq == seq))
@@ -1908,7 +2042,13 @@ fn draw_peek_hub_notch(
             .unwrap_or_else(|| {
                 let n = state.collected_notifications.len();
                 match n {
-                    0 => "All clear".into(),
+                    0 => {
+                        if state.dnd_enabled {
+                            "DND on".into()
+                        } else {
+                            "All clear".into()
+                        }
+                    }
                     1 => "1 unread".into(),
                     _ => format!("{n} unread"),
                 }
@@ -1924,6 +2064,223 @@ fn draw_peek_hub_notch(
             (0.72, 0.72, 0.78, alpha),
         );
     }
+
+    // 5. Click-expanded interactive Control & Activity Hub drawer.
+    if expand > 0.30 {
+        let d_alpha = ((expand - 0.30) / 0.70).clamp(0.0, 1.0) * alpha;
+        let inner_x = x + 16.0;
+        let inner_w = (w - 32.0).max(120.0);
+
+        // Hairline separator below header row.
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.10 * d_alpha);
+        cr.set_line_width(1.0);
+        cr.move_to(inner_x, y + header_h + 0.5);
+        cr.line_to(inner_x + inner_w, y + header_h + 0.5);
+        let _ = cr.stroke();
+
+        // Row A: Volume slider (clickable mute icon + clickable bar).
+        let vol_cy = y + header_h + 24.0;
+        let mute_rect = RectF {
+            x: inner_x - 4.0,
+            y: vol_cy - 13.0,
+            w: 26.0,
+            h: 26.0,
+        };
+        hits.hub_mute_btn = Some(mute_rect);
+        draw_speaker_icon(
+            cr,
+            inner_x + 9.0,
+            vol_cy,
+            state.ambient_volume_muted,
+            state.ambient_volume_percent,
+            d_alpha,
+        );
+
+        let bar_x = inner_x + 30.0;
+        let pct_w = 40.0;
+        let bar_w = (inner_w - 30.0 - pct_w - 8.0).max(60.0);
+        let vol_hit = RectF {
+            x: bar_x,
+            y: vol_cy - 11.0,
+            w: bar_w,
+            h: 22.0,
+        };
+        hits.hub_vol_bar = Some(vol_hit);
+        let vol_hov = pointer_xy.is_some_and(|(px, py)| vol_hit.contains(px, py));
+        let bar_h = if vol_hov { 7.0 } else { 5.5 };
+        pill_path(cr, bar_x, vol_cy - bar_h * 0.5, bar_w, bar_h);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.16 * d_alpha);
+        let _ = cr.fill();
+        if !state.ambient_volume_muted && state.ambient_volume_percent > 0 {
+            let ratio = (state.ambient_volume_percent as f64 / 100.0).clamp(0.0, 1.0);
+            let fw = (bar_w * ratio).max(bar_h);
+            pill_path(cr, bar_x, vol_cy - bar_h * 0.5, fw, bar_h);
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.94 * d_alpha);
+            let _ = cr.fill();
+        }
+        let vol_label = if state.ambient_volume_muted {
+            "Muted".into()
+        } else {
+            format!("{}%", state.ambient_volume_percent)
+        };
+        draw_pango_label_centered_y(
+            cr,
+            &vol_label,
+            inner_x + inner_w - pct_w,
+            vol_cy,
+            pct_w,
+            "Inter Medium 8.5",
+            pango::Alignment::Right,
+            if state.ambient_volume_muted {
+                (1.0, 0.271, 0.227, d_alpha)
+            } else {
+                (0.76, 0.76, 0.82, d_alpha)
+            },
+        );
+
+        // Row B: Brightness slider.
+        let bl_cy = vol_cy + 30.0;
+        draw_sun_icon(cr, inner_x + 9.0, bl_cy, d_alpha);
+        let bl_hit = RectF {
+            x: bar_x,
+            y: bl_cy - 11.0,
+            w: bar_w,
+            h: 22.0,
+        };
+        hits.hub_bl_bar = Some(bl_hit);
+        let bl_hov = pointer_xy.is_some_and(|(px, py)| bl_hit.contains(px, py));
+        let bl_bar_h = if bl_hov { 7.0 } else { 5.5 };
+        pill_path(cr, bar_x, bl_cy - bl_bar_h * 0.5, bar_w, bl_bar_h);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.16 * d_alpha);
+        let _ = cr.fill();
+        if state.ambient_brightness_percent > 0 {
+            let ratio = (state.ambient_brightness_percent as f64 / 100.0).clamp(0.0, 1.0);
+            let fw = (bar_w * ratio).max(bl_bar_h);
+            pill_path(cr, bar_x, bl_cy - bl_bar_h * 0.5, fw, bl_bar_h);
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.94 * d_alpha);
+            let _ = cr.fill();
+        }
+        draw_pango_label_centered_y(
+            cr,
+            &format!("{}%", state.ambient_brightness_percent),
+            inner_x + inner_w - pct_w,
+            bl_cy,
+            pct_w,
+            "Inter Medium 8.5",
+            pango::Alignment::Right,
+            (0.76, 0.76, 0.82, d_alpha),
+        );
+
+        // Row C: Quick action pills (Do Not Disturb | Night Light | Apps).
+        let btn_y = (h - 42.0).max(bl_cy + 22.0);
+        let btn_h = 28.0;
+        let gap = 8.0;
+        let btn_w = (inner_w - gap * 2.0) / 3.0;
+
+        let dnd_rect = RectF {
+            x: inner_x,
+            y: btn_y,
+            w: btn_w,
+            h: btn_h,
+        };
+        let night_rect = RectF {
+            x: inner_x + btn_w + gap,
+            y: btn_y,
+            w: btn_w,
+            h: btn_h,
+        };
+        let apps_rect = RectF {
+            x: inner_x + (btn_w + gap) * 2.0,
+            y: btn_y,
+            w: btn_w,
+            h: btn_h,
+        };
+        hits.hub_dnd_btn = Some(dnd_rect);
+        hits.hub_night_btn = Some(night_rect);
+        hits.hub_apps_btn = Some(apps_rect);
+
+        draw_hub_action_pill(
+            cr,
+            dnd_rect,
+            "Do Not Disturb",
+            state.dnd_enabled,
+            (1.0, 1.0, 1.0),
+            pointer_xy.is_some_and(|(px, py)| dnd_rect.contains(px, py)),
+            d_alpha,
+        );
+        draw_hub_action_pill(
+            cr,
+            night_rect,
+            "Night Light",
+            state.night_light_enabled,
+            (1.0, 0.624, 0.039),
+            pointer_xy.is_some_and(|(px, py)| night_rect.contains(px, py)),
+            d_alpha,
+        );
+        draw_hub_action_pill(
+            cr,
+            apps_rect,
+            "Apps",
+            false,
+            (1.0, 1.0, 1.0),
+            pointer_xy.is_some_and(|(px, py)| apps_rect.contains(px, py)),
+            d_alpha,
+        );
+    }
+}
+
+fn draw_hub_action_pill(
+    cr: &cairo::Context,
+    rect: RectF,
+    label: &str,
+    active: bool,
+    active_rgb: (f64, f64, f64),
+    hovered: bool,
+    alpha: f64,
+) {
+    rounded_rect_path(cr, rect.x, rect.y, rect.w, rect.h, 10.0);
+    if active {
+        cr.set_source_rgba(active_rgb.0, active_rgb.1, active_rgb.2, 0.92 * alpha);
+    } else {
+        cr.set_source_rgba(1.0, 1.0, 1.0, (if hovered { 0.18 } else { 0.10 }) * alpha);
+    }
+    let _ = cr.fill();
+
+    let text_rgba = if active {
+        (0.0, 0.0, 0.0, alpha)
+    } else {
+        (0.94, 0.94, 0.97, alpha)
+    };
+    draw_pango_label_centered_y(
+        cr,
+        label,
+        rect.x + 4.0,
+        rect.y + rect.h * 0.5,
+        (rect.w - 8.0).max(20.0),
+        "Inter SemiBold 8.5",
+        pango::Alignment::Center,
+        text_rgba,
+    );
+}
+
+fn draw_radial_glow(
+    cr: &cairo::Context,
+    cx: f64,
+    cy: f64,
+    radius: f64,
+    rgb: (f64, f64, f64),
+    peak_alpha: f64,
+) {
+    if peak_alpha <= 0.01 {
+        return;
+    }
+    let grad = cairo::RadialGradient::new(cx, cy, 0.0, cx, cy, radius);
+    grad.add_color_stop_rgba(0.0, rgb.0, rgb.1, rgb.2, peak_alpha);
+    grad.add_color_stop_rgba(0.55, rgb.0, rgb.1, rgb.2, peak_alpha * 0.38);
+    grad.add_color_stop_rgba(1.0, rgb.0, rgb.1, rgb.2, 0.0);
+    let _ = cr.set_source(&grad);
+    cr.arc(cx, cy, radius, 0.0, 2.0 * PI);
+    let _ = cr.fill();
 }
 
 thread_local! {
