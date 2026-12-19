@@ -645,13 +645,25 @@ fn draw_system_controls(
         return;
     }
 
+    let (accent, dark_ink) = resolve_wallpaper_accent(model.accent_rgb);
+    let surface_base = (
+        0.075 + accent.0 * 0.045,
+        0.075 + accent.1 * 0.045,
+        0.085 + accent.2 * 0.045,
+    );
+    let surface_hover = (
+        0.125 + accent.0 * 0.065,
+        0.125 + accent.1 * 0.065,
+        0.135 + accent.2 * 0.065,
+    );
+
     let px = (view_w - PANEL_W).round();
     let py = (view_h - PANEL_H).round();
     let pad = 14.0;
     let inner_x = px + pad;
     let inner_w = PANEL_W - pad * 2.0; // 288 px
 
-    // 2. 2×2 Quick Toggle Grid (Matte #141416 inactive -> Crisp solid #F4F4F6 active, zero borders).
+    // 2. 2×2 Quick Toggle Grid (Matte wallpaper-tinted dark -> Solid wallpaper accent when active).
     let gap = 8.0;
     let tile_w = ((inner_w - gap) * 0.5).floor(); // 140 px
     let tile_h = 56.0;
@@ -669,6 +681,10 @@ fn draw_system_controls(
         "Wi-Fi",
         wifi_sub,
         model.wifi_enabled,
+        accent,
+        dark_ink,
+        surface_base,
+        surface_hover,
         alpha,
         pointer_xy,
         HitTarget::Wifi,
@@ -687,6 +703,10 @@ fn draw_system_controls(
         "Bluetooth",
         bt_sub,
         model.bt_enabled,
+        accent,
+        dark_ink,
+        surface_base,
+        surface_hover,
         alpha,
         pointer_xy,
         HitTarget::Bluetooth,
@@ -700,6 +720,10 @@ fn draw_system_controls(
         "Night Light",
         if model.night_light { "4200K" } else { "Off" },
         model.night_light,
+        accent,
+        dark_ink,
+        surface_base,
+        surface_hover,
         alpha,
         pointer_xy,
         HitTarget::NightLight,
@@ -713,6 +737,10 @@ fn draw_system_controls(
         "Window",
         if model.active_floating { "Floating" } else { "Tiled" },
         model.active_floating,
+        accent,
+        dark_ink,
+        surface_base,
+        surface_hover,
         alpha,
         pointer_xy,
         HitTarget::Floating,
@@ -720,7 +748,7 @@ fn draw_system_controls(
         draw_layout_icon,
     );
 
-    // 3. Two Tactile Full-Capsule Sliders (Volume & Brightness — clean solid fill, zero text clutter).
+    // 3. Two Tactile Full-Capsule Sliders filled with the active wallpaper accent.
     let slider_h = 38.0;
     let vol_y = row2_y + tile_h + 12.0;
     let bright_y = vol_y + slider_h + 8.0;
@@ -738,6 +766,10 @@ fn draw_system_controls(
         } else {
             model.volume_percent as f64 / 100.0
         },
+        accent,
+        dark_ink,
+        surface_base,
+        surface_hover,
         alpha,
         pointer_xy,
         Some(HitTarget::VolumeMute),
@@ -751,6 +783,10 @@ fn draw_system_controls(
         RectF { x: inner_x, y: bright_y, w: inner_w, h: slider_h },
         format!("{}%", model.brightness_percent),
         model.brightness_percent as f64 / 100.0,
+        accent,
+        dark_ink,
+        surface_base,
+        surface_hover,
         alpha,
         pointer_xy,
         None,
@@ -767,7 +803,7 @@ fn draw_system_controls(
         let bat_w = inner_w - pwr_w - 8.0;
         let bat_rect = RectF { x: inner_x, y: footer_y, w: bat_w, h: footer_h };
         rounded_rect_path(cr, bat_rect.x, bat_rect.y, bat_rect.w, bat_rect.h, 19.0);
-        cr.set_source_rgba(0.08, 0.08, 0.09, alpha);
+        cr.set_source_rgba(surface_base.0, surface_base.1, surface_base.2, alpha);
         let _ = cr.fill();
 
         let bat_rgb = model.battery_color();
@@ -799,7 +835,7 @@ fn draw_system_controls(
                 110.0,
                 "Inter Medium 8.5",
                 pango::Alignment::Left,
-                (0.55, 0.55, 0.60, alpha),
+                (0.58, 0.60, 0.66, alpha),
             );
         }
 
@@ -812,11 +848,8 @@ fn draw_system_controls(
         hits.targets.push((HitTarget::PowerToggle, pwr_rect));
         let pwr_hov = pointer_xy.is_some_and(|(mx, my)| pwr_rect.contains(mx, my));
         rounded_rect_path(cr, pwr_rect.x, pwr_rect.y, pwr_rect.w, pwr_rect.h, 19.0);
-        if pwr_hov {
-            cr.set_source_rgba(0.16, 0.16, 0.18, alpha);
-        } else {
-            cr.set_source_rgba(0.08, 0.08, 0.09, alpha);
-        }
+        let bg = if pwr_hov { surface_hover } else { surface_base };
+        cr.set_source_rgba(bg.0, bg.1, bg.2, alpha);
         let _ = cr.fill();
         draw_power_icon(
             cr,
@@ -844,10 +877,9 @@ fn draw_system_controls(
             rounded_rect_path(cr, rect.x, rect.y, rect.w, rect.h, 19.0);
             if armed {
                 cr.set_source_rgba(1.0, 0.27, 0.23, (if hov { 1.0 } else { 0.90 }) * alpha);
-            } else if hov {
-                cr.set_source_rgba(0.18, 0.18, 0.21, alpha);
             } else {
-                cr.set_source_rgba(0.08, 0.08, 0.09, alpha);
+                let bg = if hov { surface_hover } else { surface_base };
+                cr.set_source_rgba(bg.0, bg.1, bg.2, alpha);
             }
             let _ = cr.fill();
             draw_pango_text(
@@ -874,11 +906,8 @@ fn draw_system_controls(
             cancel_rect.h,
             19.0,
         );
-        if cancel_hov {
-            cr.set_source_rgba(0.18, 0.18, 0.21, alpha);
-        } else {
-            cr.set_source_rgba(0.08, 0.08, 0.09, alpha);
-        }
+        let bg = if cancel_hov { surface_hover } else { surface_base };
+        cr.set_source_rgba(bg.0, bg.1, bg.2, alpha);
         let _ = cr.fill();
         draw_pango_text(
             cr,
@@ -895,6 +924,25 @@ fn draw_system_controls(
     cr.restore().ok();
 }
 
+fn resolve_wallpaper_accent(rgb: (f64, f64, f64)) -> ((f64, f64, f64), bool) {
+    let (mut r, mut g, mut b) = (
+        rgb.0.clamp(0.0, 1.0),
+        rgb.1.clamp(0.0, 1.0),
+        rgb.2.clamp(0.0, 1.0),
+    );
+    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    // Gently lift very dark wallpaper colors so solid pills pop cleanly on #000000 AMOLED
+    // while preserving the exact wallpaper hue.
+    if luma < 0.34 {
+        let lift = (0.36 / luma.max(0.08)).min(1.85);
+        r = (r * lift).min(1.0);
+        g = (g * lift).min(1.0);
+        b = (b * lift).min(1.0);
+    }
+    let final_luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    ((r, g, b), final_luma > 0.58)
+}
+
 type IconDrawer = fn(&cairo::Context, f64, f64, (f64, f64, f64, f64));
 
 #[allow(clippy::too_many_arguments)]
@@ -904,6 +952,10 @@ fn draw_toggle_tile(
     title: &str,
     subtitle: &str,
     active: bool,
+    accent: (f64, f64, f64),
+    dark_ink: bool,
+    surface_base: (f64, f64, f64),
+    surface_hover: (f64, f64, f64),
     alpha: f64,
     pointer_xy: Option<(f64, f64)>,
     target: HitTarget,
@@ -915,15 +967,16 @@ fn draw_toggle_tile(
 
     rounded_rect_path(cr, rect.x, rect.y, rect.w, rect.h, 16.0);
     if active {
-        if hovered {
-            cr.set_source_rgba(1.0, 1.0, 1.0, alpha);
-        } else {
-            cr.set_source_rgba(0.95, 0.95, 0.97, alpha);
-        }
-    } else if hovered {
-        cr.set_source_rgba(0.13, 0.13, 0.15, alpha);
+        let boost = if hovered { 1.08 } else { 1.0 };
+        cr.set_source_rgba(
+            (accent.0 * boost).min(1.0),
+            (accent.1 * boost).min(1.0),
+            (accent.2 * boost).min(1.0),
+            alpha,
+        );
     } else {
-        cr.set_source_rgba(0.08, 0.08, 0.09, alpha);
+        let bg = if hovered { surface_hover } else { surface_base };
+        cr.set_source_rgba(bg.0, bg.1, bg.2, alpha);
     }
     let _ = cr.fill();
 
@@ -932,14 +985,22 @@ fn draw_toggle_tile(
     let badge_cy = (rect.y + rect.h * 0.5).round();
     cr.arc(badge_cx, badge_cy, 15.0, 0.0, 2.0 * PI);
     if active {
-        cr.set_source_rgba(0.0, 0.0, 0.0, 0.08 * alpha);
+        if dark_ink {
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.10 * alpha);
+        } else {
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.14 * alpha);
+        }
     } else {
         cr.set_source_rgba(1.0, 1.0, 1.0, 0.06 * alpha);
     }
     let _ = cr.fill();
 
     let icon_rgba = if active {
-        (0.04, 0.04, 0.05, alpha)
+        if dark_ink {
+            (0.04, 0.04, 0.05, alpha)
+        } else {
+            (0.98, 0.98, 1.0, alpha)
+        }
     } else {
         (0.88, 0.88, 0.92, alpha)
     };
@@ -954,7 +1015,11 @@ fn draw_toggle_tile(
         "Inter SemiBold 9",
         pango::Alignment::Left,
         if active {
-            (0.04, 0.04, 0.05, alpha)
+            if dark_ink {
+                (0.04, 0.04, 0.05, alpha)
+            } else {
+                (0.98, 0.98, 1.0, alpha)
+            }
         } else {
             (0.95, 0.95, 0.97, alpha)
         },
@@ -968,7 +1033,11 @@ fn draw_toggle_tile(
         "Inter Medium 8",
         pango::Alignment::Left,
         if active {
-            (0.32, 0.32, 0.36, alpha)
+            if dark_ink {
+                (0.18, 0.18, 0.22, alpha)
+            } else {
+                (0.86, 0.88, 0.92, 0.85 * alpha)
+            }
         } else {
             (0.54, 0.54, 0.60, alpha)
         },
@@ -981,6 +1050,10 @@ fn draw_slider_pill<F>(
     rect: RectF,
     value_text: String,
     fraction: f64,
+    accent: (f64, f64, f64),
+    dark_ink: bool,
+    surface_base: (f64, f64, f64),
+    surface_hover: (f64, f64, f64),
     alpha: f64,
     pointer_xy: Option<(f64, f64)>,
     icon_target: Option<HitTarget>,
@@ -1019,15 +1092,12 @@ fn draw_slider_pill<F>(
     let hovered = pointer_xy.is_some_and(|(mx, my)| rect.contains(mx, my));
     cr.save().ok();
     rounded_rect_path(cr, rect.x, rect.y, rect.w, rect.h, radius);
-    if hovered {
-        cr.set_source_rgba(0.13, 0.13, 0.15, alpha);
-    } else {
-        cr.set_source_rgba(0.08, 0.08, 0.09, alpha);
-    }
+    let bg = if hovered { surface_hover } else { surface_base };
+    cr.set_source_rgba(bg.0, bg.1, bg.2, alpha);
     let _ = cr.fill_preserve();
     cr.clip();
 
-    // Crisp solid off-white capsule fill.
+    // Solid wallpaper accent capsule fill.
     let frac = fraction.clamp(0.0, 1.0);
     let fill_w = if frac > 0.005 {
         (rect.h + (rect.w - rect.h) * frac).round()
@@ -1036,25 +1106,27 @@ fn draw_slider_pill<F>(
     };
     if fill_w > 1.0 {
         rounded_rect_path(cr, rect.x, rect.y, fill_w, rect.h, radius);
-        cr.set_source_rgba(0.95, 0.95, 0.97, alpha);
+        cr.set_source_rgba(accent.0, accent.1, accent.2, alpha);
         let _ = cr.fill();
     }
 
-    // Icon flips smoothly between black (on white fill) and off-white (on dark track).
     let icon_on_fill = fill_w >= rect.h * 0.7;
-    let icon_rgba = if icon_on_fill {
+    let icon_rgba = if icon_on_fill && dark_ink {
         (0.04, 0.04, 0.05, alpha)
+    } else if icon_on_fill {
+        (0.98, 0.98, 1.0, alpha)
     } else {
         (0.90, 0.90, 0.94, alpha)
     };
     draw_icon(cr, rect.x + radius, rect.y + radius, icon_rgba);
 
-    // Percentage flips smoothly when the white fill crosses under the right readout.
     let val_on_fill = fill_w >= rect.w - 38.0;
-    let val_rgba = if val_on_fill {
+    let val_rgba = if val_on_fill && dark_ink {
         (0.06, 0.06, 0.08, alpha)
+    } else if val_on_fill {
+        (0.98, 0.98, 1.0, alpha)
     } else {
-        (0.72, 0.72, 0.78, alpha)
+        (0.74, 0.76, 0.82, alpha)
     };
     draw_pango_text(
         cr,
