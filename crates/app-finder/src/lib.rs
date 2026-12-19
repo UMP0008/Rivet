@@ -105,6 +105,45 @@ pub fn build_display_sections<'a>(
     sections
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct LifecycleGuard {
+    closing: bool,
+    generation: u64,
+}
+
+impl LifecycleGuard {
+    fn begin_open(&mut self) {
+        self.closing = false;
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    fn begin_close(&mut self) -> Option<u64> {
+        if self.closing {
+            return None;
+        }
+        self.closing = true;
+        self.generation = self.generation.wrapping_add(1);
+        Some(self.generation)
+    }
+
+    fn should_finish_close(&self, token: u64) -> bool {
+        self.closing && self.generation == token
+    }
+
+    fn finish_close(&mut self, token: u64) -> bool {
+        if self.should_finish_close(token) {
+            self.closing = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn is_closing(&self) -> bool {
+        self.closing
+    }
+}
+
 type OpenFn = Rc<dyn Fn(OpenTriggerSource, Option<&gdk::Monitor>)>;
 
 #[derive(Clone)]
@@ -113,7 +152,7 @@ pub struct AppFinderSurface {
     fluid: FluidWidget,
     open_fn: OpenFn,
     close_fn: Rc<dyn Fn()>,
-    closing: Rc<Cell<bool>>,
+    lifecycle: Rc<RefCell<LifecycleGuard>>,
 }
 
 impl AppFinderSurface {
@@ -126,7 +165,7 @@ impl AppFinderSurface {
 
         let apps = Rc::new(desktop::load_applications());
         let state = Rc::new(RefCell::new(FinderState::load()));
-        let closing = Rc::new(Cell::new(false));
+        let lifecycle = Rc::new(RefCell::new(LifecycleGuard::default()));
         let needs_refresh = Rc::new(Cell::new(true));
         let auto_retract_on_leave = Rc::new(Cell::new(false));
         let leave_generation = Rc::new(Cell::new(0u64));
@@ -205,23 +244,24 @@ impl AppFinderSurface {
         let close_fn: Rc<dyn Fn()> = {
             let fluid = fluid.clone();
             let window = window.clone();
-            let closing = closing.clone();
+            let lifecycle = lifecycle.clone();
             let backdrop = backdrop.clone();
             let auto_retract = auto_retract_on_leave.clone();
             let leave_gen = leave_generation.clone();
             Rc::new(move || {
-                if closing.replace(true) {
+                let Some(close_token) = lifecycle.borrow_mut().begin_close() else {
                     return;
-                }
+                };
                 auto_retract.set(false);
                 leave_gen.set(leave_gen.get().wrapping_add(1));
                 backdrop.hide();
                 let win = window.clone();
-                let closing_done = closing.clone();
+                let lifecycle_done = lifecycle.clone();
                 fluid.close(move || {
                     glib::idle_add_local_once(move || {
-                        win.set_visible(false);
-                        closing_done.set(false);
+                        if lifecycle_done.borrow_mut().finish_close(close_token) {
+                            win.set_visible(false);
+                        }
                     });
                 });
             })
@@ -233,14 +273,14 @@ impl AppFinderSurface {
             let inner = inner.clone();
             let search = search.clone();
             let refresh_ctx = refresh_ctx.clone();
-            let closing = closing.clone();
+            let lifecycle = lifecycle.clone();
             let needs_refresh = needs_refresh.clone();
             let backdrop = backdrop.clone();
             let close_for_backdrop = close_fn.clone();
             let auto_retract = auto_retract_on_leave.clone();
             let leave_gen = leave_generation.clone();
             Rc::new(move |source, monitor| {
-                closing.set(false);
+                lifecycle.borrow_mut().begin_open();
                 auto_retract.set(source == OpenTriggerSource::EdgeDwell);
                 leave_gen.set(leave_gen.get().wrapping_add(1));
                 inner.set_opacity(0.0);
@@ -308,7 +348,7 @@ impl AppFinderSurface {
                 }
             });
         });
-        inner.add_controller(motion);
+        window.add_controller(motion);
 
         let apps_for_activate = apps.clone();
         let state_for_activate = state.clone();
@@ -377,7 +417,7 @@ impl AppFinderSurface {
             fluid,
             open_fn,
             close_fn,
-            closing,
+            lifecycle,
         }
     }
 
@@ -398,7 +438,7 @@ impl AppFinderSurface {
     }
 
     pub fn is_open(&self) -> bool {
-        self.window.is_visible() && !self.closing.get()
+        self.window.is_visible() && !self.lifecycle.borrow().is_closing()
     }
 
     pub fn reload_config(&self, cfg: &DotsConfig) {
@@ -694,6 +734,16 @@ mod tests {
         assert_eq!(sections[1].title, Some("Recent"));
         assert!(!sections[1].items.iter().any(|i| i.is_fav));
         assert_eq!(sections[2].title, Some("All"));
+    }
+
+    #[test]
+    fn stale_close_token_does_not_hide_reopened_window() {
+        let mut lifecycle = LifecycleGuard::default();
+        let close_token = lifecycle.begin_close().expect("first close allowed");
+        assert!(lifecycle.begin_close().is_none());
+        // Re-open arrives before idle callback fires.
+        lifecycle.begin_open();
+        assert!(!lifecycle.should_finish_close(close_token));
     }
 
     #[test]

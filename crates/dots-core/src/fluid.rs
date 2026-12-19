@@ -77,6 +77,7 @@ impl Spring {
 pub struct FluidContour {
     spec: FluidSpec,
     mode: ContourMode,
+    active_anim: AnimationMode,
     elapsed: f64,
     last_frame_us: Option<i64>,
     width: Spring,
@@ -93,6 +94,7 @@ impl FluidContour {
         Self {
             spec,
             mode: ContourMode::IdleHidden,
+            active_anim: AnimationMode::Full,
             elapsed: 0.0,
             last_frame_us: None,
             width: Spring::new(0.0),
@@ -118,6 +120,7 @@ impl FluidContour {
     }
 
     pub fn start_open(&mut self, anim: AnimationMode) {
+        self.active_anim = anim;
         self.elapsed = 0.0;
         self.last_frame_us = None;
         match anim {
@@ -146,6 +149,7 @@ impl FluidContour {
     }
 
     pub fn start_close(&mut self, anim: AnimationMode) {
+        self.active_anim = anim;
         self.elapsed = 0.0;
         self.last_frame_us = None;
         match anim {
@@ -185,7 +189,7 @@ impl FluidContour {
             ContourMode::IdleOpen => 1.0,
             ContourMode::IdleHidden => 0.0,
             ContourMode::Opening => {
-                if self.reduced_alpha > 0.0 && self.wave_amp == 0.0 && self.width.vel == 0.0 {
+                if self.active_anim == AnimationMode::Reduced {
                     return self.reduced_alpha.clamp(0.0, 1.0);
                 }
                 let coverage =
@@ -193,7 +197,7 @@ impl FluidContour {
                 ((coverage - 0.72) / 0.28).clamp(0.0, 1.0)
             }
             ContourMode::Closing => {
-                if self.wave_amp == 0.0 && self.width.vel == 0.0 && self.height.vel == 0.0 {
+                if self.active_anim == AnimationMode::Reduced {
                     return self.reduced_alpha.clamp(0.0, 1.0);
                 }
                 let coverage =
@@ -286,6 +290,7 @@ impl FluidContour {
                     self.radius = Spring::new(target_r);
                     self.wave_amp = 0.0;
                     self.ripple_bias = 0.0;
+                    self.reduced_alpha = 1.0;
                     self.mode = ContourMode::IdleOpen;
                     return false;
                 }
@@ -303,6 +308,7 @@ impl FluidContour {
                     self.height = Spring::new(0.0);
                     self.wave_amp = 0.0;
                     self.ripple_bias = 0.0;
+                    self.reduced_alpha = 0.0;
                     self.mode = ContourMode::IdleHidden;
                     return false;
                 }
@@ -535,6 +541,29 @@ mod tests {
         c.tick(1_066_667, AnimationMode::Full);
         let (w_after, h_after) = c.current_size();
         assert!(w_after > 10.0 && h_after > 10.0);
+    }
+
+    #[test]
+    fn reduced_mode_frame_zero_content_opacity_is_zero_and_wave_is_zero() {
+        let mut c = FluidContour::new(FluidSpec::bottom_left(372.0, 504.0, 24.0));
+        c.start_open(AnimationMode::Reduced);
+        assert_eq!(c.surface_alpha(AnimationMode::Reduced), 0.0);
+        assert_eq!(c.content_opacity(), 0.0);
+    }
+
+    #[test]
+    fn full_to_reduced_reload_keeps_open_background_visible() {
+        let mut c = FluidContour::new(FluidSpec::bottom_left(372.0, 504.0, 24.0));
+        c.start_open(AnimationMode::Full);
+        let mut t = 0;
+        for _ in 0..200 {
+            t += 16_000;
+            if !c.tick(t, AnimationMode::Full) {
+                break;
+            }
+        }
+        assert_eq!(c.mode(), ContourMode::IdleOpen);
+        assert!((c.surface_alpha(AnimationMode::Reduced) - 1.0).abs() < 1e-9);
     }
 
     #[test]
