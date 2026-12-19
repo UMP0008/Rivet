@@ -213,14 +213,27 @@ impl WallpaperSwitcherSurface {
         let token = self.generation.get();
         let gen_ref = self.generation.clone();
         let win = self.window.clone();
+        let this = self.clone();
         self.fluid.close(move || {
             if gen_ref.get() == token {
                 let w = win.clone();
+                let t = this.clone();
                 glib::idle_add_local_once(move || {
                     w.set_visible(false);
+                    // Free all decoded Pixbuf thumbnails & GTK child textures when closed to minimize idle RAM.
+                    t.release_thumbnails();
                 });
             }
         });
+    }
+
+    fn release_thumbnails(&self) {
+        clear_box(&self.featured_box);
+        clear_box(&self.gallery_box);
+        let mut rt = self.runtime.borrow_mut();
+        for item in &mut rt.items {
+            item.thumb = None;
+        }
     }
 
     pub fn reload_config(&self, cfg: &RivetConfig) {
@@ -228,8 +241,20 @@ impl WallpaperSwitcherSurface {
     }
 
     fn ensure_loaded(&self) {
-        if self.runtime.borrow().loaded_once || self.loading.replace(true) {
+        if self.runtime.borrow().loaded_once {
+            // Rehydrate thumbnails from disk cache if they were freed on previous close.
+            {
+                let mut rt = self.runtime.borrow_mut();
+                for item in &mut rt.items {
+                    if item.thumb.is_none() {
+                        item.thumb = load_cached_thumbnail(&item.entry.path);
+                    }
+                }
+            }
             self.rebuild_ui();
+            return;
+        }
+        if self.loading.replace(true) {
             return;
         }
         self.count_label.set_text("Scanning…");

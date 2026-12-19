@@ -83,13 +83,16 @@ impl IconAccentCache {
             return entry.clone();
         }
 
-        let pixbuf = load_app_icon_pixbuf(app_icon, app_name, 48);
+        let pixbuf = load_app_icon_pixbuf(app_icon, app_name, 40);
         let accent_rgb = pixbuf
             .as_ref()
             .and_then(sample_pixbuf_rgb)
             .unwrap_or_else(|| fallback_palette_rgb(app_name));
 
         let resolved = ResolvedAppIcon { accent_rgb, pixbuf };
+        if self.cache.len() >= 32 {
+            self.cache.clear();
+        }
         self.cache.insert(key, resolved.clone());
         resolved
     }
@@ -99,8 +102,8 @@ impl IconAccentCache {
             return cached.clone();
         }
         let raw = path.strip_prefix("file://").unwrap_or(path);
-        let pb = Pixbuf::from_file_at_scale(raw, 96, 96, true).ok();
-        if self.art_cache.len() > 24 {
+        let pb = Pixbuf::from_file_at_scale(raw, 64, 64, true).ok();
+        if self.art_cache.len() >= 4 {
             self.art_cache.clear();
         }
         self.art_cache.insert(path.to_string(), pb.clone());

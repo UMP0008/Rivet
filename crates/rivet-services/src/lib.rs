@@ -1,5 +1,6 @@
 pub mod audio_viz;
 pub mod compositor;
+pub mod connectivity;
 pub mod desktop;
 pub mod ipc_bus;
 pub mod lyrics;

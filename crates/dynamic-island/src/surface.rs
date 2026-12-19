@@ -2495,6 +2495,8 @@ fn draw_osd_content(
         OsdKind::MediaPrev => draw_skip_icon(cr, icon_cx, cy, false, alpha),
         OsdKind::MediaForward => draw_seek_icon(cr, icon_cx, cy, true, alpha),
         OsdKind::MediaRewind => draw_seek_icon(cr, icon_cx, cy, false, alpha),
+        OsdKind::Wifi => draw_wifi_icon(cr, icon_cx, cy, !muted, alpha),
+        OsdKind::Bluetooth => draw_bluetooth_icon(cr, icon_cx, cy, !muted, alpha),
     }
 
     match kind {
@@ -2544,7 +2546,9 @@ fn draw_osd_content(
         | OsdKind::MediaNext
         | OsdKind::MediaPrev
         | OsdKind::MediaForward
-        | OsdKind::MediaRewind => {
+        | OsdKind::MediaRewind
+        | OsdKind::Wifi
+        | OsdKind::Bluetooth => {
             let text_rgba = if muted && kind == OsdKind::MicMute {
                 (1.0, 0.271, 0.227, alpha)
             } else {
@@ -2747,4 +2751,50 @@ fn draw_seek_icon(cr: &cairo::Context, cx: f64, cy: f64, forward: bool, alpha: f
         cr.close_path();
         let _ = cr.fill();
     }
+}
+
+fn draw_wifi_icon(cr: &cairo::Context, cx: f64, cy: f64, connected: bool, alpha: f64) {
+    let color = if connected {
+        (0.196, 0.843, 0.294, alpha)
+    } else {
+        (0.62, 0.62, 0.68, alpha)
+    };
+    cr.set_source_rgba(color.0, color.1, color.2, color.3);
+    let base_y = cy + 5.2;
+    cr.arc(cx, base_y, 1.7, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+
+    cr.set_line_width(1.6);
+    cr.set_line_cap(cairo::LineCap::Round);
+    for r in [4.8, 8.2, 11.4] {
+        cr.new_path();
+        cr.arc(cx, base_y, r, -2.35, -0.79);
+        let _ = cr.stroke();
+    }
+    if !connected {
+        cr.set_source_rgba(1.0, 0.271, 0.227, alpha);
+        cr.move_to(cx - 7.0, cy - 6.0);
+        cr.line_to(cx + 7.0, cy + 6.0);
+        let _ = cr.stroke();
+    }
+}
+
+fn draw_bluetooth_icon(cr: &cairo::Context, cx: f64, cy: f64, connected: bool, alpha: f64) {
+    let color = if connected {
+        (0.039, 0.518, 1.0, alpha)
+    } else {
+        (0.62, 0.62, 0.68, alpha)
+    };
+    cr.set_source_rgba(color.0, color.1, color.2, color.3);
+    cr.set_line_width(1.6);
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_join(cairo::LineJoin::Round);
+    cr.new_path();
+    cr.move_to(cx - 4.0, cy - 3.6);
+    cr.line_to(cx + 4.0, cy + 3.4);
+    cr.line_to(cx, cy + 6.8);
+    cr.line_to(cx, cy - 6.8);
+    cr.line_to(cx + 4.0, cy - 3.4);
+    cr.line_to(cx - 4.0, cy + 3.6);
+    let _ = cr.stroke();
 }

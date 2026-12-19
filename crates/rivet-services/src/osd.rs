@@ -19,6 +19,8 @@ pub enum OsdKind {
     MediaPrev,
     MediaForward,
     MediaRewind,
+    Wifi,
+    Bluetooth,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

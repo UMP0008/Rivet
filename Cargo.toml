@@ -25,3 +25,8 @@ rivet-ui = { path = "crates/rivet-ui" }
 rivet-app-finder = { path = "crates/app-finder" }
 rivet-dynamic-island = { path = "crates/dynamic-island" }
 rivet-wallpaper-switcher = { path = "crates/wallpaper-switcher" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

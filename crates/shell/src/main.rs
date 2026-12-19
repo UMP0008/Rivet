@@ -10,14 +10,12 @@ use rivet_dynamic_island::DynamicIslandSurface;
 use rivet_wallpaper_switcher::WallpaperSwitcherSurface;
 use rivet_services::audio_viz::spawn_audio_visualizer;
 use rivet_services::compositor::{CompositorEvent, HyprlandBackend};
+use rivet_services::connectivity::{ConnectivityEvent, spawn_connectivity_watcher};
 use rivet_services::ipc_bus::{BindOutcome, IpcServer, default_socket_path};
 use rivet_services::lyrics::fetch_synced_lyrics;
 use rivet_services::media::{MediaCommand, MediaPlaybackStatus, spawn_mpris_watcher};
 use rivet_services::notifications::{NotificationServerStatus, spawn_notification_server};
-use rivet_services::osd::{
-    HubCommand, OsdEvent, OsdKind, execute_hub_command, read_initial_hub_levels,
-    spawn_osd_watchers,
-};
+use rivet_services::osd::{OsdEvent, OsdKind, spawn_osd_watchers};
 use rivet_services::power::{PowerEvent, spawn_upower_watcher};
 use rivet_ui::edge_trigger::spawn_edge_triggers_all_monitors;
 use rivet_ui::fluid_surface::{BackdropCatcher, OpenTriggerSource};
@@ -152,7 +150,6 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
 fn start_background_services(
     replace_notifications: bool,
     media_cmd_rx: tokio::sync::mpsc::Receiver<MediaCommand>,
-    mut hub_cmd_rx: tokio::sync::mpsc::Receiver<HubCommand>,
 ) {
     let socket_path = default_socket_path();
     std::thread::spawn(move || {
@@ -383,31 +380,51 @@ fn start_background_services(
                 });
             }
 
-            // 5. Hardware / Fn-key OSD watchers + interactive Control Hub commands.
+            // 5. Hardware / Fn-key OSD watchers + zero-subprocess BlueZ & NetworkManager connectivity.
             {
-                let (osd_tx, mut osd_rx) = tokio::sync::mpsc::channel(32);
+                let (osd_tx, mut osd_rx) = tokio::sync::mpsc::channel(16);
                 spawn_osd_watchers(osd_tx);
                 tokio::spawn(async move {
-                    let (vol, bl) = read_initial_hub_levels().await;
-                    glib::MainContext::default().invoke(move || {
-                        with_island(|island| {
-                            if let Some((pct, muted)) = vol {
-                                island.set_ambient_audio(pct, muted);
-                            }
-                            if let Some(pct) = bl {
-                                island.set_ambient_brightness(pct);
-                            }
-                        });
-                    });
                     while let Some(ev) = osd_rx.recv().await {
                         glib::MainContext::default().invoke(move || {
                             with_island(|island| island.on_osd(ev));
                         });
                     }
                 });
+
+                let (conn_tx, mut conn_rx) = tokio::sync::mpsc::channel(16);
+                spawn_connectivity_watcher(conn_tx);
                 tokio::spawn(async move {
-                    while let Some(cmd) = hub_cmd_rx.recv().await {
-                        execute_hub_command(cmd).await;
+                    while let Some(ev) = conn_rx.recv().await {
+                        let osd = match ev {
+                            ConnectivityEvent::WifiConnected { ssid } => OsdEvent {
+                                kind: OsdKind::Wifi,
+                                percent: 100,
+                                muted: false,
+                                label: ssid,
+                            },
+                            ConnectivityEvent::WifiDisconnected => OsdEvent {
+                                kind: OsdKind::Wifi,
+                                percent: 0,
+                                muted: true,
+                                label: "Wi-Fi Off".into(),
+                            },
+                            ConnectivityEvent::BluetoothConnected { name } => OsdEvent {
+                                kind: OsdKind::Bluetooth,
+                                percent: 100,
+                                muted: false,
+                                label: name,
+                            },
+                            ConnectivityEvent::BluetoothDisconnected { name } => OsdEvent {
+                                kind: OsdKind::Bluetooth,
+                                percent: 0,
+                                muted: true,
+                                label: format!("{name} Off"),
+                            },
+                        };
+                        glib::MainContext::default().invoke(move || {
+                            with_island(|island| island.on_osd(osd));
+                        });
                     }
                 });
             }
@@ -474,19 +491,9 @@ fn main() -> glib::ExitCode {
             },
         );
 
-        let (media_cmd_tx, media_cmd_rx) = tokio::sync::mpsc::channel(32);
+        let (media_cmd_tx, media_cmd_rx) = tokio::sync::mpsc::channel(16);
         dynamic_island.set_media_command_handler(move |cmd| {
             let _ = media_cmd_tx.try_send(cmd);
-        });
-
-        let (hub_cmd_tx, hub_cmd_rx) = tokio::sync::mpsc::channel(32);
-        let finder_for_hub = app_finder.clone();
-        dynamic_island.set_hub_command_handler(move |cmd| {
-            if cmd == HubCommand::OpenAppFinder {
-                finder_for_hub.open(OpenTriggerSource::Shortcut, None);
-            } else {
-                let _ = hub_cmd_tx.try_send(cmd);
-            }
         });
 
         let finder_for_edge = app_finder.clone();
@@ -527,7 +534,7 @@ fn main() -> glib::ExitCode {
             });
         });
 
-        start_background_services(replace_notifications, media_cmd_rx, hub_cmd_rx);
+        start_background_services(replace_notifications, media_cmd_rx);
     });
 
     // Pass empty args to GTK so custom flags like `--replace-notifications` aren't rejected.
