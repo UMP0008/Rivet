@@ -92,7 +92,9 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 summary,
                 body,
             } => {
-                shell.dynamic_island.on_notification(app_name, summary, body);
+                shell
+                    .dynamic_island
+                    .on_notification(app_name.clone(), app_name, summary, body);
                 IpcResponse::Ok
             }
             IpcRequest::IslandWorkspace { id, name } => {
@@ -204,7 +206,7 @@ fn start_background_services(replace_notifications: bool) {
                     while let Some(n) = notif_rx.recv().await {
                         glib::MainContext::default().invoke(move || {
                             with_island(|island| {
-                                island.on_notification(n.app_name, n.summary, n.body);
+                                island.on_notification(n.app_name, n.app_icon, n.summary, n.body);
                             });
                         });
                     }

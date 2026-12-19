@@ -1,3 +1,4 @@
+use crate::accent::IconAccentCache;
 use crate::model::{IslandState, NotificationPhase, PrimaryActivity, battery_color_tier};
 use crate::physics::{IslandPhysics, IslandRenderFrame};
 use gtk::cairo;
@@ -12,9 +13,8 @@ use std::f64::consts::{FRAC_PI_2, PI};
 use std::rc::Rc;
 use std::time::Instant;
 
-// Wide transparent canvas so a centered notch + right-side emerging notification never shifts the notch off-center.
-const SURFACE_WIDTH: i32 = 880;
-const SURFACE_HEIGHT: i32 = 300;
+const SURFACE_WIDTH: i32 = 440;
+const SURFACE_HEIGHT: i32 = 340;
 
 struct IslandRuntime {
     epoch: Instant,
@@ -23,6 +23,7 @@ struct IslandRuntime {
     last_frame: IslandRenderFrame,
     last_tick_us: Option<i64>,
     anim_mode: AnimationMode,
+    accent_cache: IconAccentCache,
 }
 
 impl IslandRuntime {
@@ -75,6 +76,7 @@ impl DynamicIslandSurface {
             last_frame,
             last_tick_us: None,
             anim_mode,
+            accent_cache: IconAccentCache::default(),
         }));
 
         let rt_draw = runtime.clone();
@@ -111,11 +113,19 @@ impl DynamicIslandSurface {
         self.wake();
     }
 
-    pub fn on_notification(&self, app_name: String, summary: String, body: String) {
+    pub fn on_notification(
+        &self,
+        app_name: String,
+        app_icon: String,
+        summary: String,
+        body: String,
+    ) {
         {
             let mut rt = self.runtime.borrow_mut();
             let now = rt.now_ms();
-            rt.state.push_notification(app_name, summary, body, now);
+            let accent_rgb = rt.accent_cache.resolve(&app_name, &app_icon);
+            rt.state
+                .push_notification(app_name, summary, body, accent_rgb, now);
         }
         self.wake();
     }
@@ -232,45 +242,39 @@ fn draw_notch_and_stack(
     }
 
     let has_main = state.has_main_activity();
-    // ALWAYS keep the notch dead-centered on the monitor (never pushed sideways!).
+    let cx = view_w * 0.5;
     let notch_w = frame.notch_w;
     let notch_h = frame.notch_h;
-    let notch_x = (view_w - notch_w) * 0.5 + frame.shake_x;
+    let notch_x = cx - notch_w * 0.5 + frame.shake_x;
 
-    // 1. Draw gooey metaball tear-off / re-absorption bridges first (behind cards and notch).
-    for (idx, item) in frame.notif_items.iter().enumerate() {
+    // 1. Draw bottom-middle liquid blob tear-off / re-absorption bridges (everything stays dead-center!).
+    for item in &frame.notif_items {
+        let Some(notif) = state.notifications.iter().find(|n| n.seq == item.seq) else {
+            continue;
+        };
         if item.w < 6.0 || item.h < 6.0 || item.surface_alpha <= 0.02 {
             continue;
         }
-        let card_x = if item.side_mode {
-            notch_x + notch_w + item.x_offset
-        } else {
-            (view_w - item.w) * 0.5
-        };
-        let card_y = item.y;
         let is_bridging = matches!(
             item.phase,
             NotificationPhase::TearingOff | NotificationPhase::AbsorbingIntoNotch
         );
-
-        if item.side_mode && idx == 0 && is_bridging && item.x_offset < 18.0 {
-            draw_horizontal_metaball(
-                cr,
-                notch_x + notch_w,
-                card_x,
-                card_y + item.h * 0.5,
-                item.h * 0.44,
-                item.surface_alpha * frame.notch_alpha,
-            );
-        } else if !item.side_mode && is_bridging && card_y < 32.0 {
-            draw_vertical_metaball(
-                cr,
-                view_w * 0.5,
-                notch_h.max(4.0) - 4.0,
-                card_y + item.h * 0.5,
-                item.w * 0.36,
-                item.surface_alpha * frame.notch_alpha,
-            );
+        if is_bridging {
+            let dot_cy = item.y + item.h * 0.5;
+            let dist = (dot_cy - notch_h).max(0.0);
+            if dist < 44.0 {
+                // Blend bridge color from AMOLED black at the notch toward the app icon droplet color.
+                let (ar, ag, ab) = notif.accent_rgb;
+                let tint = (item.dot_fill * 0.55).clamp(0.0, 1.0);
+                draw_vertical_metaball(
+                    cr,
+                    cx,
+                    (notch_h - 4.0).max(0.0),
+                    dot_cy,
+                    item.w * 0.42,
+                    (ar * tint, ag * tint, ab * tint, item.surface_alpha * frame.notch_alpha),
+                );
+            }
         }
     }
 
@@ -330,7 +334,9 @@ fn draw_notch_and_stack(
         cr.restore().ok();
     }
 
-    // 3. Draw each notification with Apple iOS app-open / app-close squircle morph + centered content zoom.
+    // 3. Draw every notification dead-centered below the notch:
+    //    Solid app-icon-colored circular droplet -> iOS app-open morph into AMOLED card ->
+    //    FIFO stack -> iOS app-close morph back into solid app-icon-colored droplet -> melts back into notch.
     for item in &frame.notif_items {
         let Some(notif) = state.notifications.iter().find(|n| n.seq == item.seq) else {
             continue;
@@ -339,28 +345,28 @@ fn draw_notch_and_stack(
             continue;
         }
 
-        let card_x = if item.side_mode {
-            notch_x + notch_w + item.x_offset
-        } else {
-            (view_w - item.w) * 0.5
-        };
+        let card_x = cx - item.w * 0.5;
         let card_y = item.y;
+        let (ar, ag, ab) = notif.accent_rgb;
 
         cr.save().ok();
         rounded_rect_path(cr, card_x, card_y, item.w, item.h, item.radius);
-        cr.set_source_rgba(0.0, 0.0, 0.0, item.surface_alpha);
+        // Smoothly morph background from 100% app-icon color (when a dot) to pure AMOLED #000000 (when expanded).
+        let bg_r = ar * item.dot_fill;
+        let bg_g = ag * item.dot_fill;
+        let bg_b = ab * item.dot_fill;
+        cr.set_source_rgba(bg_r, bg_g, bg_b, item.surface_alpha);
         let _ = cr.fill();
 
         if item.content_alpha > 0.02 && item.w > 76.0 {
             rounded_rect_path(cr, card_x, card_y, item.w, item.h, item.radius);
             cr.clip();
 
-            // iOS app-open / app-close subtle content scale from card center.
-            let cx = card_x + item.w * 0.5;
-            let cy = card_y + item.h * 0.5;
-            cr.translate(cx, cy);
+            let card_cx = card_x + item.w * 0.5;
+            let card_cy = card_y + item.h * 0.5;
+            cr.translate(card_cx, card_cy);
             cr.scale(item.content_scale, item.content_scale);
-            cr.translate(-cx, -cy);
+            cr.translate(-card_cx, -card_cy);
 
             draw_notification_content(
                 cr,
@@ -370,22 +376,9 @@ fn draw_notch_and_stack(
                 item.h,
                 &notif.summary,
                 &notif.body,
+                notif.accent_rgb,
                 item.content_alpha * item.surface_alpha,
             );
-        } else {
-            // Subtle white pulse dot inside the torn-off circular Vanta droplet.
-            let dot_alpha = (1.0 - item.content_alpha) * item.surface_alpha;
-            if dot_alpha > 0.02 {
-                cr.arc(
-                    card_x + item.w * 0.5,
-                    card_y + item.h * 0.5,
-                    4.0,
-                    0.0,
-                    2.0 * PI,
-                );
-                cr.set_source_rgba(0.95, 0.95, 0.97, dot_alpha);
-                let _ = cr.fill();
-            }
         }
         cr.restore().ok();
     }
@@ -401,58 +394,29 @@ fn rounded_rect_path(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, radius
     cr.close_path();
 }
 
-/// Smooth concave cubic-Bézier liquid bridge tearing horizontally from the notch's right edge.
-fn draw_horizontal_metaball(
-    cr: &cairo::Context,
-    notch_right_x: f64,
-    dot_left_x: f64,
-    mid_y: f64,
-    half_h: f64,
-    alpha: f64,
-) {
-    let gap = (dot_left_x - notch_right_x).max(0.0);
-    let tension = (1.0 - (gap / 18.0)).clamp(0.0, 1.0);
-    if tension <= 0.02 {
-        return;
-    }
-    let x0 = notch_right_x - 8.0;
-    let x1 = dot_left_x + 12.0;
-    let mx = (x0 + x1) * 0.5;
-    let waist = half_h * (0.22 + 0.58 * tension);
-
-    cr.set_source_rgba(0.0, 0.0, 0.0, alpha);
-    cr.new_path();
-    cr.move_to(x0, mid_y - half_h);
-    cr.curve_to(mx, mid_y - waist, mx, mid_y - waist, x1, mid_y - half_h * 0.85);
-    cr.line_to(x1, mid_y + half_h * 0.85);
-    cr.curve_to(mx, mid_y + waist, mx, mid_y + waist, x0, mid_y + half_h);
-    cr.close_path();
-    let _ = cr.fill();
-}
-
-/// Smooth concave cubic-Bézier liquid bridge tearing downward from the top bezel notch.
+/// Smooth concave cubic-Bézier liquid blob bridge tearing straight down from the bottom-middle of the notch.
 fn draw_vertical_metaball(
     cr: &cairo::Context,
     cx: f64,
     top_y: f64,
     dot_cy: f64,
     half_w: f64,
-    alpha: f64,
+    rgba: (f64, f64, f64, f64),
 ) {
     let dist = (dot_cy - top_y).max(0.0);
-    let tension = (1.0 - (dist / 42.0)).clamp(0.0, 1.0);
+    let tension = (1.0 - (dist / 44.0)).clamp(0.0, 1.0);
     if tension <= 0.02 {
         return;
     }
     let my = (top_y + dot_cy) * 0.5;
-    let waist = half_w * (0.20 + 0.55 * tension);
+    let waist = half_w * (0.18 + 0.58 * tension);
 
-    cr.set_source_rgba(0.0, 0.0, 0.0, alpha);
+    cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
     cr.new_path();
-    cr.move_to(cx - half_w * 1.15, top_y);
-    cr.curve_to(cx - waist, my, cx - waist, my, cx - half_w * 0.85, dot_cy);
-    cr.line_to(cx + half_w * 0.85, dot_cy);
-    cr.curve_to(cx + waist, my, cx + waist, my, cx + half_w * 1.15, top_y);
+    cr.move_to(cx - half_w * 1.25, top_y);
+    cr.curve_to(cx - waist, my, cx - waist, my, cx - half_w * 0.90, dot_cy);
+    cr.line_to(cx + half_w * 0.90, dot_cy);
+    cr.curve_to(cx + waist, my, cx + waist, my, cx + half_w * 1.25, top_y);
     cr.close_path();
     let _ = cr.fill();
 }
@@ -674,10 +638,12 @@ fn draw_notification_content(
     h: f64,
     summary: &str,
     body: &str,
+    accent_rgb: (f64, f64, f64),
     alpha: f64,
 ) {
-    cr.arc(x + 18.0, y + h * 0.5, 4.0, 0.0, 2.0 * PI);
-    cr.set_source_rgba(0.95, 0.95, 0.97, alpha);
+    // Solid app-icon-colored indicator dot on the left.
+    cr.arc(x + 19.0, y + h * 0.5, 5.0, 0.0, 2.0 * PI);
+    cr.set_source_rgba(accent_rgb.0, accent_rgb.1, accent_rgb.2, alpha);
     let _ = cr.fill();
 
     let text_x = x + 30.0;

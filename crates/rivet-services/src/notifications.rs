@@ -10,6 +10,7 @@ use zbus::zvariant::OwnedValue;
 pub struct IncomingNotification {
     pub id: u32,
     pub app_name: String,
+    pub app_icon: String,
     pub summary: String,
     pub body: String,
     pub timeout_ms: i32,
@@ -64,7 +65,7 @@ impl NotificationsDbus {
         &self,
         app_name: String,
         replaces_id: u32,
-        _app_icon: String,
+        app_icon: String,
         summary: String,
         body: String,
         _actions: Vec<String>,
@@ -77,6 +78,7 @@ impl NotificationsDbus {
             .send(IncomingNotification {
                 id,
                 app_name,
+                app_icon,
                 summary,
                 body,
                 timeout_ms: expire_timeout,

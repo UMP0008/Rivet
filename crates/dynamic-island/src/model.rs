@@ -71,12 +71,13 @@ pub enum NotificationPhase {
     AbsorbingIntoNotch,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct NotificationToast {
     pub seq: u64,
     pub app_name: String,
     pub summary: String,
     pub body: String,
+    pub accent_rgb: (f64, f64, f64),
     pub presentation: NotificationPresentation,
     pub started_at_ms: u64,
     pub expires_at_ms: u64,
@@ -168,6 +169,7 @@ impl IslandState {
         app_name: String,
         summary: String,
         body: String,
+        accent_rgb: (f64, f64, f64),
         now_ms: u64,
     ) {
         self.next_seq = self.next_seq.wrapping_add(1);
@@ -183,6 +185,7 @@ impl IslandState {
                 app_name,
                 summary,
                 body,
+                accent_rgb,
                 presentation,
                 started_at_ms: now_ms,
                 expires_at_ms: now_ms.saturating_add(NOTIFICATION_HOLD_MS),
@@ -233,7 +236,13 @@ mod tests {
     fn notification_while_media_active_uses_side_emergence_and_preserves_media_after_expiry() {
         let mut state = IslandState::default();
         state.set_media("Softly".into(), "Karan Aujla".into());
-        state.push_notification("Mail".into(), "Invoice".into(), "Paid".into(), 1_000);
+        state.push_notification(
+            "Mail".into(),
+            "Invoice".into(),
+            "Paid".into(),
+            (0.2, 0.8, 0.3),
+            1_000,
+        );
 
         let notif = &state.notifications[0];
         assert_eq!(notif.presentation, NotificationPresentation::SideEmergence);
@@ -259,8 +268,8 @@ mod tests {
     #[test]
     fn notifications_push_older_down_and_expire_fifo() {
         let mut state = IslandState::default();
-        state.push_notification("A".into(), "First".into(), "".into(), 1_000);
-        state.push_notification("B".into(), "Second".into(), "".into(), 2_500);
+        state.push_notification("A".into(), "First".into(), "".into(), (0.2, 0.8, 0.3), 1_000);
+        state.push_notification("B".into(), "Second".into(), "".into(), (0.1, 0.5, 1.0), 2_500);
 
         assert_eq!(state.notifications.len(), 2);
         assert_eq!(state.notifications[0].summary, "Second");
@@ -280,7 +289,7 @@ mod tests {
     #[test]
     fn notification_while_idle_uses_standalone_vanta_dot_to_pill() {
         let mut state = IslandState::default();
-        state.push_notification("Chat".into(), "Hi".into(), "Ping".into(), 500);
+        state.push_notification("Chat".into(), "Hi".into(), "Ping".into(), (0.2, 0.8, 0.3), 500);
         assert_eq!(
             state.notifications[0].presentation,
             NotificationPresentation::StandaloneDotToPill

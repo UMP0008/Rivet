@@ -24,6 +24,16 @@ pub fn parse_cli_args(args: &[&str]) -> Result<IpcRequest, String> {
         ["toggle", region] => Ok(IpcRequest::ToggleRegion(parse_region(region)?)),
         ["open", region] => Ok(IpcRequest::OpenRegion(parse_region(region)?)),
         ["close", region] => Ok(IpcRequest::CloseRegion(parse_region(region)?)),
+        ["notify", "--app", app, summary] => Ok(IpcRequest::Notify {
+            app_name: (*app).into(),
+            summary: (*summary).into(),
+            body: String::new(),
+        }),
+        ["notify", "--app", app, summary, body] => Ok(IpcRequest::Notify {
+            app_name: (*app).into(),
+            summary: (*summary).into(),
+            body: (*body).into(),
+        }),
         ["notify", summary] => Ok(IpcRequest::Notify {
             app_name: "Rivet".into(),
             summary: (*summary).into(),

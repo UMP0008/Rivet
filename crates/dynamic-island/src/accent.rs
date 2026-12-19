@@ -1,0 +1,168 @@
+use gtk::gdk;
+use gtk::gdk_pixbuf::Pixbuf;
+use gtk::prelude::*;
+use std::collections::HashMap;
+use std::path::Path;
+
+/// Extracts the most vibrant dominant RGB color `(0.0..=1.0)` from raw pixel bytes.
+/// Ignores transparent, near-black, near-white, and desaturated gray pixels.
+pub fn dominant_vibrant_rgb(pixels: &[u8], channels: usize) -> Option<(f64, f64, f64)> {
+    if channels < 3 || pixels.len() < channels {
+        return None;
+    }
+
+    // 18 hue buckets (20 deg each) weighted by saturation & luminance vibrancy.
+    let mut buckets = [(0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64); 18];
+    for px in pixels.chunks_exact(channels) {
+        if channels >= 4 && px[3] < 96 {
+            continue;
+        }
+        let r = px[0] as f64 / 255.0;
+        let g = px[1] as f64 / 255.0;
+        let b = px[2] as f64 / 255.0;
+
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let delta = max - min;
+        if max < 0.14 || min > 0.90 || delta < 0.16 {
+            continue;
+        }
+        let sat = delta / max;
+        if sat < 0.25 {
+            continue;
+        }
+
+        let hue = if (max - r).abs() < 1e-6 {
+            60.0 * (((g - b) / delta).rem_euclid(6.0))
+        } else if (max - g).abs() < 1e-6 {
+            60.0 * (((b - r) / delta) + 2.0)
+        } else {
+            60.0 * (((r - g) / delta) + 4.0)
+        };
+        let idx = ((hue / 20.0).floor() as usize).min(17);
+        let weight = sat * sat * (0.4 + 0.6 * max);
+        buckets[idx].0 += r * weight;
+        buckets[idx].1 += g * weight;
+        buckets[idx].2 += b * weight;
+        buckets[idx].3 += weight;
+    }
+
+    let best = buckets
+        .iter()
+        .max_by(|a, b| a.3.partial_cmp(&b.3).unwrap_or(std::cmp::Ordering::Equal))?;
+    if best.3 <= 0.0 {
+        return None;
+    }
+    Some((
+        (best.0 / best.3).clamp(0.0, 1.0),
+        (best.1 / best.3).clamp(0.0, 1.0),
+        (best.2 / best.3).clamp(0.0, 1.0),
+    ))
+}
+
+#[derive(Default)]
+pub struct IconAccentCache {
+    cache: HashMap<String, (f64, f64, f64)>,
+}
+
+impl IconAccentCache {
+    pub fn resolve(&mut self, app_name: &str, app_icon: &str) -> (f64, f64, f64) {
+        let key = format!("{}|{}", app_icon.trim().to_lowercase(), app_name.trim().to_lowercase());
+        if let Some(&rgb) = self.cache.get(&key) {
+            return rgb;
+        }
+
+        let rgb = sample_from_icon_candidates(app_icon, app_name)
+            .unwrap_or_else(|| fallback_palette_rgb(app_name));
+        self.cache.insert(key, rgb);
+        rgb
+    }
+}
+
+fn sample_from_icon_candidates(app_icon: &str, app_name: &str) -> Option<(f64, f64, f64)> {
+    let mut candidates = Vec::new();
+    let icon_trim = app_icon.trim();
+    if !icon_trim.is_empty() {
+        candidates.push(icon_trim.to_string());
+        candidates.push(icon_trim.to_lowercase());
+    }
+    let name_lower = app_name.trim().to_lowercase();
+    if !name_lower.is_empty() {
+        candidates.push(name_lower.clone());
+        candidates.push(name_lower.replace(' ', "-"));
+        candidates.push(format!("{name_lower}-client"));
+    }
+
+    let theme = gdk::Display::default().map(|d| gtk::IconTheme::for_display(&d));
+
+    for cand in candidates {
+        // Direct file path icon (e.g. /usr/share/pixmaps/... or file://...)
+        let raw_path = cand.strip_prefix("file://").unwrap_or(&cand);
+        if Path::new(raw_path).is_file()
+            && let Some(rgb) = sample_pixbuf_file(Path::new(raw_path))
+        {
+            return Some(rgb);
+        }
+        // Freedesktop icon theme lookup
+        if let Some(ref icon_theme) = theme
+            && icon_theme.has_icon(&cand)
+        {
+            let paintable = icon_theme.lookup_icon(
+                &cand,
+                &[],
+                32,
+                1,
+                gtk::TextDirection::None,
+                gtk::IconLookupFlags::empty(),
+            );
+            if let Some(file) = paintable.file()
+                && let Some(path) = file.path()
+                && let Some(rgb) = sample_pixbuf_file(&path)
+            {
+                return Some(rgb);
+            }
+        }
+    }
+    None
+}
+
+fn sample_pixbuf_file(path: &Path) -> Option<(f64, f64, f64)> {
+    let pixbuf = Pixbuf::from_file_at_scale(path, 32, 32, true).ok()?;
+    let channels = pixbuf.n_channels() as usize;
+    let pixels = unsafe { pixbuf.pixels() };
+    dominant_vibrant_rgb(pixels, channels)
+}
+
+fn fallback_palette_rgb(name: &str) -> (f64, f64, f64) {
+    const PALETTE: [(f64, f64, f64); 6] = [
+        (0.196, 0.843, 0.294), // Emerald
+        (0.039, 0.518, 1.000), // Electric Blue
+        (1.000, 0.624, 0.039), // Amber
+        (1.000, 0.271, 0.227), // Coral Red
+        (0.749, 0.353, 0.949), // Violet
+        (0.251, 0.784, 0.878), // Cyan
+    ];
+    let hash = name
+        .bytes()
+        .fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
+    PALETTE[hash % PALETTE.len()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_vibrant_app_color_and_ignores_black_white_background() {
+        // 4 pixels: black, white, transparent, and Spotify green (#1DB954).
+        let pixels: [u8; 16] = [
+            0, 0, 0, 255,       // black (ignored)
+            255, 255, 255, 255, // white (ignored)
+            255, 0, 0, 0,       // transparent red (ignored)
+            0x1d, 0xb9, 0x54, 255,
+        ];
+        let (r, g, b) = dominant_vibrant_rgb(&pixels, 4).expect("color extracted");
+        assert!(g > r && g > b);
+        assert!((g - (0xb9 as f64 / 255.0)).abs() < 0.02);
+    }
+}
