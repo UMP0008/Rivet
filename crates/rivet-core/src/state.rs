@@ -213,6 +213,129 @@ fn default_dock_state_path() -> Option<PathBuf> {
     Some(PathBuf::from(home).join(".local/state/rivet/dock-state.json"))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ControlTileId {
+    Wifi,
+    Bluetooth,
+    NightLight,
+    WindowMode,
+    MuteAudio,
+    MicMute,
+    PowerProfile,
+    Caffeine,
+    DoNotDisturb,
+    Screenshot,
+    Wallpapers,
+    VolumeSlider,
+    BrightnessSlider,
+}
+
+impl ControlTileId {
+    pub const ALL: &'static [ControlTileId] = &[
+        Self::Wifi,
+        Self::Bluetooth,
+        Self::NightLight,
+        Self::WindowMode,
+        Self::MuteAudio,
+        Self::MicMute,
+        Self::PowerProfile,
+        Self::Caffeine,
+        Self::DoNotDisturb,
+        Self::Screenshot,
+        Self::Wallpapers,
+        Self::VolumeSlider,
+        Self::BrightnessSlider,
+    ];
+
+    pub fn is_slider(self) -> bool {
+        matches!(self, Self::VolumeSlider | Self::BrightnessSlider)
+    }
+
+    pub fn default_span(self) -> (u8, u8) {
+        match self {
+            Self::Wifi | Self::Bluetooth => (2, 1),
+            Self::VolumeSlider | Self::BrightnessSlider => (4, 1),
+            _ => (1, 1),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ControlWidget {
+    pub id: ControlTileId,
+    pub col_span: u8,
+    pub row_span: u8,
+}
+
+impl ControlWidget {
+    pub fn new(id: ControlTileId, col_span: u8, row_span: u8) -> Self {
+        Self {
+            id,
+            col_span: col_span.clamp(1, 4),
+            row_span: row_span.clamp(1, 3),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ControlsLayoutState {
+    pub widgets: Vec<ControlWidget>,
+}
+
+impl Default for ControlsLayoutState {
+    fn default() -> Self {
+        Self {
+            widgets: vec![
+                ControlWidget::new(ControlTileId::Wifi, 2, 1),
+                ControlWidget::new(ControlTileId::Bluetooth, 2, 1),
+                ControlWidget::new(ControlTileId::NightLight, 1, 1),
+                ControlWidget::new(ControlTileId::WindowMode, 1, 1),
+                ControlWidget::new(ControlTileId::PowerProfile, 1, 1),
+                ControlWidget::new(ControlTileId::Wallpapers, 1, 1),
+                ControlWidget::new(ControlTileId::VolumeSlider, 4, 1),
+                ControlWidget::new(ControlTileId::BrightnessSlider, 4, 1),
+            ],
+        }
+    }
+}
+
+impl ControlsLayoutState {
+    pub fn load() -> Self {
+        let Some(path) = default_controls_layout_path() else {
+            return Self::default();
+        };
+        let Ok(raw) = fs::read_to_string(path) else {
+            return Self::default();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    pub fn save(&self) -> io::Result<()> {
+        let Some(path) = default_controls_layout_path() else {
+            return Ok(());
+        };
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp_path = path.with_file_name("controls-layout.json.tmp");
+        let data = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
+        fs::write(&tmp_path, data)?;
+        fs::rename(&tmp_path, path)
+    }
+}
+
+fn default_controls_layout_path() -> Option<PathBuf> {
+    if let Some(state_home) = std::env::var_os("XDG_STATE_HOME")
+        && !state_home.is_empty()
+    {
+        return Some(PathBuf::from(state_home).join("rivet/controls-layout.json"));
+    }
+    let home = std::env::var_os("HOME")?;
+    Some(PathBuf::from(home).join(".local/state/rivet/controls-layout.json"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

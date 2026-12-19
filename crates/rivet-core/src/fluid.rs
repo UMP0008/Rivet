@@ -119,6 +119,15 @@ impl FluidContour {
         (self.width.pos, self.height.pos)
     }
 
+    pub fn set_target_size(&mut self, target_w: f64, target_h: f64) {
+        self.spec.target_w = target_w;
+        self.spec.target_h = target_h;
+        if self.mode == ContourMode::IdleOpen {
+            self.width = Spring::new(target_w);
+            self.height = Spring::new(target_h);
+        }
+    }
+
     pub fn start_open(&mut self, anim: AnimationMode) {
         self.active_anim = anim;
         self.elapsed = 0.0;
