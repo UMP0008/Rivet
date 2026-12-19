@@ -1,10 +1,9 @@
-use crate::model::{IslandState, NotificationPhase, PrimaryActivity};
+use crate::model::{IslandState, NotificationPhase};
 use rivet_core::config::AnimationMode;
 use rivet_services::audio_viz::VIZ_BANDS;
 use rivet_services::osd::OsdKind;
 
 const TIME_SCALE: f64 = 0.65;
-/// Sleek, smaller app-colored droplet tearing off from bottom-middle of notch.
 pub const DOT_DIAMETER: f64 = 24.0;
 pub const NOTIF_CARD_W: f64 = 356.0;
 pub const NOTIF_CARD_H: f64 = 58.0;
@@ -47,7 +46,6 @@ struct NotifAnim {
     content_scale: Spring,
     content_alpha: f64,
     surface_alpha: f64,
-    /// `1.0` = pure app-icon-colored circular droplet, `0.0` = AMOLED black notification card.
     dot_fill: f64,
 }
 
@@ -73,6 +71,9 @@ pub struct IslandRenderFrame {
     pub notch_h: f64,
     pub notch_alpha: f64,
     pub media_expand: f64,
+    pub ws_presence: f64,
+    pub charge_presence: f64,
+    pub osd_presence: f64,
     pub shake_x: f64,
     pub charge_fill: f64,
     pub osd_fill: f64,
@@ -88,6 +89,9 @@ pub struct IslandPhysics {
     notch_h: Spring,
     notch_alpha: f64,
     media_expand: Spring,
+    ws_presence: Spring,
+    charge_presence: Spring,
+    osd_presence: Spring,
     charge_fill: Spring,
     osd_fill: Spring,
     shake_time: Option<f64>,
@@ -109,6 +113,9 @@ impl IslandPhysics {
             notch_h: Spring::new(0.0),
             notch_alpha: 0.0,
             media_expand: Spring::new(0.0),
+            ws_presence: Spring::new(0.0),
+            charge_presence: Spring::new(0.0),
+            osd_presence: Spring::new(0.0),
             charge_fill: Spring::new(0.0),
             osd_fill: Spring::new(0.0),
             shake_time: None,
@@ -136,31 +143,34 @@ impl IslandPhysics {
 
         let (target_w, target_h) = target_notch_size(state);
         let target_notch_alpha = if active { 1.0 } else { 0.0 };
-        let is_media_primary =
-            state.persistent_media.is_some() && state.transient_primary.is_none();
-        let target_media_expand = if is_media_primary && state.is_expanded_detail() {
+        let target_media_expand = if state.persistent_media.is_some() && state.is_expanded_detail()
+        {
             1.0
         } else {
             0.0
         };
+        let target_ws = if state.workspace.is_some() { 1.0 } else { 0.0 };
+        let target_charge_pres = if state.charging.is_some() { 1.0 } else { 0.0 };
+        let target_osd_pres = if state.osd.is_some() { 1.0 } else { 0.0 };
 
-        let target_charge = match state.transient_primary {
-            Some(PrimaryActivity::Charging { percent, .. }) => percent as f64 / 100.0,
-            _ => 0.0,
-        };
-        let target_osd = match state.transient_primary {
-            Some(PrimaryActivity::Osd { percent, muted, .. }) => {
-                if muted {
+        let target_charge = state
+            .charging
+            .as_ref()
+            .map(|c| c.percent as f64 / 100.0)
+            .unwrap_or(0.0);
+        let target_osd = state
+            .osd
+            .as_ref()
+            .map(|o| {
+                if o.muted {
                     0.0
                 } else {
-                    (percent as f64 / 100.0).clamp(0.0, 1.0)
+                    (o.percent as f64 / 100.0).clamp(0.0, 1.0)
                 }
-            }
-            _ => self.osd_fill.pos,
-        };
-        let is_charging = matches!(state.transient_primary, Some(PrimaryActivity::Charging { .. }));
+            })
+            .unwrap_or(self.osd_fill.pos);
+        let is_charging = state.charging.is_some();
 
-        // Spawn every new notification tucked into the bottom-middle of the notch.
         let spawn_y = (self.notch_h.pos - DOT_DIAMETER * 0.72).max(-12.0);
         self.notif_anims
             .retain(|a| state.notifications.iter().any(|n| n.seq == a.seq));
@@ -180,7 +190,6 @@ impl IslandPhysics {
             }
         }
 
-        // Smooth real PipeWire audio visualizer bars at 60 fps.
         let target_bars = state
             .persistent_media
             .as_ref()
@@ -201,6 +210,9 @@ impl IslandPhysics {
             self.notch_h.snap(target_h);
             self.notch_alpha = target_notch_alpha;
             self.media_expand.snap(target_media_expand);
+            self.ws_presence.snap(target_ws);
+            self.charge_presence.snap(target_charge_pres);
+            self.osd_presence.snap(target_osd_pres);
             self.charge_fill.snap(target_charge);
             self.osd_fill.snap(target_osd);
             self.shake_time = None;
@@ -212,6 +224,9 @@ impl IslandPhysics {
                 notch_h: self.notch_h.pos,
                 notch_alpha: self.notch_alpha,
                 media_expand: self.media_expand.pos,
+                ws_presence: self.ws_presence.pos,
+                charge_presence: self.charge_presence.pos,
+                osd_presence: self.osd_presence.pos,
                 shake_x: 0.0,
                 charge_fill: self.charge_fill.pos,
                 osd_fill: self.osd_fill.pos,
@@ -228,6 +243,9 @@ impl IslandPhysics {
             let step = raw_dt / 0.18;
             self.notch_alpha = move_toward(self.notch_alpha, target_notch_alpha, step);
             self.media_expand.snap(target_media_expand);
+            self.ws_presence.snap(target_ws);
+            self.charge_presence.snap(target_charge_pres);
+            self.osd_presence.snap(target_osd_pres);
             self.charge_fill.snap(target_charge);
             self.osd_fill.snap(target_osd);
             self.shake_time = None;
@@ -241,6 +259,9 @@ impl IslandPhysics {
                 notch_h: self.notch_h.pos,
                 notch_alpha: self.notch_alpha,
                 media_expand: self.media_expand.pos,
+                ws_presence: self.ws_presence.pos,
+                charge_presence: self.charge_presence.pos,
+                osd_presence: self.osd_presence.pos,
                 shake_x: 0.0,
                 charge_fill: self.charge_fill.pos,
                 osd_fill: self.osd_fill.pos,
@@ -251,9 +272,8 @@ impl IslandPhysics {
             };
         }
 
-        // Smooth, critically-damped organic notch spring anchored dead-center at y = 0.
-        // Closing mirrors opening: keep full opaque AMOLED black until the notch physically
-        // retracts all the way into the top bezel (y = 0).
+        // Smooth organic notch springs anchored dead-center at y = 0.
+        // Closing mirrors opening symmetrically (full opaque black until retracted into bezel).
         self.notch_w.step(target_w, 165.0, 22.5, dt);
         self.notch_h.step(target_h, 170.0, 23.0, dt);
         self.notch_alpha = if active {
@@ -262,6 +282,9 @@ impl IslandPhysics {
             (self.notch_h.pos / 3.0).clamp(0.0, 1.0)
         };
         self.media_expand.step(target_media_expand, 180.0, 24.0, dt);
+        self.ws_presence.step(target_ws, 185.0, 24.5, dt);
+        self.charge_presence.step(target_charge_pres, 185.0, 24.5, dt);
+        self.osd_presence.step(target_osd_pres, 185.0, 24.5, dt);
         self.charge_fill.step(target_charge, 72.0, 15.0, dt);
         self.osd_fill.step(target_osd, 210.0, 24.0, dt);
 
@@ -296,12 +319,15 @@ impl IslandPhysics {
         let still_animating = !self.notch_w.is_settled(target_w)
             || !self.notch_h.is_settled(target_h)
             || (self.media_expand.pos - target_media_expand).abs() > 0.01
+            || (self.ws_presence.pos - target_ws).abs() > 0.01
+            || (self.charge_presence.pos - target_charge_pres).abs() > 0.01
+            || (self.osd_presence.pos - target_osd_pres).abs() > 0.01
             || self.shake_time.is_some();
 
-        // Only keep ticking when actively animating, charging, notifications running, or music playing.
         let needs_continuous_tick = is_charging
+            || state.workspace.is_some()
+            || state.osd.is_some()
             || !state.notifications.is_empty()
-            || state.transient_primary.is_some()
             || state.persistent_media.as_ref().is_some_and(|m| m.playing);
 
         IslandRenderFrame {
@@ -311,6 +337,9 @@ impl IslandPhysics {
             notch_h: self.notch_h.pos.max(0.0),
             notch_alpha: self.notch_alpha,
             media_expand: self.media_expand.pos.clamp(0.0, 1.0),
+            ws_presence: self.ws_presence.pos.clamp(0.0, 1.0),
+            charge_presence: self.charge_presence.pos.clamp(0.0, 1.0),
+            osd_presence: self.osd_presence.pos.clamp(0.0, 1.0),
             shake_x,
             charge_fill: self.charge_fill.pos.clamp(0.0, 1.0),
             osd_fill: self.osd_fill.pos.clamp(0.0, 1.0),
@@ -453,48 +482,51 @@ impl IslandPhysics {
     }
 }
 
+pub fn integrated_osd_width(kind: OsdKind) -> f64 {
+    match kind {
+        OsdKind::Volume | OsdKind::Brightness | OsdKind::KeyboardBacklight => 168.0,
+        _ => 122.0,
+    }
+}
+
 fn target_notch_size(state: &IslandState) -> (f64, f64) {
     let dots = state.collected_notifications.len();
     let dots_w = if dots > 0 {
-        12.0 + dots as f64 * 14.0
+        14.0 + dots as f64 * 14.0
     } else {
         0.0
     };
 
-    if let Some(ref primary) = state.transient_primary {
-        return match primary {
-            PrimaryActivity::WorkspaceSwitch { .. } => {
-                if state.is_expanded_detail() {
-                    (256.0 + dots_w, 50.0)
-                } else {
-                    (220.0 + dots_w, 44.0)
-                }
-            }
-            PrimaryActivity::Charging { .. } => {
-                if state.is_expanded_detail() {
-                    (364.0, 60.0)
-                } else {
-                    (340.0, 52.0)
-                }
-            }
-            PrimaryActivity::Osd { kind, .. } => match kind {
-                OsdKind::Volume | OsdKind::Brightness | OsdKind::KeyboardBacklight => {
-                    (268.0 + dots_w, 46.0)
-                }
-                OsdKind::MicMute
-                | OsdKind::CapsLock
-                | OsdKind::NumLock
-                | OsdKind::FnLock
-                | OsdKind::MediaPlay
-                | OsdKind::MediaPause
-                | OsdKind::MediaNext
-                | OsdKind::MediaPrev
-                | OsdKind::MediaForward
-                | OsdKind::MediaRewind => (216.0 + dots_w, 44.0),
-            },
-        };
+    let slots = state.active_slot_count();
+
+    // Multi-slot integrated mode: compose ALL active triggers seamlessly inside one unified notch!
+    if slots >= 2 {
+        let mut total_w = 0.0;
+        if state.workspace.is_some() {
+            total_w += 46.0;
+        }
+        if state.persistent_media.is_some() {
+            total_w += 252.0;
+        }
+        if state.charging.is_some() {
+            total_w += 108.0;
+        }
+        if let Some(ref osd) = state.osd {
+            total_w += integrated_osd_width(osd.kind);
+        }
+        total_w += dots_w;
+
+        if let Some(ref media) = state.persistent_media
+            && state.is_expanded_detail()
+        {
+            let has_lyrics = media.lyrics.as_ref().is_some_and(|l| !l.is_empty());
+            let h = if has_lyrics { 184.0 } else { 134.0 };
+            return (total_w.clamp(428.0, 648.0), h);
+        }
+        return (total_w.min(648.0), 48.0);
     }
 
+    // Single-slot standalone modes
     if let Some(ref media) = state.persistent_media {
         if state.is_expanded_detail() {
             let has_lyrics = media.lyrics.as_ref().is_some_and(|l| !l.is_empty());
@@ -505,6 +537,31 @@ fn target_notch_size(state: &IslandState) -> (f64, f64) {
             };
         }
         return (306.0 + dots_w, 46.0);
+    }
+
+    if state.charging.is_some() {
+        return if state.is_expanded_detail() {
+            (364.0, 60.0)
+        } else {
+            (340.0, 52.0)
+        };
+    }
+
+    if let Some(ref osd) = state.osd {
+        return match osd.kind {
+            OsdKind::Volume | OsdKind::Brightness | OsdKind::KeyboardBacklight => {
+                (268.0 + dots_w, 46.0)
+            }
+            _ => (216.0 + dots_w, 44.0),
+        };
+    }
+
+    if state.workspace.is_some() {
+        return if state.is_expanded_detail() {
+            (256.0 + dots_w, 50.0)
+        } else {
+            (220.0 + dots_w, 44.0)
+        };
     }
 
     if dots > 0 {
@@ -536,6 +593,7 @@ mod tests {
     use super::*;
     use crate::model::IslandState;
     use rivet_core::config::AnimationMode;
+    use rivet_services::osd::OsdEvent;
 
     #[test]
     fn charging_shake_runs_in_full_mode_and_is_zero_in_reduced_and_off() {
@@ -557,6 +615,25 @@ mod tests {
         off.trigger_charge_shake();
         let frame_off = off.step(&state, 1_040, 0.04, AnimationMode::Off);
         assert_eq!(frame_off.shake_x, 0.0);
+    }
+
+    #[test]
+    fn integrating_osd_into_media_widens_notch_seamlessly() {
+        let mut state = IslandState::default();
+        state.set_media_simple("Softly".into(), "Karan Aujla".into(), 0);
+        let (media_w, _) = target_notch_size(&state);
+
+        state.on_osd(
+            OsdEvent {
+                kind: OsdKind::Brightness,
+                percent: 60,
+                muted: false,
+                label: "60%".into(),
+            },
+            100,
+        );
+        let (integrated_w, _) = target_notch_size(&state);
+        assert!(integrated_w > media_w + 80.0);
     }
 
     #[test]

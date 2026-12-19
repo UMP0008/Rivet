@@ -75,25 +75,27 @@ impl MediaSummary {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PrimaryActivity {
-    WorkspaceSwitch {
-        id: i32,
-        name: String,
-        expires_at_ms: u64,
-    },
-    Charging {
-        percent: u8,
-        plugged: bool,
-        message: String,
-        expires_at_ms: u64,
-    },
-    Osd {
-        kind: OsdKind,
-        percent: u8,
-        muted: bool,
-        label: String,
-        expires_at_ms: u64,
-    },
+pub struct WorkspaceSlot {
+    pub id: i32,
+    pub name: String,
+    pub expires_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChargingSlot {
+    pub percent: u8,
+    pub plugged: bool,
+    pub message: String,
+    pub expires_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OsdSlot {
+    pub kind: OsdKind,
+    pub percent: u8,
+    pub muted: bool,
+    pub label: String,
+    pub expires_at_ms: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,7 +124,6 @@ pub struct NotificationToast {
     pub started_at_ms: u64,
     pub expires_at_ms: u64,
     pub retract_started_at_ms: Option<u64>,
-    /// True if recalled from the notch's collected dots (dismisses cleanly without re-collecting).
     pub recalled: bool,
 }
 
@@ -148,7 +149,6 @@ impl NotificationToast {
     }
 }
 
-/// Unread notification stored as a clickable app-colored dot on the right side of the notch.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CollectedNotification {
     pub seq: u64,
@@ -159,13 +159,16 @@ pub struct CollectedNotification {
     pub accent_rgb: (f64, f64, f64),
 }
 
+/// Compositional notch state: every live activity (media, workspace, charging, OSD,
+/// collected dots, active notifications) coexists independently and integrates smoothly
+/// into the same unified AMOLED notch instead of overwriting one another.
 #[derive(Clone, Debug, Default)]
 pub struct IslandState {
     pub persistent_media: Option<MediaSummary>,
-    pub transient_primary: Option<PrimaryActivity>,
-    /// Newest at index 0; FIFO expiry starts retraction on oldest first.
+    pub workspace: Option<WorkspaceSlot>,
+    pub charging: Option<ChargingSlot>,
+    pub osd: Option<OsdSlot>,
     pub notifications: Vec<NotificationToast>,
-    /// Unread notification dots collected neatly on the right side of the notch.
     pub collected_notifications: Vec<CollectedNotification>,
     pub hovered: bool,
     pub pinned_expanded: bool,
@@ -174,8 +177,15 @@ pub struct IslandState {
 }
 
 impl IslandState {
+    pub fn active_slot_count(&self) -> usize {
+        usize::from(self.persistent_media.is_some())
+            + usize::from(self.workspace.is_some())
+            + usize::from(self.charging.is_some())
+            + usize::from(self.osd.is_some())
+    }
+
     pub fn has_main_activity(&self) -> bool {
-        self.transient_primary.is_some() || self.persistent_media.is_some()
+        self.active_slot_count() > 0
     }
 
     pub fn is_active(&self) -> bool {
@@ -274,7 +284,7 @@ impl IslandState {
     }
 
     pub fn on_workspace_switch(&mut self, id: i32, name: String, now_ms: u64) {
-        self.transient_primary = Some(PrimaryActivity::WorkspaceSwitch {
+        self.workspace = Some(WorkspaceSlot {
             id,
             name,
             expires_at_ms: now_ms.saturating_add(WORKSPACE_HOLD_MS),
@@ -282,7 +292,7 @@ impl IslandState {
     }
 
     pub fn on_osd(&mut self, ev: OsdEvent, now_ms: u64) {
-        self.transient_primary = Some(PrimaryActivity::Osd {
+        self.osd = Some(OsdSlot {
             kind: ev.kind,
             percent: ev.percent,
             muted: ev.muted,
@@ -294,10 +304,7 @@ impl IslandState {
     /// Returns `true` if this event represents a fresh charger connection that should shake.
     pub fn on_charging(&mut self, percent: u8, plugged: bool, now_ms: u64) -> bool {
         let clamped = percent.min(100);
-        let already_charging = matches!(
-            self.transient_primary,
-            Some(PrimaryActivity::Charging { plugged: true, .. })
-        );
+        let already_charging = self.charging.as_ref().is_some_and(|c| c.plugged);
         let message = if !plugged {
             format!("On battery · {clamped}%")
         } else if clamped >= 100 {
@@ -305,7 +312,7 @@ impl IslandState {
         } else {
             format!("Charging · {clamped}%")
         };
-        self.transient_primary = Some(PrimaryActivity::Charging {
+        self.charging = Some(ChargingSlot {
             percent: clamped,
             plugged,
             message,
@@ -351,8 +358,6 @@ impl IslandState {
         }
     }
 
-    /// Clicking a collected dot on the right side of the notch pops it and expands it
-    /// with the exact same bottom-middle tear-off -> iOS app-open morph animation.
     pub fn recall_collected(&mut self, seq: u64, now_ms: u64) -> bool {
         let Some(pos) = self
             .collected_notifications
@@ -387,7 +392,6 @@ impl IslandState {
         true
     }
 
-    /// Clicking an active expanded notification dismisses it smoothly without re-collecting it.
     pub fn dismiss_notification(&mut self, seq: u64, now_ms: u64) {
         if let Some(notif) = self.notifications.iter_mut().find(|n| n.seq == seq) {
             notif.recalled = true;
@@ -402,28 +406,34 @@ impl IslandState {
 
     pub fn clear_all(&mut self) {
         self.persistent_media = None;
-        self.transient_primary = None;
+        self.workspace = None;
+        self.charging = None;
+        self.osd = None;
         self.notifications.clear();
         self.collected_notifications.clear();
         self.pinned_expanded = false;
         self.hovered_dot_seq = None;
     }
 
-    /// Advances FIFO lifecycle: oldest expired notifications smoothly collapse -> re-absorb
-    /// into the notch, then collect as clickable app-colored dots on the right side of the notch.
     pub fn expire_at(&mut self, now_ms: u64) {
-        if let Some(ref primary) = self.transient_primary {
-            let expired = match primary {
-                PrimaryActivity::WorkspaceSwitch { expires_at_ms, .. }
-                | PrimaryActivity::Charging { expires_at_ms, .. }
-                | PrimaryActivity::Osd { expires_at_ms, .. } => now_ms >= *expires_at_ms,
-            };
-            if expired && !self.hovered {
-                self.transient_primary = None;
-            }
-        }
-
         if !self.hovered {
+            if self
+                .workspace
+                .as_ref()
+                .is_some_and(|w| now_ms >= w.expires_at_ms)
+            {
+                self.workspace = None;
+            }
+            if self
+                .charging
+                .as_ref()
+                .is_some_and(|c| now_ms >= c.expires_at_ms)
+            {
+                self.charging = None;
+            }
+            if self.osd.as_ref().is_some_and(|o| now_ms >= o.expires_at_ms) {
+                self.osd = None;
+            }
             for notif in self.notifications.iter_mut().rev() {
                 if notif.retract_started_at_ms.is_none() && now_ms >= notif.expires_at_ms {
                     notif.retract_started_at_ms = Some(now_ms);
@@ -470,6 +480,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn multiple_triggers_integrate_simultaneously_without_overwriting() {
+        let mut state = IslandState::default();
+        state.set_media_simple("Softly".into(), "Karan Aujla".into(), 0);
+        state.on_workspace_switch(3, "3".into(), 100);
+        state.on_osd(
+            OsdEvent {
+                kind: OsdKind::Volume,
+                percent: 75,
+                muted: false,
+                label: "75%".into(),
+            },
+            200,
+        );
+        state.on_charging(80, true, 300);
+
+        // All 4 live slots coexist simultaneously inside the notch.
+        assert_eq!(state.active_slot_count(), 4);
+        assert!(state.persistent_media.is_some());
+        assert!(state.workspace.is_some());
+        assert!(state.osd.is_some());
+        assert!(state.charging.is_some());
+
+        // Workspace and OSD expire independently while charging and media remain!
+        state.expire_at(2_000);
+        assert!(state.workspace.is_none());
+        assert!(state.osd.is_none());
+        assert!(state.charging.is_some());
+        assert!(state.persistent_media.is_some());
+    }
+
+    #[test]
     fn notification_absorbs_and_collects_on_notch_then_recalls_cleanly() {
         let mut state = IslandState::default();
         state.set_media_simple("Softly".into(), "Karan Aujla".into(), 0);
@@ -482,7 +523,6 @@ mod tests {
             1_000,
         );
 
-        // Expire & absorb -> moves into collected_notifications on right side of notch.
         state.expire_at(5_700);
         assert_eq!(
             state.notifications[0].phase(5_750),
@@ -493,14 +533,15 @@ mod tests {
         assert_eq!(state.collected_notifications.len(), 1);
         let dot_seq = state.collected_notifications[0].seq;
 
-        // Clicking the collected dot pops it and replays tear-off animation.
         assert!(state.recall_collected(dot_seq, 7_000));
         assert!(state.collected_notifications.is_empty());
         assert_eq!(state.notifications.len(), 1);
-        assert_eq!(state.notifications[0].phase(7_050), NotificationPhase::TearingOff);
+        assert_eq!(
+            state.notifications[0].phase(7_050),
+            NotificationPhase::TearingOff
+        );
         assert!(state.notifications[0].recalled);
 
-        // Once the recalled notification finishes, it does NOT re-collect.
         state.expire_at(14_000);
         state.expire_at(14_000 + TOTAL_RETRACT_MS + 10);
         assert!(state.notifications.is_empty());
@@ -510,8 +551,22 @@ mod tests {
     #[test]
     fn notifications_push_older_down_and_expire_fifo() {
         let mut state = IslandState::default();
-        state.push_notification("A".into(), "a".into(), "First".into(), "".into(), (0.2, 0.8, 0.3), 1_000);
-        state.push_notification("B".into(), "b".into(), "Second".into(), "".into(), (0.1, 0.5, 1.0), 2_500);
+        state.push_notification(
+            "A".into(),
+            "a".into(),
+            "First".into(),
+            "".into(),
+            (0.2, 0.8, 0.3),
+            1_000,
+        );
+        state.push_notification(
+            "B".into(),
+            "b".into(),
+            "Second".into(),
+            "".into(),
+            (0.1, 0.5, 1.0),
+            2_500,
+        );
 
         assert_eq!(state.notifications.len(), 2);
         assert_eq!(state.notifications[0].summary, "Second");

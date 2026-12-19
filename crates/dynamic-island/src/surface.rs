@@ -1,9 +1,9 @@
 use crate::accent::IconAccentCache;
 use crate::model::{
-    CollectedNotification, IslandState, MediaSummary, NotificationPhase, PrimaryActivity,
-    battery_color_tier, format_time_mm_ss,
+    CollectedNotification, IslandState, MediaSummary, NotificationPhase, battery_color_tier,
+    format_time_mm_ss,
 };
-use crate::physics::{IslandPhysics, IslandRenderFrame};
+use crate::physics::{IslandPhysics, IslandRenderFrame, integrated_osd_width};
 use gtk::cairo;
 use gtk::gdk::prelude::GdkCairoContextExt;
 use gtk::gdk_pixbuf::Pixbuf;
@@ -23,7 +23,7 @@ use std::f64::consts::{FRAC_PI_2, PI};
 use std::rc::Rc;
 use std::time::Instant;
 
-const SURFACE_WIDTH: i32 = 480;
+const SURFACE_WIDTH: i32 = 680;
 const SURFACE_HEIGHT: i32 = 440;
 
 #[derive(Clone, Copy, Debug)]
@@ -622,60 +622,25 @@ fn draw_notch_and_stack(
         } else {
             0.0
         };
+        let content_alpha = ((notch_h - 14.0) / 22.0).clamp(0.0, 1.0) * frame.notch_alpha;
+        let slots = state.active_slot_count();
 
-        if let Some(ref primary) = state.transient_primary {
-            match primary {
-                PrimaryActivity::WorkspaceSwitch { id, name, .. } => {
-                    draw_workspace_content(
-                        cr,
-                        notch_x,
-                        0.0,
-                        notch_w - dots_reserved_w,
-                        notch_h,
-                        *id,
-                        name,
-                        state.is_expanded_detail(),
-                        frame.notch_alpha,
-                    );
-                }
-                PrimaryActivity::Charging {
-                    percent, message, ..
-                } => {
-                    draw_charging_content(
-                        cr,
-                        notch_x,
-                        0.0,
-                        notch_w,
-                        notch_h,
-                        *percent,
-                        message,
-                        frame,
-                    );
-                }
-                PrimaryActivity::Osd {
-                    kind,
-                    percent,
-                    muted,
-                    label,
-                    ..
-                } => {
-                    let content_alpha =
-                        ((notch_h - 14.0) / 22.0).clamp(0.0, 1.0) * frame.notch_alpha;
-                    draw_osd_content(
-                        cr,
-                        notch_x,
-                        0.0,
-                        notch_w - dots_reserved_w,
-                        notch_h,
-                        *kind,
-                        *percent,
-                        *muted,
-                        label,
-                        frame.osd_fill,
-                        content_alpha,
-                    );
-                }
-            }
+        if slots >= 2 {
+            draw_integrated_notch_slots(
+                cr,
+                notch_x,
+                0.0,
+                notch_w,
+                notch_h,
+                now_ms,
+                state,
+                frame,
+                dots_reserved_w,
+                content_alpha,
+                pointer_xy,
+                cache,
+                hits,
+            );
         } else if let Some(ref media) = state.persistent_media {
             draw_media_content(
                 cr,
@@ -691,6 +656,43 @@ fn draw_notch_and_stack(
                 cache,
                 hits,
             );
+        } else if let Some(ref charging) = state.charging {
+            draw_charging_content(
+                cr,
+                notch_x,
+                0.0,
+                notch_w,
+                notch_h,
+                charging.percent,
+                &charging.message,
+                frame,
+            );
+        } else if let Some(ref osd) = state.osd {
+            draw_osd_content(
+                cr,
+                notch_x,
+                0.0,
+                notch_w - dots_reserved_w,
+                notch_h,
+                osd.kind,
+                osd.percent,
+                osd.muted,
+                &osd.label,
+                frame.osd_fill,
+                content_alpha,
+            );
+        } else if let Some(ref ws) = state.workspace {
+            draw_workspace_content(
+                cr,
+                notch_x,
+                0.0,
+                notch_w - dots_reserved_w,
+                notch_h,
+                ws.id,
+                &ws.name,
+                state.is_expanded_detail(),
+                content_alpha,
+            );
         } else if !state.collected_notifications.is_empty() {
             draw_collected_idle_notch(
                 cr,
@@ -705,13 +707,9 @@ fn draw_notch_and_stack(
         }
 
         // Draw collected unread notification dots neatly on the right side of the notch.
-        if !state.collected_notifications.is_empty()
-            && !matches!(state.transient_primary, Some(PrimaryActivity::Charging { .. }))
-        {
-            let dots_cy = if state.persistent_media.is_some()
-                && state.transient_primary.is_none()
-                && frame.media_expand > 0.35
-            {
+        let standalone_charging = slots == 1 && state.charging.is_some();
+        if !state.collected_notifications.is_empty() && !standalone_charging {
+            let dots_cy = if state.persistent_media.is_some() && frame.media_expand > 0.35 {
                 28.0
             } else {
                 notch_h * 0.5
@@ -904,6 +902,290 @@ fn draw_collected_dots_right(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn draw_integrated_notch_slots(
+    cr: &cairo::Context,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    now_ms: u64,
+    state: &IslandState,
+    frame: &IslandRenderFrame,
+    dots_reserved_w: f64,
+    alpha: f64,
+    pointer_xy: Option<(f64, f64)>,
+    cache: &mut IconAccentCache,
+    hits: &mut HitRegions,
+) {
+    if alpha <= 0.02 {
+        return;
+    }
+    let avail_w = (w - dots_reserved_w).max(60.0);
+    let expanded_media = state.persistent_media.is_some() && frame.media_expand > 0.35;
+    let row_h = if expanded_media { 56.0 } else { h };
+
+    // Calculate proportional slot widths so every active slot fits cleanly inside `avail_w`.
+    let want_ws = if state.workspace.is_some() { 46.0 } else { 0.0 };
+    let want_charge = if state.charging.is_some() { 108.0 } else { 0.0 };
+    let want_osd = state
+        .osd
+        .as_ref()
+        .map(|o| integrated_osd_width(o.kind))
+        .unwrap_or(0.0);
+    let want_media = if state.persistent_media.is_some() {
+        (avail_w - want_ws - want_charge - want_osd).max(160.0)
+    } else {
+        0.0
+    };
+    let want_sum = (want_ws + want_media + want_charge + want_osd).max(1.0);
+    let scale = (avail_w / want_sum).min(1.0);
+
+    let ws_w = want_ws * scale;
+    let media_w = want_media * scale;
+    let charge_w = want_charge * scale;
+    let osd_w = want_osd * scale;
+
+    let mut cur_x = x;
+    let mut drew_any = false;
+
+    if let Some(ref ws) = state.workspace {
+        let a = alpha * frame.ws_presence.max(0.15);
+        draw_compact_workspace_slot(cr, cur_x, y, ws_w, row_h, ws.id, &ws.name, a);
+        cur_x += ws_w;
+        drew_any = true;
+    }
+
+    if let Some(ref media) = state.persistent_media {
+        if drew_any {
+            draw_slot_divider(cr, cur_x, y, row_h, alpha);
+        }
+        draw_media_header_row(
+            cr,
+            cur_x,
+            y,
+            media_w,
+            row_h,
+            media,
+            frame,
+            0.0,
+            cache,
+        );
+        cur_x += media_w;
+        drew_any = true;
+    }
+
+    if let Some(ref charging) = state.charging {
+        if drew_any {
+            draw_slot_divider(cr, cur_x, y, row_h, alpha);
+        }
+        let a = alpha * frame.charge_presence.max(0.15);
+        draw_compact_charging_slot(
+            cr,
+            cur_x,
+            y,
+            charge_w,
+            row_h,
+            charging.percent,
+            frame.charge_fill,
+            a,
+        );
+        cur_x += charge_w;
+        drew_any = true;
+    }
+
+    if let Some(ref osd) = state.osd {
+        if drew_any {
+            draw_slot_divider(cr, cur_x, y, row_h, alpha);
+        }
+        let a = alpha * frame.osd_presence.max(0.15);
+        draw_osd_content(
+            cr,
+            cur_x,
+            y,
+            osd_w,
+            row_h,
+            osd.kind,
+            osd.percent,
+            osd.muted,
+            &osd.label,
+            frame.osd_fill,
+            a,
+        );
+    }
+
+    // If media is hover-expanded while integrated with other slots, show lyrics + controls below.
+    if let Some(ref media) = state.persistent_media
+        && frame.media_expand > 0.35
+    {
+        draw_media_expanded_drawer(
+            cr,
+            x,
+            y + row_h,
+            w,
+            h,
+            now_ms,
+            media,
+            frame.media_expand,
+            frame.notch_alpha,
+            pointer_xy,
+            hits,
+        );
+    }
+}
+
+fn draw_slot_divider(cr: &cairo::Context, x: f64, y: f64, h: f64, alpha: f64) {
+    let pad = (h * 0.24).clamp(6.0, 12.0);
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.14 * alpha);
+    cr.set_line_width(1.0);
+    cr.move_to(x + 0.5, y + pad);
+    cr.line_to(x + 0.5, y + h - pad);
+    let _ = cr.stroke();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_compact_workspace_slot(
+    cr: &cairo::Context,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    id: i32,
+    name: &str,
+    alpha: f64,
+) {
+    let badge = (h - 20.0).clamp(20.0, 26.0);
+    let bx = x + (w - badge) * 0.5;
+    let by = y + (h - badge) * 0.5;
+    pill_path(cr, bx, by, badge, badge);
+    cr.set_source_rgba(0.95, 0.95, 0.97, alpha);
+    let _ = cr.fill();
+
+    let badge_text = if id > 0 {
+        id.to_string()
+    } else {
+        name.chars()
+            .next()
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "·".into())
+    };
+    draw_pango_label_centered_y(
+        cr,
+        &badge_text,
+        bx,
+        by + badge * 0.5,
+        badge,
+        "Inter Bold 9",
+        pango::Alignment::Center,
+        (0.0, 0.0, 0.0, alpha),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_compact_charging_slot(
+    cr: &cairo::Context,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    percent: u8,
+    charge_fill: f64,
+    alpha: f64,
+) {
+    let (r, g, b) = battery_color_tier(percent).rgb();
+    let cy = y + h * 0.5;
+    let pill_w = (w - 16.0).max(52.0);
+    let pill_h = 24.0;
+    let px = x + (w - pill_w) * 0.5;
+    let py = cy - pill_h * 0.5;
+
+    // Subtle tinted battery capsule with live fill bar inside.
+    cr.save().ok();
+    pill_path(cr, px, py, pill_w, pill_h);
+    cr.set_source_rgba(r, g, b, 0.18 * alpha);
+    let _ = cr.fill();
+    pill_path(cr, px, py, pill_w, pill_h);
+    cr.clip();
+    let fill_w = pill_w * charge_fill.clamp(0.0, 1.0);
+    cr.rectangle(px, py, fill_w, pill_h);
+    cr.set_source_rgba(r, g, b, 0.34 * alpha);
+    let _ = cr.fill();
+    cr.restore().ok();
+
+    draw_lightning_bolt(cr, px + 14.0, cy, 11.5, (r, g, b, alpha));
+    draw_pango_label_centered_y(
+        cr,
+        &format!("{percent}%"),
+        px + 22.0,
+        cy,
+        (pill_w - 28.0).max(24.0),
+        "Inter SemiBold 8.5",
+        pango::Alignment::Center,
+        (0.98, 0.98, 0.99, alpha),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_media_header_row(
+    cr: &cairo::Context,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    media: &MediaSummary,
+    frame: &IslandRenderFrame,
+    dots_reserved_w: f64,
+    cache: &mut IconAccentCache,
+) {
+    let expand = frame.media_expand;
+    let alpha = frame.notch_alpha;
+    let art_pb = media.art_path.as_deref().and_then(|p| cache.load_art(p));
+
+    let art_size = (30.0 + 10.0 * expand).min(h - 14.0).max(22.0);
+    let art_x = x + 12.0;
+    let art_y = y + (h - art_size) * 0.5;
+    draw_rounded_pixbuf_or_placeholder(
+        cr,
+        art_pb.as_ref(),
+        art_x,
+        art_y,
+        art_size,
+        art_size,
+        8.0,
+        (0.16, 0.16, 0.20),
+        alpha,
+    );
+
+    let text_x = art_x + art_size + 10.0;
+    let viz_w = 30.0;
+    let text_w = (w - (text_x - x) - viz_w - dots_reserved_w - 16.0).max(36.0);
+    draw_pango_text(
+        cr,
+        &media.title,
+        text_x,
+        art_y + 1.0,
+        text_w,
+        "Inter SemiBold 9.5",
+        pango::Alignment::Left,
+        (0.97, 0.97, 0.99, alpha),
+    );
+    draw_pango_text(
+        cr,
+        &media.artist,
+        text_x,
+        art_y + 16.0,
+        text_w,
+        "Inter Regular 8.5",
+        pango::Alignment::Left,
+        (0.60, 0.60, 0.66, alpha),
+    );
+
+    let viz_right = x + w - 12.0 - dots_reserved_w;
+    let viz_x = viz_right - 26.0;
+    let viz_cy = art_y + art_size * 0.5;
+    draw_real_visualizer(cr, viz_x, viz_cy, &frame.viz_bars, media.playing, alpha);
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_media_content(
     cr: &cairo::Context,
     x: f64,
@@ -982,163 +1264,188 @@ fn draw_media_content(
 
     // Expanded detail drawer: ONLY visible while hovering (fades out cleanly as pill shrinks).
     if expand > 0.35 {
-        let detail_alpha = ((expand - 0.35) / 0.65).clamp(0.0, 1.0) * alpha;
-        let inner_x = x + 16.0;
-        let inner_w = (w - 32.0).max(80.0);
-        let pos_ms = media.estimated_position_ms(now_ms);
-
-        // Optional animated synced lyrics viewport.
-        let mut cursor_y = art_y + art_size + 8.0;
-        if let Some(ref lyrics) = media.lyrics
-            && let Some(win) = lyrics.window_at(pos_ms)
-        {
-            let lyrics_h = 46.0;
-            // Subtle vertical lift as a fresh lyric line enters.
-            let lift = (1.0 - (win.line_progress * 6.0).min(1.0)) * 3.5;
-
-            if let Some(prev) = win.prev {
-                draw_pango_text(
-                    cr,
-                    prev,
-                    inner_x,
-                    cursor_y - 1.0,
-                    inner_w,
-                    "Inter Regular 8",
-                    pango::Alignment::Center,
-                    (1.0, 1.0, 1.0, 0.34 * detail_alpha),
-                );
-            }
-            if let Some(curr) = win.current {
-                draw_pango_text(
-                    cr,
-                    curr,
-                    inner_x,
-                    cursor_y + 13.0 + lift,
-                    inner_w,
-                    "Inter SemiBold 9.5",
-                    pango::Alignment::Center,
-                    (1.0, 1.0, 1.0, 0.98 * detail_alpha),
-                );
-            }
-            if let Some(next) = win.next {
-                draw_pango_text(
-                    cr,
-                    next,
-                    inner_x,
-                    cursor_y + 30.0,
-                    inner_w,
-                    "Inter Regular 8",
-                    pango::Alignment::Center,
-                    (1.0, 1.0, 1.0, 0.36 * detail_alpha),
-                );
-            }
-            cursor_y += lyrics_h + 4.0;
-        } else {
-            cursor_y += 6.0;
-        }
-
-        // Seekable duration bar + crisp Inter tabular elapsed/total timing (never ellipsized).
-        let time_w = 46.0;
-        let bar_x = inner_x + time_w + 8.0;
-        let bar_w = (inner_w - time_w * 2.0 - 16.0).max(40.0);
-        let bar_cy = cursor_y + 9.0;
-
-        let bar_hit = RectF {
-            x: bar_x,
-            y: bar_cy - 11.0,
-            w: bar_w,
-            h: 22.0,
-        };
-        hits.media_progress = Some(bar_hit);
-        let bar_hovered = pointer_xy.is_some_and(|(px, py)| bar_hit.contains(px, py));
-        let bar_h = if bar_hovered { 5.5 } else { 4.0 };
-
-        draw_pango_label_centered_y(
+        draw_media_expanded_drawer(
             cr,
-            &format_time_mm_ss(pos_ms),
-            inner_x,
-            bar_cy,
-            time_w,
-            "Inter Medium 8.5",
-            pango::Alignment::Left,
-            (0.72, 0.72, 0.78, detail_alpha),
+            x,
+            art_y + art_size + 8.0,
+            w,
+            h,
+            now_ms,
+            media,
+            expand,
+            alpha,
+            pointer_xy,
+            hits,
         );
-        draw_pango_label_centered_y(
-            cr,
-            &format_time_mm_ss(media.duration_ms),
-            inner_x + inner_w - time_w,
-            bar_cy,
-            time_w,
-            "Inter Medium 8.5",
-            pango::Alignment::Right,
-            (0.72, 0.72, 0.78, detail_alpha),
-        );
-
-        pill_path(cr, bar_x, bar_cy - bar_h * 0.5, bar_w, bar_h);
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.18 * detail_alpha);
-        let _ = cr.fill();
-
-        let ratio = media.progress_ratio(now_ms);
-        let fill_w = (bar_w * ratio).max(bar_h);
-        pill_path(cr, bar_x, bar_cy - bar_h * 0.5, fill_w, bar_h);
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.94 * detail_alpha);
-        let _ = cr.fill();
-
-        // Interactive vector media controls: Previous | Play/Pause | Next.
-        let ctrl_cy = (h - 24.0).max(bar_cy + 24.0);
-        let mid_x = x + w * 0.5;
-        let btn_size = 32.0;
-
-        let prev_rect = RectF {
-            x: mid_x - 62.0 - btn_size * 0.5,
-            y: ctrl_cy - btn_size * 0.5,
-            w: btn_size,
-            h: btn_size,
-        };
-        let play_rect = RectF {
-            x: mid_x - 18.0,
-            y: ctrl_cy - 18.0,
-            w: 36.0,
-            h: 36.0,
-        };
-        let next_rect = RectF {
-            x: mid_x + 62.0 - btn_size * 0.5,
-            y: ctrl_cy - btn_size * 0.5,
-            w: btn_size,
-            h: btn_size,
-        };
-        hits.media_prev = Some(prev_rect);
-        hits.media_play_pause = Some(play_rect);
-        hits.media_next = Some(next_rect);
-
-        let prev_hov = pointer_xy.is_some_and(|(px, py)| prev_rect.contains(px, py));
-        let play_hov = pointer_xy.is_some_and(|(px, py)| play_rect.contains(px, py));
-        let next_hov = pointer_xy.is_some_and(|(px, py)| next_rect.contains(px, py));
-
-        if prev_hov {
-            pill_path(cr, prev_rect.x, prev_rect.y, prev_rect.w, prev_rect.h);
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.12 * detail_alpha);
-            let _ = cr.fill();
-        }
-        draw_skip_icon(cr, mid_x - 62.0, ctrl_cy, false, detail_alpha);
-
-        pill_path(cr, play_rect.x, play_rect.y, play_rect.w, play_rect.h);
-        cr.set_source_rgba(
-            1.0,
-            1.0,
-            1.0,
-            (if play_hov { 0.22 } else { 0.14 }) * detail_alpha,
-        );
-        let _ = cr.fill();
-        draw_play_pause_icon(cr, mid_x, ctrl_cy, media.playing, detail_alpha);
-
-        if next_hov {
-            pill_path(cr, next_rect.x, next_rect.y, next_rect.w, next_rect.h);
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.12 * detail_alpha);
-            let _ = cr.fill();
-        }
-        draw_skip_icon(cr, mid_x + 62.0, ctrl_cy, true, detail_alpha);
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_media_expanded_drawer(
+    cr: &cairo::Context,
+    x: f64,
+    start_y: f64,
+    w: f64,
+    h: f64,
+    now_ms: u64,
+    media: &MediaSummary,
+    expand: f64,
+    alpha: f64,
+    pointer_xy: Option<(f64, f64)>,
+    hits: &mut HitRegions,
+) {
+    let detail_alpha = ((expand - 0.35) / 0.65).clamp(0.0, 1.0) * alpha;
+    let inner_x = x + 16.0;
+    let inner_w = (w - 32.0).max(80.0);
+    let pos_ms = media.estimated_position_ms(now_ms);
+
+    let mut cursor_y = start_y;
+    if let Some(ref lyrics) = media.lyrics
+        && let Some(win) = lyrics.window_at(pos_ms)
+    {
+        let lyrics_h = 46.0;
+        let lift = (1.0 - (win.line_progress * 6.0).min(1.0)) * 3.5;
+
+        if let Some(prev) = win.prev {
+            draw_pango_text(
+                cr,
+                prev,
+                inner_x,
+                cursor_y - 1.0,
+                inner_w,
+                "Inter Regular 8",
+                pango::Alignment::Center,
+                (1.0, 1.0, 1.0, 0.34 * detail_alpha),
+            );
+        }
+        if let Some(curr) = win.current {
+            draw_pango_text(
+                cr,
+                curr,
+                inner_x,
+                cursor_y + 13.0 + lift,
+                inner_w,
+                "Inter SemiBold 9.5",
+                pango::Alignment::Center,
+                (1.0, 1.0, 1.0, 0.98 * detail_alpha),
+            );
+        }
+        if let Some(next) = win.next {
+            draw_pango_text(
+                cr,
+                next,
+                inner_x,
+                cursor_y + 30.0,
+                inner_w,
+                "Inter Regular 8",
+                pango::Alignment::Center,
+                (1.0, 1.0, 1.0, 0.36 * detail_alpha),
+            );
+        }
+        cursor_y += lyrics_h + 4.0;
+    } else {
+        cursor_y += 6.0;
+    }
+
+    let time_w = 46.0;
+    let bar_x = inner_x + time_w + 8.0;
+    let bar_w = (inner_w - time_w * 2.0 - 16.0).max(40.0);
+    let bar_cy = cursor_y + 9.0;
+
+    let bar_hit = RectF {
+        x: bar_x,
+        y: bar_cy - 11.0,
+        w: bar_w,
+        h: 22.0,
+    };
+    hits.media_progress = Some(bar_hit);
+    let bar_hovered = pointer_xy.is_some_and(|(px, py)| bar_hit.contains(px, py));
+    let bar_h = if bar_hovered { 5.5 } else { 4.0 };
+
+    draw_pango_label_centered_y(
+        cr,
+        &format_time_mm_ss(pos_ms),
+        inner_x,
+        bar_cy,
+        time_w,
+        "Inter Medium 8.5",
+        pango::Alignment::Left,
+        (0.72, 0.72, 0.78, detail_alpha),
+    );
+    draw_pango_label_centered_y(
+        cr,
+        &format_time_mm_ss(media.duration_ms),
+        inner_x + inner_w - time_w,
+        bar_cy,
+        time_w,
+        "Inter Medium 8.5",
+        pango::Alignment::Right,
+        (0.72, 0.72, 0.78, detail_alpha),
+    );
+
+    pill_path(cr, bar_x, bar_cy - bar_h * 0.5, bar_w, bar_h);
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.18 * detail_alpha);
+    let _ = cr.fill();
+
+    let ratio = media.progress_ratio(now_ms);
+    let fill_w = (bar_w * ratio).max(bar_h);
+    pill_path(cr, bar_x, bar_cy - bar_h * 0.5, fill_w, bar_h);
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.94 * detail_alpha);
+    let _ = cr.fill();
+
+    let ctrl_cy = (h - 24.0).max(bar_cy + 24.0);
+    let mid_x = x + w * 0.5;
+    let btn_size = 32.0;
+
+    let prev_rect = RectF {
+        x: mid_x - 62.0 - btn_size * 0.5,
+        y: ctrl_cy - btn_size * 0.5,
+        w: btn_size,
+        h: btn_size,
+    };
+    let play_rect = RectF {
+        x: mid_x - 18.0,
+        y: ctrl_cy - 18.0,
+        w: 36.0,
+        h: 36.0,
+    };
+    let next_rect = RectF {
+        x: mid_x + 62.0 - btn_size * 0.5,
+        y: ctrl_cy - btn_size * 0.5,
+        w: btn_size,
+        h: btn_size,
+    };
+    hits.media_prev = Some(prev_rect);
+    hits.media_play_pause = Some(play_rect);
+    hits.media_next = Some(next_rect);
+
+    let prev_hov = pointer_xy.is_some_and(|(px, py)| prev_rect.contains(px, py));
+    let play_hov = pointer_xy.is_some_and(|(px, py)| play_rect.contains(px, py));
+    let next_hov = pointer_xy.is_some_and(|(px, py)| next_rect.contains(px, py));
+
+    if prev_hov {
+        pill_path(cr, prev_rect.x, prev_rect.y, prev_rect.w, prev_rect.h);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.12 * detail_alpha);
+        let _ = cr.fill();
+    }
+    draw_skip_icon(cr, mid_x - 62.0, ctrl_cy, false, detail_alpha);
+
+    pill_path(cr, play_rect.x, play_rect.y, play_rect.w, play_rect.h);
+    cr.set_source_rgba(
+        1.0,
+        1.0,
+        1.0,
+        (if play_hov { 0.22 } else { 0.14 }) * detail_alpha,
+    );
+    let _ = cr.fill();
+    draw_play_pause_icon(cr, mid_x, ctrl_cy, media.playing, detail_alpha);
+
+    if next_hov {
+        pill_path(cr, next_rect.x, next_rect.y, next_rect.w, next_rect.h);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.12 * detail_alpha);
+        let _ = cr.fill();
+    }
+    draw_skip_icon(cr, mid_x + 62.0, ctrl_cy, true, detail_alpha);
 }
 
 fn draw_real_visualizer(
