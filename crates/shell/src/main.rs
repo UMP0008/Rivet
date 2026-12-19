@@ -12,6 +12,7 @@ use rivet_services::ipc_bus::{BindOutcome, IpcServer, default_socket_path};
 use rivet_services::lyrics::fetch_synced_lyrics;
 use rivet_services::media::{MediaCommand, MediaPlaybackStatus, spawn_mpris_watcher};
 use rivet_services::notifications::{NotificationServerStatus, spawn_notification_server};
+use rivet_services::osd::spawn_osd_watchers;
 use rivet_services::power::{PowerEvent, spawn_upower_watcher};
 use rivet_ui::edge_trigger::spawn_edge_triggers_all_monitors;
 use rivet_ui::fluid_surface::{BackdropCatcher, OpenTriggerSource};
@@ -286,7 +287,20 @@ fn start_background_services(
                 });
             }
 
-            // 5. Unix control socket server for rivetctl.
+            // 5. Hardware / Fn-key OSD watchers (volume, mic mute, brightness, kbd backlight, caps lock).
+            {
+                let (osd_tx, mut osd_rx) = tokio::sync::mpsc::channel(32);
+                spawn_osd_watchers(osd_tx);
+                tokio::spawn(async move {
+                    while let Some(ev) = osd_rx.recv().await {
+                        glib::MainContext::default().invoke(move || {
+                            with_island(|island| island.on_osd(ev));
+                        });
+                    }
+                });
+            }
+
+            // 6. Unix control socket server for rivetctl.
             let serve_res = server
                 .serve(|req| async move {
                     let (tx, rx) = tokio::sync::oneshot::channel();

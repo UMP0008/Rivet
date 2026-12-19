@@ -16,6 +16,7 @@ use rivet_core::fluid::AnchorOrigin;
 use rivet_services::audio_viz::VIZ_BANDS;
 use rivet_services::lyrics::SyncedLyrics;
 use rivet_services::media::MediaCommand;
+use rivet_services::osd::{OsdEvent, OsdKind};
 use rivet_ui::fluid_surface::{LayerKeyboardPolicy, configure_layer_window};
 use std::cell::{Cell, RefCell};
 use std::f64::consts::{FRAC_PI_2, PI};
@@ -340,6 +341,15 @@ impl DynamicIslandSurface {
         self.wake();
     }
 
+    pub fn on_osd(&self, ev: OsdEvent) {
+        {
+            let mut rt = self.runtime.borrow_mut();
+            let now = rt.now_ms();
+            rt.state.on_osd(ev, now);
+        }
+        self.wake();
+    }
+
     pub fn on_notification(
         &self,
         app_name: String,
@@ -640,6 +650,29 @@ fn draw_notch_and_stack(
                         *percent,
                         message,
                         frame,
+                    );
+                }
+                PrimaryActivity::Osd {
+                    kind,
+                    percent,
+                    muted,
+                    label,
+                    ..
+                } => {
+                    let content_alpha =
+                        ((notch_h - 14.0) / 22.0).clamp(0.0, 1.0) * frame.notch_alpha;
+                    draw_osd_content(
+                        cr,
+                        notch_x,
+                        0.0,
+                        notch_w - dots_reserved_w,
+                        notch_h,
+                        *kind,
+                        *percent,
+                        *muted,
+                        label,
+                        frame.osd_fill,
+                        content_alpha,
                     );
                 }
             }
@@ -1549,5 +1582,223 @@ fn draw_lightning_bolt(cr: &cairo::Context, cx: f64, cy: f64, size: f64, rgba: (
     cr.line_to(cx + s * 0.62, cy - s * 0.10);
     cr.line_to(cx + s * 0.04, cy - s * 0.10);
     cr.close_path();
+    let _ = cr.fill();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_osd_content(
+    cr: &cairo::Context,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    kind: OsdKind,
+    percent: u8,
+    muted: bool,
+    label: &str,
+    osd_fill: f64,
+    alpha: f64,
+) {
+    if alpha <= 0.02 {
+        return;
+    }
+    let cy = y + h * 0.5;
+    let icon_cx = x + 22.0;
+
+    match kind {
+        OsdKind::Volume => draw_speaker_icon(cr, icon_cx, cy, muted, percent, alpha),
+        OsdKind::MicMute => draw_mic_icon(cr, icon_cx, cy, muted, alpha),
+        OsdKind::Brightness => draw_sun_icon(cr, icon_cx, cy, alpha),
+        OsdKind::KeyboardBacklight => draw_kbd_light_icon(cr, icon_cx, cy, muted, alpha),
+        OsdKind::CapsLock => draw_capslock_icon(cr, icon_cx, cy, !muted, alpha),
+    }
+
+    match kind {
+        OsdKind::Volume | OsdKind::Brightness | OsdKind::KeyboardBacklight => {
+            let label_w = 46.0;
+            let bar_x = x + 40.0;
+            let bar_w = (w - 40.0 - label_w - 18.0).max(40.0);
+            let bar_h = 5.0;
+
+            pill_path(cr, bar_x, cy - bar_h * 0.5, bar_w, bar_h);
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.18 * alpha);
+            let _ = cr.fill();
+
+            if !muted && osd_fill > 0.005 {
+                let fill_w = (bar_w * osd_fill.clamp(0.0, 1.0)).max(bar_h);
+                pill_path(cr, bar_x, cy - bar_h * 0.5, fill_w, bar_h);
+                if kind == OsdKind::Volume && percent > 100 {
+                    cr.set_source_rgba(1.0, 0.624, 0.039, alpha);
+                } else {
+                    cr.set_source_rgba(1.0, 1.0, 1.0, alpha);
+                }
+                let _ = cr.fill();
+            }
+
+            let text_rgba = if muted {
+                (1.0, 0.271, 0.227, alpha)
+            } else {
+                (0.95, 0.95, 0.97, alpha)
+            };
+            draw_pango_label_centered_y(
+                cr,
+                label,
+                x + w - label_w - 14.0,
+                cy,
+                label_w,
+                "Inter SemiBold 9",
+                pango::Alignment::Right,
+                text_rgba,
+            );
+        }
+        OsdKind::MicMute | OsdKind::CapsLock => {
+            let text_rgba = if muted && kind == OsdKind::MicMute {
+                (1.0, 0.271, 0.227, alpha)
+            } else {
+                (0.96, 0.96, 0.98, alpha)
+            };
+            draw_pango_label_centered_y(
+                cr,
+                label,
+                x + 40.0,
+                cy,
+                (w - 54.0).max(40.0),
+                "Inter SemiBold 9.5",
+                pango::Alignment::Left,
+                text_rgba,
+            );
+        }
+    }
+}
+
+fn draw_speaker_icon(
+    cr: &cairo::Context,
+    cx: f64,
+    cy: f64,
+    muted: bool,
+    percent: u8,
+    alpha: f64,
+) {
+    let color = if muted {
+        (1.0, 0.271, 0.227, alpha)
+    } else {
+        (1.0, 1.0, 1.0, alpha)
+    };
+    cr.set_source_rgba(color.0, color.1, color.2, color.3);
+    // Speaker body + cone
+    cr.new_path();
+    cr.move_to(cx - 7.5, cy - 2.6);
+    cr.line_to(cx - 4.0, cy - 2.6);
+    cr.line_to(cx + 0.5, cy - 6.2);
+    cr.line_to(cx + 0.5, cy + 6.2);
+    cr.line_to(cx - 4.0, cy + 2.6);
+    cr.line_to(cx - 7.5, cy + 2.6);
+    cr.close_path();
+    let _ = cr.fill();
+
+    cr.set_line_width(1.6);
+    cr.set_line_cap(cairo::LineCap::Round);
+    if muted {
+        cr.move_to(cx + 3.0, cy - 3.2);
+        cr.line_to(cx + 8.0, cy + 3.2);
+        cr.move_to(cx + 8.0, cy - 3.2);
+        cr.line_to(cx + 3.0, cy + 3.2);
+        let _ = cr.stroke();
+    } else {
+        if percent > 0 {
+            cr.new_path();
+            cr.arc(cx + 1.0, cy, 4.2, -0.7, 0.7);
+            let _ = cr.stroke();
+        }
+        if percent > 45 {
+            cr.new_path();
+            cr.arc(cx + 1.0, cy, 7.2, -0.72, 0.72);
+            let _ = cr.stroke();
+        }
+    }
+}
+
+fn draw_mic_icon(cr: &cairo::Context, cx: f64, cy: f64, muted: bool, alpha: f64) {
+    let color = if muted {
+        (1.0, 0.271, 0.227, alpha)
+    } else {
+        (1.0, 1.0, 1.0, alpha)
+    };
+    cr.set_source_rgba(color.0, color.1, color.2, color.3);
+    pill_path(cr, cx - 2.8, cy - 7.0, 5.6, 9.2);
+    let _ = cr.fill();
+
+    cr.set_line_width(1.6);
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.new_path();
+    cr.arc(cx, cy - 1.5, 5.4, 0.15, PI - 0.15);
+    let _ = cr.stroke();
+    cr.move_to(cx, cy + 3.9);
+    cr.line_to(cx, cy + 7.2);
+    cr.move_to(cx - 3.0, cy + 7.2);
+    cr.line_to(cx + 3.0, cy + 7.2);
+    let _ = cr.stroke();
+
+    if muted {
+        cr.move_to(cx - 6.5, cy - 6.5);
+        cr.line_to(cx + 6.5, cy + 6.5);
+        let _ = cr.stroke();
+    }
+}
+
+fn draw_sun_icon(cr: &cairo::Context, cx: f64, cy: f64, alpha: f64) {
+    cr.set_source_rgba(1.0, 1.0, 1.0, alpha);
+    cr.arc(cx, cy, 3.6, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+
+    cr.set_line_width(1.6);
+    cr.set_line_cap(cairo::LineCap::Round);
+    for i in 0..8 {
+        let ang = i as f64 * (PI / 4.0);
+        let (s, c) = ang.sin_cos();
+        cr.move_to(cx + c * 5.6, cy + s * 5.6);
+        cr.line_to(cx + c * 7.8, cy + s * 7.8);
+    }
+    let _ = cr.stroke();
+}
+
+fn draw_kbd_light_icon(cr: &cairo::Context, cx: f64, cy: f64, off: bool, alpha: f64) {
+    let a = if off { 0.45 * alpha } else { alpha };
+    cr.set_source_rgba(1.0, 1.0, 1.0, a);
+    cr.set_line_width(1.6);
+    cr.set_line_cap(cairo::LineCap::Round);
+    // Horizontal base bar + 3 upward light rays
+    cr.move_to(cx - 6.5, cy + 3.5);
+    cr.line_to(cx + 6.5, cy + 3.5);
+    let _ = cr.stroke();
+    if !off {
+        for &(dx, dy) in &[(-4.5, -2.5), (0.0, -4.5), (4.5, -2.5)] {
+            cr.move_to(cx + dx * 0.55, cy + 0.5);
+            cr.line_to(cx + dx, cy + dy);
+        }
+        let _ = cr.stroke();
+    }
+}
+
+fn draw_capslock_icon(cr: &cairo::Context, cx: f64, cy: f64, active: bool, alpha: f64) {
+    let a = if active { alpha } else { 0.55 * alpha };
+    cr.set_source_rgba(1.0, 1.0, 1.0, a);
+    cr.set_line_width(1.6);
+    cr.set_line_join(cairo::LineJoin::Round);
+    cr.new_path();
+    cr.move_to(cx, cy - 6.8);
+    cr.line_to(cx + 6.0, cy + 0.5);
+    cr.line_to(cx + 2.6, cy + 0.5);
+    cr.line_to(cx + 2.6, cy + 4.0);
+    cr.line_to(cx - 2.6, cy + 4.0);
+    cr.line_to(cx - 2.6, cy + 0.5);
+    cr.line_to(cx - 6.0, cy + 0.5);
+    cr.close_path();
+    if active {
+        let _ = cr.fill();
+    } else {
+        let _ = cr.stroke();
+    }
+    rounded_rect_path(cr, cx - 3.2, cy + 5.6, 6.4, 2.0, 0.8);
     let _ = cr.fill();
 }

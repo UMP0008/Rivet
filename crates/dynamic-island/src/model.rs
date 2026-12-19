@@ -1,12 +1,14 @@
 use rivet_services::audio_viz::VIZ_BANDS;
 use rivet_services::lyrics::SyncedLyrics;
+use rivet_services::osd::{OsdEvent, OsdKind};
 
 pub const WORKSPACE_HOLD_MS: u64 = 1_650;
+pub const OSD_HOLD_MS: u64 = 1_650;
 pub const CHARGING_HOLD_MS: u64 = 3_600;
 pub const NOTIFICATION_HOLD_MS: u64 = 4_600;
 pub const TEAR_OFF_MS: u64 = 240;
-pub const RETRACT_COLLAPSE_MS: u64 = 220;
-pub const RETRACT_ABSORB_MS: u64 = 280;
+pub const RETRACT_COLLAPSE_MS: u64 = 320;
+pub const RETRACT_ABSORB_MS: u64 = 320;
 pub const TOTAL_RETRACT_MS: u64 = RETRACT_COLLAPSE_MS + RETRACT_ABSORB_MS;
 pub const MAX_VISIBLE_NOTIFICATIONS: usize = 4;
 pub const MAX_COLLECTED_DOTS: usize = 5;
@@ -83,6 +85,13 @@ pub enum PrimaryActivity {
         percent: u8,
         plugged: bool,
         message: String,
+        expires_at_ms: u64,
+    },
+    Osd {
+        kind: OsdKind,
+        percent: u8,
+        muted: bool,
+        label: String,
         expires_at_ms: u64,
     },
 }
@@ -272,6 +281,16 @@ impl IslandState {
         });
     }
 
+    pub fn on_osd(&mut self, ev: OsdEvent, now_ms: u64) {
+        self.transient_primary = Some(PrimaryActivity::Osd {
+            kind: ev.kind,
+            percent: ev.percent,
+            muted: ev.muted,
+            label: ev.label,
+            expires_at_ms: now_ms.saturating_add(OSD_HOLD_MS),
+        });
+    }
+
     /// Returns `true` if this event represents a fresh charger connection that should shake.
     pub fn on_charging(&mut self, percent: u8, plugged: bool, now_ms: u64) -> bool {
         let clamped = percent.min(100);
@@ -396,7 +415,8 @@ impl IslandState {
         if let Some(ref primary) = self.transient_primary {
             let expired = match primary {
                 PrimaryActivity::WorkspaceSwitch { expires_at_ms, .. }
-                | PrimaryActivity::Charging { expires_at_ms, .. } => now_ms >= *expires_at_ms,
+                | PrimaryActivity::Charging { expires_at_ms, .. }
+                | PrimaryActivity::Osd { expires_at_ms, .. } => now_ms >= *expires_at_ms,
             };
             if expired && !self.hovered {
                 self.transient_primary = None;

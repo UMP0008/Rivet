@@ -1,0 +1,312 @@
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::mpsc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OsdKind {
+    Volume,
+    MicMute,
+    Brightness,
+    KeyboardBacklight,
+    CapsLock,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OsdEvent {
+    pub kind: OsdKind,
+    /// `0..=150` for volume (supports boost), `0..=100` for brightness/kbd, `0` or `100` for toggles.
+    pub percent: u8,
+    /// `true` when muted (Volume/MicMute) or off (CapsLock/Kbd).
+    pub muted: bool,
+    pub label: String,
+}
+
+/// Parses `wpctl get-volume` output such as `"Volume: 0.72"` or `"Volume: 0.45 [MUTED]"`.
+pub fn parse_wpctl_volume(output: &str) -> Option<(u8, bool)> {
+    let trimmed = output.trim();
+    let after = trimmed.strip_prefix("Volume:")?.trim();
+    let muted = after.contains("[MUTED]");
+    let num_str = after.split_whitespace().next()?;
+    let val: f64 = num_str.parse().ok()?;
+    let percent = (val * 100.0).round().clamp(0.0, 150.0) as u8;
+    Some((percent, muted))
+}
+
+pub fn ratio_to_percent(cur: u64, max: u64) -> u8 {
+    if max == 0 {
+        return 0;
+    }
+    ((cur as f64 / max as f64) * 100.0).round().clamp(0.0, 100.0) as u8
+}
+
+/// Spawns reactive watchers for hardware/Fn-key actions:
+/// - Volume / Mute / Mic Mute via `pactl subscribe` + `wpctl get-volume`
+/// - Screen Brightness, Keyboard Backlight, and Caps Lock via `udevadm monitor` + sysfs diff
+pub fn spawn_osd_watchers(tx: mpsc::Sender<OsdEvent>) {
+    spawn_audio_osd_watcher(tx.clone());
+    spawn_sysfs_osd_watcher(tx);
+}
+
+fn spawn_audio_osd_watcher(tx: mpsc::Sender<OsdEvent>) {
+    tokio::spawn(async move {
+        let mut last_sink = query_wpctl("@DEFAULT_AUDIO_SINK@").await;
+        let mut last_source_muted = query_wpctl("@DEFAULT_AUDIO_SOURCE@").await.map(|(_, m)| m);
+
+        let Ok(mut child) = Command::new("pactl")
+            .arg("subscribe")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+        else {
+            return;
+        };
+
+        let Some(stdout) = child.stdout.take() else {
+            return;
+        };
+        let mut lines = BufReader::new(stdout).lines();
+
+        while let Ok(Some(line)) = lines.next_line().await {
+            if line.contains("Event 'change' on sink ") {
+                if let Some(cur) = query_wpctl("@DEFAULT_AUDIO_SINK@").await
+                    && last_sink != Some(cur)
+                {
+                    last_sink = Some(cur);
+                    let (percent, muted) = cur;
+                    let label = if muted {
+                        "Muted".to_string()
+                    } else {
+                        format!("{percent}%")
+                    };
+                    let _ = tx
+                        .send(OsdEvent {
+                            kind: OsdKind::Volume,
+                            percent,
+                            muted,
+                            label,
+                        })
+                        .await;
+                }
+            } else if line.contains("Event 'change' on source ")
+                && let Some((_, muted)) = query_wpctl("@DEFAULT_AUDIO_SOURCE@").await
+                && last_source_muted != Some(muted)
+            {
+                last_source_muted = Some(muted);
+                let _ = tx
+                    .send(OsdEvent {
+                        kind: OsdKind::MicMute,
+                        percent: if muted { 0 } else { 100 },
+                        muted,
+                        label: if muted {
+                            "Mic Muted".to_string()
+                        } else {
+                            "Mic On".to_string()
+                        },
+                    })
+                    .await;
+            }
+        }
+    });
+}
+
+fn spawn_sysfs_osd_watcher(tx: mpsc::Sender<OsdEvent>) {
+    tokio::spawn(async move {
+        let backlight_dir = first_child_dir(Path::new("/sys/class/backlight"));
+        let kbd_dir = find_led_dir("kbd_backlight");
+        let caps_paths = find_all_led_brightness("capslock");
+
+        let mut last_bl = backlight_dir.as_deref().and_then(read_sysfs_percent);
+        let mut last_kbd = kbd_dir.as_deref().and_then(read_sysfs_percent);
+        let mut last_caps = read_any_led_on(&caps_paths);
+
+        // Event-driven kernel netlink listener for instant brightness/kbd_backlight updates.
+        let mut udev_lines = Command::new("udevadm")
+            .args([
+                "monitor",
+                "--kernel",
+                "--subsystem-match=backlight",
+                "--subsystem-match=leds",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .ok()
+            .and_then(|mut c| c.stdout.take())
+            .map(|out| BufReader::new(out).lines());
+
+        // Lightweight fallback tick for hardware EC keys (e.g. CapsLock or firmware backlight)
+        // that modify sysfs without emitting a uevent.
+        let mut check_interval = tokio::time::interval(std::time::Duration::from_millis(280));
+        check_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        loop {
+            tokio::select! {
+                _ = async {
+                    if let Some(ref mut lines) = udev_lines {
+                        let _ = lines.next_line().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {}
+                _ = check_interval.tick() => {}
+            }
+
+            if let Some(ref dir) = backlight_dir
+                && let Some(pct) = read_sysfs_percent(dir)
+                && last_bl != Some(pct)
+            {
+                last_bl = Some(pct);
+                let _ = tx
+                    .send(OsdEvent {
+                        kind: OsdKind::Brightness,
+                        percent: pct,
+                        muted: false,
+                        label: format!("{pct}%"),
+                    })
+                    .await;
+            }
+
+            if let Some(ref dir) = kbd_dir
+                && let Some(pct) = read_sysfs_percent(dir)
+                && last_kbd != Some(pct)
+            {
+                last_kbd = Some(pct);
+                let label = if pct == 0 {
+                    "Off".to_string()
+                } else {
+                    format!("{pct}%")
+                };
+                let _ = tx
+                    .send(OsdEvent {
+                        kind: OsdKind::KeyboardBacklight,
+                        percent: pct,
+                        muted: pct == 0,
+                        label,
+                    })
+                    .await;
+            }
+
+            if !caps_paths.is_empty() {
+                let on = read_any_led_on(&caps_paths);
+                if on != last_caps {
+                    last_caps = on;
+                    let _ = tx
+                        .send(OsdEvent {
+                            kind: OsdKind::CapsLock,
+                            percent: if on { 100 } else { 0 },
+                            muted: !on,
+                            label: if on {
+                                "Caps Lock On".to_string()
+                            } else {
+                                "Caps Lock Off".to_string()
+                            },
+                        })
+                        .await;
+                }
+            }
+        }
+    });
+}
+
+async fn query_wpctl(target: &str) -> Option<(u8, bool)> {
+    let out = Command::new("wpctl")
+        .args(["get-volume", target])
+        .kill_on_drop(true)
+        .output()
+        .await
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_wpctl_volume(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn first_child_dir(parent: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(parent)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.join("brightness").exists() && p.join("max_brightness").exists())
+}
+
+fn find_led_dir(substr: &str) -> Option<PathBuf> {
+    std::fs::read_dir("/sys/class/leds")
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.contains(substr))
+                && p.join("brightness").exists()
+                && p.join("max_brightness").exists()
+        })
+}
+
+fn find_all_led_brightness(substr: &str) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir("/sys/class/leds") else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.contains(substr))
+        })
+        .map(|p| p.join("brightness"))
+        .filter(|p| p.exists())
+        .collect()
+}
+
+fn read_sysfs_percent(dir: &Path) -> Option<u8> {
+    let cur: u64 = std::fs::read_to_string(dir.join("brightness"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    let max: u64 = std::fs::read_to_string(dir.join("max_brightness"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    Some(ratio_to_percent(cur, max))
+}
+
+fn read_any_led_on(paths: &[PathBuf]) -> bool {
+    paths.iter().any(|p| {
+        std::fs::read_to_string(p)
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .is_some_and(|v| v > 0)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_wpctl_volume_and_muted_states() {
+        assert_eq!(parse_wpctl_volume("Volume: 0.72\n"), Some((72, false)));
+        assert_eq!(
+            parse_wpctl_volume("Volume: 0.45 [MUTED]\n"),
+            Some((45, true))
+        );
+        assert_eq!(parse_wpctl_volume("Volume: 1.25"), Some((125, false)));
+        assert_eq!(parse_wpctl_volume("invalid"), None);
+    }
+
+    #[test]
+    fn converts_sysfs_brightness_ratio_to_percent() {
+        assert_eq!(ratio_to_percent(347, 937), 37);
+        assert_eq!(ratio_to_percent(0, 937), 0);
+        assert_eq!(ratio_to_percent(937, 937), 100);
+        assert_eq!(ratio_to_percent(10, 0), 0);
+    }
+}

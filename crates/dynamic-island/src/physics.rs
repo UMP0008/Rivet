@@ -1,6 +1,7 @@
 use crate::model::{IslandState, NotificationPhase, PrimaryActivity};
 use rivet_core::config::AnimationMode;
 use rivet_services::audio_viz::VIZ_BANDS;
+use rivet_services::osd::OsdKind;
 
 const TIME_SCALE: f64 = 0.65;
 /// Sleek, smaller app-colored droplet tearing off from bottom-middle of notch.
@@ -74,6 +75,7 @@ pub struct IslandRenderFrame {
     pub media_expand: f64,
     pub shake_x: f64,
     pub charge_fill: f64,
+    pub osd_fill: f64,
     pub wave_amp: f64,
     pub wave_phase: f64,
     pub viz_bars: [f64; VIZ_BANDS],
@@ -87,6 +89,7 @@ pub struct IslandPhysics {
     notch_alpha: f64,
     media_expand: Spring,
     charge_fill: Spring,
+    osd_fill: Spring,
     shake_time: Option<f64>,
     wave_phase: f64,
     viz_bars: [f64; VIZ_BANDS],
@@ -107,6 +110,7 @@ impl IslandPhysics {
             notch_alpha: 0.0,
             media_expand: Spring::new(0.0),
             charge_fill: Spring::new(0.0),
+            osd_fill: Spring::new(0.0),
             shake_time: None,
             wave_phase: 0.0,
             viz_bars: [0.0; VIZ_BANDS],
@@ -143,6 +147,16 @@ impl IslandPhysics {
         let target_charge = match state.transient_primary {
             Some(PrimaryActivity::Charging { percent, .. }) => percent as f64 / 100.0,
             _ => 0.0,
+        };
+        let target_osd = match state.transient_primary {
+            Some(PrimaryActivity::Osd { percent, muted, .. }) => {
+                if muted {
+                    0.0
+                } else {
+                    (percent as f64 / 100.0).clamp(0.0, 1.0)
+                }
+            }
+            _ => self.osd_fill.pos,
         };
         let is_charging = matches!(state.transient_primary, Some(PrimaryActivity::Charging { .. }));
 
@@ -188,6 +202,7 @@ impl IslandPhysics {
             self.notch_alpha = target_notch_alpha;
             self.media_expand.snap(target_media_expand);
             self.charge_fill.snap(target_charge);
+            self.osd_fill.snap(target_osd);
             self.shake_time = None;
             let notif_items = self.step_notifs(state, now_ms, dt, true, false);
             return IslandRenderFrame {
@@ -199,6 +214,7 @@ impl IslandPhysics {
                 media_expand: self.media_expand.pos,
                 shake_x: 0.0,
                 charge_fill: self.charge_fill.pos,
+                osd_fill: self.osd_fill.pos,
                 wave_amp: 0.0,
                 wave_phase: 0.0,
                 viz_bars: target_bars,
@@ -213,6 +229,7 @@ impl IslandPhysics {
             self.notch_alpha = move_toward(self.notch_alpha, target_notch_alpha, step);
             self.media_expand.snap(target_media_expand);
             self.charge_fill.snap(target_charge);
+            self.osd_fill.snap(target_osd);
             self.shake_time = None;
             let notif_items = self.step_notifs(state, now_ms, raw_dt, false, true);
             let visible = active || self.notch_alpha > 0.01;
@@ -226,6 +243,7 @@ impl IslandPhysics {
                 media_expand: self.media_expand.pos,
                 shake_x: 0.0,
                 charge_fill: self.charge_fill.pos,
+                osd_fill: self.osd_fill.pos,
                 wave_amp: 0.0,
                 wave_phase: 0.0,
                 viz_bars: self.viz_bars,
@@ -234,11 +252,18 @@ impl IslandPhysics {
         }
 
         // Smooth, critically-damped organic notch spring anchored dead-center at y = 0.
+        // Closing mirrors opening: keep full opaque AMOLED black until the notch physically
+        // retracts all the way into the top bezel (y = 0).
         self.notch_w.step(target_w, 165.0, 22.5, dt);
         self.notch_h.step(target_h, 170.0, 23.0, dt);
-        self.notch_alpha = move_toward(self.notch_alpha, target_notch_alpha, raw_dt * 4.8);
+        self.notch_alpha = if active {
+            1.0
+        } else {
+            (self.notch_h.pos / 3.0).clamp(0.0, 1.0)
+        };
         self.media_expand.step(target_media_expand, 180.0, 24.0, dt);
         self.charge_fill.step(target_charge, 72.0, 15.0, dt);
+        self.osd_fill.step(target_osd, 210.0, 24.0, dt);
 
         let shake_x = if let Some(t) = self.shake_time {
             let next_t = t + raw_dt;
@@ -288,6 +313,7 @@ impl IslandPhysics {
             media_expand: self.media_expand.pos.clamp(0.0, 1.0),
             shake_x,
             charge_fill: self.charge_fill.pos.clamp(0.0, 1.0),
+            osd_fill: self.osd_fill.pos.clamp(0.0, 1.0),
             wave_amp,
             wave_phase: self.wave_phase,
             viz_bars: self.viz_bars,
@@ -357,9 +383,9 @@ impl IslandPhysics {
                     DOT_DIAMETER,
                     DOT_DIAMETER * 0.5,
                     absorb_y,
-                    0.78,
+                    0.82,
                     0.0,
-                    0.92,
+                    1.0,
                     1.0,
                 ),
             };
@@ -451,6 +477,12 @@ fn target_notch_size(state: &IslandState) -> (f64, f64) {
                     (340.0, 52.0)
                 }
             }
+            PrimaryActivity::Osd { kind, .. } => match kind {
+                OsdKind::Volume | OsdKind::Brightness | OsdKind::KeyboardBacklight => {
+                    (268.0 + dots_w, 46.0)
+                }
+                OsdKind::MicMute | OsdKind::CapsLock => (206.0 + dots_w, 44.0),
+            },
         };
     }
 
