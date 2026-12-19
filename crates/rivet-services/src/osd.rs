@@ -145,13 +145,18 @@ fn spawn_sysfs_osd_watcher(tx: mpsc::Sender<OsdEvent>) {
 
         loop {
             tokio::select! {
-                _ = async {
+                res = async {
                     if let Some(ref mut lines) = udev_lines {
-                        let _ = lines.next_line().await;
+                        lines.next_line().await
                     } else {
-                        std::future::pending::<()>().await;
+                        std::future::pending().await
                     }
-                } => {}
+                } => {
+                    if !matches!(res, Ok(Some(_))) {
+                        // Stream hit EOF or errored; disable branch so we never busy-spin.
+                        udev_lines = None;
+                    }
+                }
                 _ = check_interval.tick() => {}
             }
 
