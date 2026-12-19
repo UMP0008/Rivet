@@ -1,6 +1,4 @@
-use crate::model::{
-    IslandState, NotificationPresentation, PrimaryActivity, battery_color_tier,
-};
+use crate::model::{IslandState, PrimaryActivity, battery_color_tier};
 use crate::physics::{IslandPhysics, IslandRenderFrame};
 use gtk::cairo;
 use gtk::glib;
@@ -14,8 +12,8 @@ use std::f64::consts::{FRAC_PI_2, PI};
 use std::rc::Rc;
 use std::time::Instant;
 
-const SURFACE_WIDTH: i32 = 660;
-const SURFACE_HEIGHT: i32 = 88;
+const SURFACE_WIDTH: i32 = 680;
+const SURFACE_HEIGHT: i32 = 280;
 
 struct IslandRuntime {
     epoch: Instant,
@@ -81,7 +79,7 @@ impl DynamicIslandSurface {
         let rt_draw = runtime.clone();
         area.set_draw_func(move |_, cr, w, h| {
             let rt = rt_draw.borrow();
-            draw_island(cr, w as f64, h as f64, &rt.state, &rt.last_frame);
+            draw_notch_and_stack(cr, w as f64, h as f64, &rt.state, &rt.last_frame);
         });
 
         let motion = EventControllerMotion::new();
@@ -174,7 +172,7 @@ impl DynamicIslandSurface {
         let ticking = self.ticking.clone();
         let window = self.window.clone();
         self.area.add_tick_callback(move |widget, frame_clock| {
-            let (visible, keep_ticking) = {
+            let (visible, keep_ticking, input_h) = {
                 let mut rt = runtime.borrow_mut();
                 let now_us = frame_clock.frame_time();
                 let dt = match rt.last_tick_us {
@@ -187,9 +185,21 @@ impl DynamicIslandSurface {
                 let anim = rt.anim_mode;
                 let state_copy = rt.state.clone();
                 let frame = rt.physics.step(&state_copy, now_ms, dt, anim);
+                let max_notif_bottom = frame
+                    .notif_items
+                    .iter()
+                    .map(|n| n.y + n.h)
+                    .fold(0.0_f64, f64::max);
+                let h = frame.notch_h.max(max_notif_bottom).ceil() as i32;
                 rt.last_frame = frame;
-                (frame.visible, frame.keep_ticking)
+                (rt.last_frame.visible, rt.last_frame.keep_ticking, h)
             };
+
+            // Keep input region tight around active notch/notifications so clicks below pass through.
+            if let Some(surface) = window.surface() {
+                let rect = cairo::RectangleInt::new(0, 0, SURFACE_WIDTH, input_h.max(1));
+                surface.set_input_region(&cairo::Region::create_rectangle(&rect));
+            }
 
             widget.queue_draw();
             if keep_ticking {
@@ -209,52 +219,66 @@ impl DynamicIslandSurface {
     }
 }
 
-fn draw_island(
+fn draw_notch_and_stack(
     cr: &cairo::Context,
     view_w: f64,
     _view_h: f64,
     state: &IslandState,
     frame: &IslandRenderFrame,
 ) {
-    if !frame.visible || frame.main_alpha <= 0.01 || frame.main_w < 2.0 || frame.main_h < 2.0 {
+    if !frame.visible || frame.notch_alpha <= 0.01 || frame.notch_h < 2.0 {
         return;
     }
 
-    let side_visible = frame.side_w > 6.0 && frame.side_alpha > 0.02;
-    let total_w = if side_visible {
-        frame.main_w + frame.side_gap + frame.side_w
+    let has_main = state.has_main_activity();
+    let top_side_w = if has_main {
+        frame.notif_items.first().map_or(0.0, |n| n.w)
     } else {
-        frame.main_w
+        0.0
     };
-    let main_x = (view_w - total_w) * 0.5 + frame.shake_x;
-    let main_y = frame.main_y;
-    let main_w = frame.main_w;
-    let main_h = frame.main_h;
+    let total_top_w = if top_side_w > 6.0 {
+        frame.notch_w + frame.side_gap + top_side_w
+    } else {
+        frame.notch_w
+    };
 
-    // 1. Draw main AMOLED pill.
+    let notch_x = (view_w - total_top_w) * 0.5 + frame.shake_x;
+    let notch_w = frame.notch_w;
+    let notch_h = frame.notch_h;
+
+    // 1. Draw AMOLED black notch welded flush to y = 0 with inverted concave top bezel shoulders.
     cr.save().ok();
-    pill_path(cr, main_x, main_y, main_w, main_h);
-    cr.set_source_rgba(0.0, 0.0, 0.0, frame.main_alpha);
+    notch_path(cr, notch_x, notch_w, notch_h);
+    cr.set_source_rgba(0.0, 0.0, 0.0, frame.notch_alpha);
     let _ = cr.fill();
 
-    // 2. Render active content clipped inside the main AMOLED pill.
-    pill_path(cr, main_x, main_y, main_w, main_h);
+    // 2. Render active content clipped inside the notch.
+    notch_path(cr, notch_x, notch_w, notch_h);
     cr.clip();
 
     if let Some(ref primary) = state.transient_primary {
         match primary {
             PrimaryActivity::WorkspaceSwitch { id, name, .. } => {
-                draw_workspace_content(cr, main_x, main_y, main_w, main_h, *id, name, frame.main_alpha);
+                draw_workspace_content(
+                    cr,
+                    notch_x,
+                    0.0,
+                    notch_w,
+                    notch_h,
+                    *id,
+                    name,
+                    frame.notch_alpha,
+                );
             }
             PrimaryActivity::Charging {
                 percent, message, ..
             } => {
                 draw_charging_content(
                     cr,
-                    main_x,
-                    main_y,
-                    main_w,
-                    main_h,
+                    notch_x,
+                    0.0,
+                    notch_w,
+                    notch_h,
                     *percent,
                     message,
                     frame,
@@ -264,44 +288,59 @@ fn draw_island(
     } else if let Some(ref media) = state.persistent_media {
         draw_media_content(
             cr,
-            main_x,
-            main_y,
-            main_w,
-            main_h,
+            notch_x,
+            0.0,
+            notch_w,
+            notch_h,
             &media.title,
             &media.artist,
             frame,
         );
-    } else if let Some(ref notif) = state.side_notification
-        && notif.presentation == NotificationPresentation::StandaloneDotToPill
-        && main_w > 96.0
+    } else if let Some(top_notif) = state.notifications.first()
+        && notch_w > 110.0
     {
         draw_notification_content(
             cr,
-            main_x,
-            main_y,
-            main_w,
-            main_h,
-            &notif.summary,
-            &notif.body,
-            frame.main_alpha,
+            notch_x,
+            0.0,
+            notch_w,
+            notch_h,
+            &top_notif.summary,
+            &top_notif.body,
+            frame.notch_alpha,
         );
     }
     cr.restore().ok();
 
-    // 3. Draw side-emerging Vanta circular/pill notification section (PRD §4.2).
-    if side_visible {
-        let side_x = main_x + main_w + frame.side_gap;
-        let side_y = main_y + (main_h - frame.side_h) * 0.5;
+    // 3. Draw vertical FIFO notification stack:
+    // - When standalone (no main activity): index 0 lives in the top notch; indices 1.. stack below it.
+    // - When main activity is active: index 0 emerges from the right side Vanta dot, and older ones stack downward below it.
+    for (idx, item) in frame.notif_items.iter().enumerate() {
+        if !item.side_mode && idx == 0 {
+            continue;
+        }
+        let Some(notif) = state.notifications.iter().find(|n| n.seq == item.seq) else {
+            continue;
+        };
+        if item.w < 6.0 || item.alpha <= 0.02 {
+            continue;
+        }
 
-        // Smooth concave liquid bridge while emerging out of the main Island.
-        if frame.side_gap > 0.5 && frame.side_gap < 14.0 {
-            let bridge_x0 = main_x + main_w - 8.0;
-            let bridge_x1 = side_x + 8.0;
-            let mid_y = main_y + main_h * 0.5;
+        let card_x = if item.side_mode {
+            notch_x + notch_w + frame.side_gap
+        } else {
+            (view_w - item.w) * 0.5
+        };
+        let card_y = item.y;
+
+        // Smooth concave Vanta bridge while top side-notification detaches from the notch.
+        if item.side_mode && idx == 0 && frame.side_gap > 0.5 && frame.side_gap < 14.0 {
+            let bridge_x0 = notch_x + notch_w - 8.0;
+            let bridge_x1 = card_x + 8.0;
+            let mid_y = card_y + item.h * 0.5;
             let pinch = (frame.side_gap / 14.0).clamp(0.0, 1.0);
-            let neck = (frame.side_h * 0.34) * (1.0 - pinch * 0.65);
-            cr.set_source_rgba(0.0, 0.0, 0.0, frame.side_alpha * frame.main_alpha);
+            let neck = (item.h * 0.32) * (1.0 - pinch * 0.65);
+            cr.set_source_rgba(0.0, 0.0, 0.0, item.alpha * frame.notch_alpha);
             cr.new_path();
             cr.move_to(bridge_x0, mid_y - neck);
             cr.line_to(bridge_x1, mid_y - neck);
@@ -312,28 +351,51 @@ fn draw_island(
         }
 
         cr.save().ok();
-        pill_path(cr, side_x, side_y, frame.side_w, frame.side_h);
-        cr.set_source_rgba(0.0, 0.0, 0.0, frame.side_alpha);
+        pill_path(cr, card_x, card_y, item.w, item.h);
+        cr.set_source_rgba(0.0, 0.0, 0.0, item.alpha);
         let _ = cr.fill();
 
-        if let Some(ref notif) = state.side_notification
-            && frame.side_w > 78.0
-        {
-            pill_path(cr, side_x, side_y, frame.side_w, frame.side_h);
+        if item.w > 86.0 {
+            pill_path(cr, card_x, card_y, item.w, item.h);
             cr.clip();
             draw_notification_content(
                 cr,
-                side_x,
-                side_y,
-                frame.side_w,
-                frame.side_h,
+                card_x,
+                card_y,
+                item.w,
+                item.h,
                 &notif.summary,
                 &notif.body,
-                frame.side_alpha,
+                item.alpha,
             );
         }
         cr.restore().ok();
     }
+}
+
+/// Top-edge screen-welded AMOLED notch with smooth concave top shoulders and rounded bottom corners.
+fn notch_path(cr: &cairo::Context, x: f64, w: f64, h: f64) {
+    let br = (h * 0.48).min(w * 0.45).clamp(2.0, 22.0);
+    let sr = (h * 0.34).clamp(0.0, 14.0);
+
+    cr.new_sub_path();
+    // Start on the physical top bezel (y = 0) slightly left of the notch for the concave shoulder.
+    cr.move_to(x - sr, 0.0);
+    // Top-left concave fillet curving smoothly down into the left wall.
+    cr.curve_to(x, 0.0, x, sr * 0.4, x, sr);
+    // Left wall down to bottom-left corner.
+    cr.line_to(x, (h - br).max(sr));
+    // Bottom-left rounded corner.
+    cr.arc_negative(x + br, h - br, br, PI, FRAC_PI_2);
+    // Bottom edge.
+    cr.line_to((x + w - br).max(x + br), h);
+    // Bottom-right rounded corner.
+    cr.arc_negative(x + w - br, h - br, br, FRAC_PI_2, 0.0);
+    // Right wall up to top-right shoulder.
+    cr.line_to(x + w, sr);
+    // Top-right concave fillet flaring smoothly back into the physical top bezel (y = 0).
+    cr.curve_to(x + w, sr * 0.4, x + w, 0.0, x + w + sr, 0.0);
+    cr.close_path();
 }
 
 fn pill_path(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64) {
@@ -342,6 +404,21 @@ fn pill_path(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64) {
     cr.arc(x + w - r, y + r, r, -FRAC_PI_2, FRAC_PI_2);
     cr.arc(x + r, y + r, r, FRAC_PI_2, 3.0 * FRAC_PI_2);
     cr.close_path();
+}
+
+/// Crisp custom vector lightning bolt (avoids missing Unicode glyph boxes in Cairo).
+fn draw_lightning_bolt(cr: &cairo::Context, cx: f64, cy: f64, size: f64, rgba: (f64, f64, f64, f64)) {
+    let s = size * 0.5;
+    cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
+    cr.new_path();
+    cr.move_to(cx + s * 0.18, cy - s);
+    cr.line_to(cx - s * 0.62, cy + s * 0.10);
+    cr.line_to(cx - s * 0.04, cy + s * 0.10);
+    cr.line_to(cx - s * 0.18, cy + s);
+    cr.line_to(cx + s * 0.62, cy - s * 0.10);
+    cr.line_to(cx + s * 0.04, cy - s * 0.10);
+    cr.close_path();
+    let _ = cr.fill();
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -355,10 +432,9 @@ fn draw_workspace_content(
     name: &str,
     alpha: f64,
 ) {
-    // Solid white badge on left with crisp dark numeral.
-    let badge = h - 14.0;
-    let bx = x + 10.0;
-    let by = y + 7.0;
+    let badge = (h - 14.0).max(16.0);
+    let bx = x + 12.0;
+    let by = y + (h - badge) * 0.5;
     pill_path(cr, bx, by, badge, badge);
     cr.set_source_rgba(0.95, 0.95, 0.97, alpha);
     let _ = cr.fill();
@@ -366,7 +442,10 @@ fn draw_workspace_content(
     let badge_text = if id > 0 {
         id.to_string()
     } else {
-        name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "·".into())
+        name.chars()
+            .next()
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "·".into())
     };
     draw_text_centered(
         cr,
@@ -390,7 +469,7 @@ fn draw_workspace_content(
         &title,
         bx + badge + 12.0,
         y + h * 0.5 + 4.5,
-        w - badge - 32.0,
+        (w - badge - 36.0).max(20.0),
         13.5,
         cairo::FontWeight::Bold,
         (0.95, 0.95, 0.97, alpha),
@@ -411,10 +490,10 @@ fn draw_charging_content(
     let (r, g, b) = battery_color_tier(percent).rgb();
     let fill_x = x + w * frame.charge_fill;
 
-    // Continuous sinusoidal liquid wave boundary clipped inside the AMOLED capsule.
-    cr.set_source_rgba(r, g, b, frame.main_alpha);
+    // Continuous sinusoidal liquid wave boundary clipped inside the AMOLED notch.
+    cr.set_source_rgba(r, g, b, frame.notch_alpha);
     cr.new_path();
-    cr.move_to(x, y);
+    cr.move_to(x - 16.0, y);
     let steps = 20;
     for i in 0..=steps {
         let u = i as f64 / steps as f64;
@@ -424,36 +503,32 @@ fn draw_charging_content(
         } else {
             0.0
         };
-        let px = (fill_x + wave).clamp(x, x + w);
+        let px = (fill_x + wave).clamp(x - 16.0, x + w + 16.0);
         cr.line_to(px, py);
     }
-    cr.line_to(x, y + h);
+    cr.line_to(x - 16.0, y + h);
     cr.close_path();
     let _ = cr.fill();
 
-    // Subtle dark scrim behind text so label is effortlessly readable over bright fill or black.
-    let pill_w = (w * 0.62).min(210.0);
+    // Dark readable pill scrim + vector lightning bolt + status text.
+    let pill_w = (w * 0.64).min(216.0);
     let pill_h = 26.0;
-    pill_path(
-        cr,
-        x + (w - pill_w) * 0.5,
-        y + (h - pill_h) * 0.5,
-        pill_w,
-        pill_h,
-    );
-    cr.set_source_rgba(0.0, 0.0, 0.0, 0.58 * frame.main_alpha);
+    let px = x + (w - pill_w) * 0.5;
+    let py = y + (h - pill_h) * 0.5;
+    pill_path(cr, px, py, pill_w, pill_h);
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.62 * frame.notch_alpha);
     let _ = cr.fill();
 
-    draw_text_centered(
+    draw_lightning_bolt(cr, px + 18.0, py + pill_h * 0.5, 13.0, (r, g, b, frame.notch_alpha));
+    draw_text_left(
         cr,
-        &format!("⚡ {message}"),
-        x,
-        y,
-        w,
-        h,
+        message,
+        px + 30.0,
+        py + pill_h * 0.5 + 4.5,
+        (pill_w - 40.0).max(20.0),
         13.0,
         cairo::FontWeight::Bold,
-        (0.98, 0.98, 0.99, frame.main_alpha),
+        (0.98, 0.98, 0.99, frame.notch_alpha),
     );
 }
 
@@ -468,12 +543,11 @@ fn draw_media_content(
     artist: &str,
     frame: &IslandRenderFrame,
 ) {
-    // Album art placeholder disc/square on the left (Phase 3 replaces with live MPRIS cover).
-    let art = h - 14.0;
-    let ax = x + 10.0;
-    let ay = y + 7.0;
+    let art = (h - 14.0).max(16.0);
+    let ax = x + 12.0;
+    let ay = y + (h - art) * 0.5;
     pill_path(cr, ax, ay, art, art);
-    cr.set_source_rgba(0.18, 0.18, 0.22, frame.main_alpha);
+    cr.set_source_rgba(0.18, 0.18, 0.22, frame.notch_alpha);
     let _ = cr.fill();
 
     draw_text_left(
@@ -481,26 +555,25 @@ fn draw_media_content(
         title,
         ax + art + 10.0,
         y + h * 0.44,
-        w - art - 68.0,
+        (w - art - 70.0).max(20.0),
         12.5,
         cairo::FontWeight::Bold,
-        (0.96, 0.96, 0.98, frame.main_alpha),
+        (0.96, 0.96, 0.98, frame.notch_alpha),
     );
     draw_text_left(
         cr,
         artist,
         ax + art + 10.0,
         y + h * 0.78,
-        w - art - 68.0,
+        (w - art - 70.0).max(20.0),
         11.0,
         cairo::FontWeight::Normal,
-        (0.62, 0.62, 0.67, frame.main_alpha),
+        (0.62, 0.62, 0.67, frame.notch_alpha),
     );
 
-    // Subtle 4-bar audio-reactive indicator on the right.
-    let eq_x = x + w - 34.0;
+    let eq_x = x + w - 36.0;
     let mid_y = y + h * 0.5;
-    cr.set_source_rgba(0.94, 0.94, 0.96, 0.85 * frame.main_alpha);
+    cr.set_source_rgba(0.94, 0.94, 0.96, 0.85 * frame.notch_alpha);
     for i in 0..4 {
         let bar_h = 6.0 + 9.0 * ((frame.eq_phase + i as f64 * 1.15).sin() * 0.5 + 0.5);
         pill_path(cr, eq_x + i as f64 * 5.5, mid_y - bar_h * 0.5, 3.0, bar_h);
@@ -519,13 +592,12 @@ fn draw_notification_content(
     body: &str,
     alpha: f64,
 ) {
-    // Crisp solid Vanta accent dot on the left.
     cr.arc(x + 18.0, y + h * 0.5, 4.0, 0.0, 2.0 * PI);
     cr.set_source_rgba(0.95, 0.95, 0.97, alpha);
     let _ = cr.fill();
 
     let text_x = x + 30.0;
-    let max_w = (w - 42.0).max(20.0);
+    let max_w = (w - 44.0).max(20.0);
     if body.trim().is_empty() {
         draw_text_left(
             cr,

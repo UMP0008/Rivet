@@ -1,7 +1,8 @@
-pub const WORKSPACE_HOLD_MS: u64 = 1_300;
-pub const CHARGING_HOLD_MS: u64 = 3_000;
-pub const NOTIFICATION_HOLD_MS: u64 = 4_500;
-pub const VANTA_DOT_PHASE_MS: u64 = 180;
+pub const WORKSPACE_HOLD_MS: u64 = 1_650;
+pub const CHARGING_HOLD_MS: u64 = 3_600;
+pub const NOTIFICATION_HOLD_MS: u64 = 5_000;
+pub const VANTA_DOT_PHASE_MS: u64 = 280;
+pub const MAX_VISIBLE_NOTIFICATIONS: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BatteryColorTier {
@@ -13,8 +14,8 @@ pub enum BatteryColorTier {
 impl BatteryColorTier {
     pub fn rgb(self) -> (f64, f64, f64) {
         match self {
-            Self::CriticalRed => (1.0, 0.271, 0.227),     // #FF453A
-            Self::WarmAmber => (1.0, 0.624, 0.039),       // #FF9F0A
+            Self::CriticalRed => (1.0, 0.271, 0.227),      // #FF453A
+            Self::WarmAmber => (1.0, 0.624, 0.039),        // #FF9F0A
             Self::VibrantEmerald => (0.196, 0.843, 0.294), // #32D74B
         }
     }
@@ -57,6 +58,7 @@ pub enum NotificationPresentation {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotificationToast {
+    pub seq: u64,
     pub app_name: String,
     pub summary: String,
     pub body: String,
@@ -69,8 +71,11 @@ pub struct NotificationToast {
 pub struct IslandState {
     pub persistent_media: Option<MediaSummary>,
     pub transient_primary: Option<PrimaryActivity>,
-    pub side_notification: Option<NotificationToast>,
+    /// Ordered newest-first (index 0 is at the top; arriving notifications push older ones down).
+    /// Expiration is FIFO: oldest notifications (at the bottom) expire and leave first.
+    pub notifications: Vec<NotificationToast>,
     pub hovered: bool,
+    next_seq: u64,
 }
 
 impl IslandState {
@@ -79,7 +84,7 @@ impl IslandState {
     }
 
     pub fn is_active(&self) -> bool {
-        self.has_main_activity() || self.side_notification.is_some()
+        self.has_main_activity() || !self.notifications.is_empty()
     }
 
     pub fn set_media(&mut self, title: String, artist: String) {
@@ -121,29 +126,44 @@ impl IslandState {
         plugged && !already_charging
     }
 
-    pub fn push_notification(&mut self, app_name: String, summary: String, body: String, now_ms: u64) {
+    pub fn push_notification(
+        &mut self,
+        app_name: String,
+        summary: String,
+        body: String,
+        now_ms: u64,
+    ) {
+        self.next_seq = self.next_seq.wrapping_add(1);
         let presentation = if self.has_main_activity() {
             NotificationPresentation::SideEmergence
         } else {
             NotificationPresentation::StandaloneDotToPill
         };
-        self.side_notification = Some(NotificationToast {
-            app_name,
-            summary,
-            body,
-            presentation,
-            started_at_ms: now_ms,
-            expires_at_ms: now_ms.saturating_add(NOTIFICATION_HOLD_MS),
-        });
+        // Insert newest at index 0 so it pushes older notifications downward.
+        self.notifications.insert(
+            0,
+            NotificationToast {
+                seq: self.next_seq,
+                app_name,
+                summary,
+                body,
+                presentation,
+                started_at_ms: now_ms,
+                expires_at_ms: now_ms.saturating_add(NOTIFICATION_HOLD_MS),
+            },
+        );
+        // FIFO cap: drop oldest from the tail if stack exceeds limit.
+        self.notifications.truncate(MAX_VISIBLE_NOTIFICATIONS);
     }
 
     pub fn clear_all(&mut self) {
         self.persistent_media = None;
         self.transient_primary = None;
-        self.side_notification = None;
+        self.notifications.clear();
     }
 
     /// Expires finished transient activities while strictly preserving `persistent_media`.
+    /// Notifications expire in strict FIFO order (oldest at tail expires first).
     pub fn expire_at(&mut self, now_ms: u64) {
         if let Some(ref primary) = self.transient_primary {
             let expired = match primary {
@@ -154,11 +174,14 @@ impl IslandState {
                 self.transient_primary = None;
             }
         }
-        if !self.hovered
-            && let Some(ref notif) = self.side_notification
-            && now_ms >= notif.expires_at_ms
-        {
-            self.side_notification = None;
+        if !self.hovered {
+            while let Some(oldest) = self.notifications.last() {
+                if now_ms >= oldest.expires_at_ms {
+                    self.notifications.pop();
+                } else {
+                    break;
+                }
+            }
         }
     }
 }
@@ -173,26 +196,43 @@ mod tests {
         state.set_media("Softly".into(), "Karan Aujla".into());
         state.push_notification("Mail".into(), "Invoice".into(), "Paid".into(), 1_000);
 
-        let notif = state
-            .side_notification
-            .as_ref()
-            .expect("notification present");
+        let notif = &state.notifications[0];
         assert_eq!(notif.presentation, NotificationPresentation::SideEmergence);
         assert!(state.persistent_media.is_some());
 
-        state.expire_at(6_000);
-        assert!(state.side_notification.is_none());
+        state.expire_at(6_500);
+        assert!(state.notifications.is_empty());
         let media = state.persistent_media.as_ref().expect("media preserved");
         assert_eq!(media.title, "Softly");
+    }
+
+    #[test]
+    fn notifications_push_older_down_and_expire_fifo() {
+        let mut state = IslandState::default();
+        state.push_notification("A".into(), "First".into(), "".into(), 1_000);
+        state.push_notification("B".into(), "Second".into(), "".into(), 2_500);
+
+        // Newest ("Second") sits at top (index 0) and pushes "First" down to index 1.
+        assert_eq!(state.notifications.len(), 2);
+        assert_eq!(state.notifications[0].summary, "Second");
+        assert_eq!(state.notifications[1].summary, "First");
+
+        // At t = 6_200, "First" (expires at 6_000) expires first (FIFO), "Second" stays.
+        state.expire_at(6_200);
+        assert_eq!(state.notifications.len(), 1);
+        assert_eq!(state.notifications[0].summary, "Second");
+
+        // At t = 7_600, "Second" (expires at 7_500) also expires.
+        state.expire_at(7_600);
+        assert!(state.notifications.is_empty());
     }
 
     #[test]
     fn notification_while_idle_uses_standalone_vanta_dot_to_pill() {
         let mut state = IslandState::default();
         state.push_notification("Chat".into(), "Hi".into(), "Ping".into(), 500);
-        let notif = state.side_notification.as_ref().unwrap();
         assert_eq!(
-            notif.presentation,
+            state.notifications[0].presentation,
             NotificationPresentation::StandaloneDotToPill
         );
     }
@@ -209,7 +249,7 @@ mod tests {
                 id, expires_at_ms, ..
             } => {
                 assert_eq!(*id, 3);
-                assert!(*expires_at_ms >= 2_900);
+                assert!(*expires_at_ms >= 3_200);
             }
             other => panic!("expected workspace switch, got {other:?}"),
         }
