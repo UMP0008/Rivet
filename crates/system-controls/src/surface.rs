@@ -19,7 +19,7 @@ use rivet_ui::fluid_surface::{
 use std::cell::{Cell, RefCell};
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SURFACE_W: i32 = 368;
 const SURFACE_H: i32 = 680;
@@ -104,6 +104,7 @@ enum ActiveDrag {
         id: ControlTileId,
         orig_w: f64,
         orig_h: f64,
+        orig_panel_h: f64,
     },
 }
 
@@ -121,6 +122,7 @@ struct ControlsRuntime {
     pointer_xy: Option<(f64, f64)>,
     cursor_name: Option<&'static str>,
     active_drag: Option<ActiveDrag>,
+    last_slider_emit: Option<Instant>,
     hits: ControlsHitMap,
     on_command: Option<CommandCallback>,
 }
@@ -196,10 +198,8 @@ impl SystemControlsSurface {
         window.set_child(Some(&area));
 
         let anim_mode = config.borrow().animation_mode;
-        let model = ControlsModel {
-            layout: ControlsLayoutState::load(),
-            ..Default::default()
-        };
+        let mut model = ControlsModel::default();
+        model.layout = ControlsLayoutState::load();
         let initial_h = compute_panel_height(&model).clamp(180.0, SURFACE_H as f64 - 20.0);
         let spec = FluidSpec {
             origin: AnchorOrigin::BottomRight,
@@ -220,6 +220,7 @@ impl SystemControlsSurface {
             pointer_xy: None,
             cursor_name: None,
             active_drag: None,
+            last_slider_emit: None,
             hits: ControlsHitMap::default(),
             on_command: None,
         }));
@@ -401,6 +402,7 @@ impl SystemControlsSurface {
                                     if !next {
                                         rt.model.wifi_ssid = None;
                                     }
+                                    rt.model.hold_tile(id, 1500);
                                     rt.emit(SystemControlCommand::ToggleWifi(next));
                                 }
                                 ControlTileId::Bluetooth => {
@@ -409,23 +411,29 @@ impl SystemControlsSurface {
                                     if !next {
                                         rt.model.bt_device = None;
                                     }
+                                    rt.model.hold_tile(id, 1500);
                                     rt.emit(SystemControlCommand::ToggleBluetooth(next));
                                 }
                                 ControlTileId::NightLight => {
                                     let next = !rt.model.night_light;
                                     rt.model.night_light = next;
+                                    rt.model.hold_tile(id, 1500);
                                     rt.emit(SystemControlCommand::ToggleNightLight(next));
                                 }
                                 ControlTileId::WindowMode => {
                                     rt.model.active_floating = !rt.model.active_floating;
+                                    rt.model.hold_tile(id, 1500);
                                     rt.emit(SystemControlCommand::ToggleFloating);
                                 }
                                 ControlTileId::MuteAudio => {
                                     rt.model.volume_muted = !rt.model.volume_muted;
+                                    rt.model.hold_tile(id, 1200);
+                                    rt.model.hold_volume(1200);
                                     rt.emit(SystemControlCommand::ToggleMute);
                                 }
                                 ControlTileId::MicMute => {
                                     rt.model.mic_muted = !rt.model.mic_muted;
+                                    rt.model.hold_tile(id, 1200);
                                     rt.emit(SystemControlCommand::ToggleMicMute);
                                 }
                                 ControlTileId::PowerProfile => {
@@ -434,6 +442,7 @@ impl SystemControlsSurface {
                                         "performance" => "power-saver".into(),
                                         _ => "balanced".into(),
                                     };
+                                    rt.model.hold_tile(id, 1500);
                                     rt.emit(SystemControlCommand::CyclePowerProfile);
                                 }
                                 ControlTileId::Caffeine => {
@@ -456,6 +465,7 @@ impl SystemControlsSurface {
                         HitTarget::VolumeMute => {
                             if !rt.model.edit_mode {
                                 rt.model.volume_muted = !rt.model.volume_muted;
+                                rt.model.hold_volume(800);
                                 rt.emit(SystemControlCommand::ToggleMute);
                             }
                         }
@@ -466,6 +476,7 @@ impl SystemControlsSurface {
                                 let pct = slider_percent(x, y, rect, orient, 0, 100);
                                 rt.model.volume_percent = pct;
                                 rt.model.volume_muted = false;
+                                rt.model.hold_volume(700);
                                 rt.emit(SystemControlCommand::SetVolume(pct));
                             }
                         }
@@ -475,6 +486,7 @@ impl SystemControlsSurface {
                             {
                                 let pct = slider_percent(x, y, rect, orient, 2, 100);
                                 rt.model.brightness_percent = pct;
+                                rt.model.hold_brightness(700);
                                 rt.emit(SystemControlCommand::SetBrightness(pct));
                             }
                         }
@@ -514,10 +526,12 @@ impl SystemControlsSurface {
                 if rt.model.edit_mode {
                     if let Some(HitTarget::ResizeWidget(id)) = rt.hits.at(start_x, start_y) {
                         if let Some((_, r)) = rt.hits.widget_rects.iter().find(|(w, _)| w.id == id) {
+                            let orig_panel_h = rt.contour.spec().target_h;
                             rt.active_drag = Some(ActiveDrag::ResizeWidget {
                                 id,
                                 orig_w: r.w,
                                 orig_h: r.h,
+                                orig_panel_h,
                             });
                         }
                     } else if let Some(w) = rt.hits.widget_at(start_x, start_y) {
@@ -527,8 +541,14 @@ impl SystemControlsSurface {
                     }
                 } else {
                     rt.active_drag = match rt.hits.at(start_x, start_y) {
-                        Some(HitTarget::VolumeTrack(o)) => Some(ActiveDrag::Volume(o)),
-                        Some(HitTarget::BrightnessTrack(o)) => Some(ActiveDrag::Brightness(o)),
+                        Some(HitTarget::VolumeTrack(o)) => {
+                            rt.model.hold_volume(2000);
+                            Some(ActiveDrag::Volume(o))
+                        }
+                        Some(HitTarget::BrightnessTrack(o)) => {
+                            rt.model.hold_brightness(2000);
+                            Some(ActiveDrag::Brightness(o))
+                        }
                         _ => None,
                     };
                 }
@@ -545,14 +565,22 @@ impl SystemControlsSurface {
                 let mut changed = false;
                 {
                     let mut rt = h.runtime.borrow_mut();
+                    let now = Instant::now();
+                    let throttle_ok = rt
+                        .last_slider_emit
+                        .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(35));
                     match rt.active_drag {
                         Some(ActiveDrag::Volume(orient)) => {
                             if let Some(rect) = rt.hits.vol_track {
                                 let pct = slider_percent(cur_x, cur_y, rect, orient, 0, 100);
+                                rt.model.hold_volume(1500);
                                 if pct != rt.model.volume_percent || rt.model.volume_muted {
                                     rt.model.volume_percent = pct;
                                     rt.model.volume_muted = false;
-                                    rt.emit(SystemControlCommand::SetVolume(pct));
+                                    if throttle_ok {
+                                        rt.last_slider_emit = Some(now);
+                                        rt.emit(SystemControlCommand::SetVolume(pct));
+                                    }
                                     changed = true;
                                 }
                             }
@@ -560,16 +588,27 @@ impl SystemControlsSurface {
                         Some(ActiveDrag::Brightness(orient)) => {
                             if let Some(rect) = rt.hits.bright_track {
                                 let pct = slider_percent(cur_x, cur_y, rect, orient, 2, 100);
+                                rt.model.hold_brightness(1500);
                                 if pct != rt.model.brightness_percent {
                                     rt.model.brightness_percent = pct;
-                                    rt.emit(SystemControlCommand::SetBrightness(pct));
+                                    if throttle_ok {
+                                        rt.last_slider_emit = Some(now);
+                                        rt.emit(SystemControlCommand::SetBrightness(pct));
+                                    }
                                     changed = true;
                                 }
                             }
                         }
-                        Some(ActiveDrag::ResizeWidget { id, orig_w, orig_h }) => {
+                        Some(ActiveDrag::ResizeWidget {
+                            id,
+                            orig_w,
+                            orig_h,
+                            orig_panel_h,
+                        }) => {
+                            let cur_panel_h = rt.contour.spec().target_h;
+                            let adjusted_off_y = off_y + (cur_panel_h - orig_panel_h);
                             let new_w = (orig_w + off_x).max(CELL_W * 0.6);
-                            let new_h = (orig_h + off_y).max(CELL_H * 0.6);
+                            let new_h = (orig_h + adjusted_off_y).max(CELL_H * 0.6);
                             let cw = ((new_w + GRID_GAP) / (CELL_W + GRID_GAP))
                                 .round()
                                 .clamp(1.0, GRID_COLS as f64) as u8;
@@ -602,7 +641,21 @@ impl SystemControlsSurface {
         {
             let h = handle.clone();
             drag.connect_drag_end(move |_, _, _| {
-                h.runtime.borrow_mut().active_drag = None;
+                let mut rt = h.runtime.borrow_mut();
+                match rt.active_drag.take() {
+                    Some(ActiveDrag::Volume(_)) => {
+                        let pct = rt.model.volume_percent;
+                        rt.model.hold_volume(700);
+                        rt.emit(SystemControlCommand::SetVolume(pct));
+                    }
+                    Some(ActiveDrag::Brightness(_)) => {
+                        let pct = rt.model.brightness_percent;
+                        rt.model.hold_brightness(700);
+                        rt.emit(SystemControlCommand::SetBrightness(pct));
+                    }
+                    _ => {}
+                }
+                rt.last_slider_emit = None;
             });
         }
         area.add_controller(drag);
@@ -637,6 +690,9 @@ impl SystemControlsSurface {
 
     pub fn set_volume(&self, percent: u8, muted: bool) {
         let mut rt = self.runtime.borrow_mut();
+        if rt.model.is_volume_held() || matches!(rt.active_drag, Some(ActiveDrag::Volume(_))) {
+            return;
+        }
         rt.model.volume_percent = percent.min(100);
         rt.model.volume_muted = muted;
         let open = rt.open;
@@ -648,6 +704,11 @@ impl SystemControlsSurface {
 
     pub fn set_brightness(&self, percent: u8) {
         let mut rt = self.runtime.borrow_mut();
+        if rt.model.is_brightness_held()
+            || matches!(rt.active_drag, Some(ActiveDrag::Brightness(_)))
+        {
+            return;
+        }
         rt.model.brightness_percent = percent.clamp(2, 100);
         let open = rt.open;
         drop(rt);

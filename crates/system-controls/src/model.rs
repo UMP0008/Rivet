@@ -1,5 +1,7 @@
 use rivet_core::state::{ControlTileId, ControlWidget, ControlsLayoutState};
 use rivet_services::system_controls::{PowerAction, SystemControlSnapshot};
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 pub const GRID_COLS: usize = 4;
 
@@ -75,6 +77,9 @@ pub struct ControlsModel {
     pub edit_mode: bool,
     pub layout: ControlsLayoutState,
     pub accent_rgb: (f64, f64, f64),
+    tile_holds: HashMap<ControlTileId, Instant>,
+    vol_hold_until: Option<Instant>,
+    bright_hold_until: Option<Instant>,
 }
 
 impl Default for ControlsModel {
@@ -100,23 +105,75 @@ impl Default for ControlsModel {
             edit_mode: false,
             layout: ControlsLayoutState::default(),
             accent_rgb: (0.32, 0.56, 0.94),
+            tile_holds: HashMap::new(),
+            vol_hold_until: None,
+            bright_hold_until: None,
         }
     }
 }
 
 impl ControlsModel {
+    pub fn hold_tile(&mut self, id: ControlTileId, ms: u64) {
+        self.tile_holds
+            .insert(id, Instant::now() + Duration::from_millis(ms));
+    }
+
+    pub fn hold_volume(&mut self, ms: u64) {
+        self.vol_hold_until = Some(Instant::now() + Duration::from_millis(ms));
+    }
+
+    pub fn hold_brightness(&mut self, ms: u64) {
+        self.bright_hold_until = Some(Instant::now() + Duration::from_millis(ms));
+    }
+
+    pub fn is_volume_held(&self) -> bool {
+        self.vol_hold_until.is_some_and(|t| Instant::now() < t)
+    }
+
+    pub fn is_brightness_held(&self) -> bool {
+        self.bright_hold_until.is_some_and(|t| Instant::now() < t)
+    }
+
+    fn is_tile_held(&self, id: ControlTileId) -> bool {
+        self.tile_holds.get(&id).is_some_and(|&t| Instant::now() < t)
+    }
+
     pub fn apply_snapshot(&mut self, snap: SystemControlSnapshot) {
-        self.wifi_enabled = snap.wifi_enabled;
-        self.wifi_ssid = snap.wifi_ssid;
-        self.bt_enabled = snap.bt_enabled;
-        self.bt_device = snap.bt_device;
-        self.night_light = snap.night_light;
-        self.active_floating = snap.active_floating;
-        self.volume_percent = snap.volume_percent.min(100);
-        self.volume_muted = snap.volume_muted;
-        self.mic_muted = snap.mic_muted;
-        self.power_profile = snap.power_profile;
-        self.brightness_percent = snap.brightness_percent.clamp(2, 100);
+        if !self.is_tile_held(ControlTileId::Wifi) {
+            self.wifi_enabled = snap.wifi_enabled;
+        }
+        if self.wifi_enabled {
+            self.wifi_ssid = snap.wifi_ssid;
+        } else {
+            self.wifi_ssid = None;
+        }
+        if !self.is_tile_held(ControlTileId::Bluetooth) {
+            self.bt_enabled = snap.bt_enabled;
+        }
+        if self.bt_enabled {
+            self.bt_device = snap.bt_device;
+        } else {
+            self.bt_device = None;
+        }
+        if !self.is_tile_held(ControlTileId::NightLight) {
+            self.night_light = snap.night_light;
+        }
+        if !self.is_tile_held(ControlTileId::WindowMode) {
+            self.active_floating = snap.active_floating;
+        }
+        if !self.is_volume_held() && !self.is_tile_held(ControlTileId::MuteAudio) {
+            self.volume_percent = snap.volume_percent.min(100);
+            self.volume_muted = snap.volume_muted;
+        }
+        if !self.is_tile_held(ControlTileId::MicMute) {
+            self.mic_muted = snap.mic_muted;
+        }
+        if !self.is_tile_held(ControlTileId::PowerProfile) {
+            self.power_profile = snap.power_profile;
+        }
+        if !self.is_brightness_held() {
+            self.brightness_percent = snap.brightness_percent.clamp(2, 100);
+        }
     }
 
     pub fn set_battery(&mut self, percent: u8, charging: bool) {

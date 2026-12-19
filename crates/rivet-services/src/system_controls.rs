@@ -76,69 +76,90 @@ pub fn spawn_system_controls_worker(
 ) {
     tokio::spawn(async move {
         let sys_conn = Connection::system().await.ok();
-        while let Some(cmd) = cmd_rx.recv().await {
-            match cmd {
-                SystemControlCommand::Refresh => {
-                    let snap = query_snapshot(sys_conn.as_ref(), hypr.as_ref()).await;
-                    let _ = snap_tx.send(snap).await;
-                }
-                SystemControlCommand::ToggleWifi(enable) => {
-                    set_wifi_enabled(sys_conn.as_ref(), enable).await;
-                    let snap = query_snapshot(sys_conn.as_ref(), hypr.as_ref()).await;
-                    let _ = snap_tx.send(snap).await;
-                }
-                SystemControlCommand::ToggleBluetooth(enable) => {
-                    set_bluetooth_enabled(sys_conn.as_ref(), enable).await;
-                    let snap = query_snapshot(sys_conn.as_ref(), hypr.as_ref()).await;
-                    let _ = snap_tx.send(snap).await;
-                }
-                SystemControlCommand::ToggleNightLight(enable) => {
-                    execute_hub_command(HubCommand::SetNightLight(enable)).await;
-                    let snap = query_snapshot(sys_conn.as_ref(), hypr.as_ref()).await;
-                    let _ = snap_tx.send(snap).await;
-                }
-                SystemControlCommand::ToggleFloating => {
-                    if let Some(ref h) = hypr {
-                        h.toggle_active_floating().await;
+        while let Some(mut cmd) = cmd_rx.recv().await {
+            // Coalesce bursty slider drag commands so we only execute the latest value
+            // instead of building a laggy subprocess queue that snaps the slider backward.
+            if matches!(
+                cmd,
+                SystemControlCommand::SetVolume(_) | SystemControlCommand::SetBrightness(_)
+            ) {
+                while let Ok(next) = cmd_rx.try_recv() {
+                    if std::mem::discriminant(&next) == std::mem::discriminant(&cmd) {
+                        cmd = next;
+                    } else {
+                        // Execute the coalesced slider command first, then handle `next`.
+                        execute_single_cmd(cmd, sys_conn.as_ref(), hypr.as_ref(), &snap_tx).await;
+                        cmd = next;
                     }
-                    let snap = query_snapshot(sys_conn.as_ref(), hypr.as_ref()).await;
-                    let _ = snap_tx.send(snap).await;
-                }
-                SystemControlCommand::SetVolume(pct) => {
-                    execute_hub_command(HubCommand::SetVolume(pct)).await;
-                }
-                SystemControlCommand::ToggleMute => {
-                    execute_hub_command(HubCommand::ToggleMute).await;
-                    let snap = query_snapshot(sys_conn.as_ref(), hypr.as_ref()).await;
-                    let _ = snap_tx.send(snap).await;
-                }
-                SystemControlCommand::ToggleMicMute => {
-                    let _ = Command::new("wpctl")
-                        .args(["set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"])
-                        .kill_on_drop(true)
-                        .status()
-                        .await;
-                    let snap = query_snapshot(sys_conn.as_ref(), hypr.as_ref()).await;
-                    let _ = snap_tx.send(snap).await;
-                }
-                SystemControlCommand::CyclePowerProfile => {
-                    cycle_power_profile().await;
-                    let snap = query_snapshot(sys_conn.as_ref(), hypr.as_ref()).await;
-                    let _ = snap_tx.send(snap).await;
-                }
-                SystemControlCommand::TakeScreenshot => {
-                    spawn_screenshot();
-                }
-                SystemControlCommand::OpenWallpapers => {}
-                SystemControlCommand::SetBrightness(pct) => {
-                    execute_hub_command(HubCommand::SetBrightness(pct)).await;
-                }
-                SystemControlCommand::Power(action) => {
-                    execute_power_action(action).await;
                 }
             }
+            execute_single_cmd(cmd, sys_conn.as_ref(), hypr.as_ref(), &snap_tx).await;
         }
     });
+}
+
+async fn execute_single_cmd(
+    cmd: SystemControlCommand,
+    sys_conn: Option<&Connection>,
+    hypr: Option<&HyprlandBackend>,
+    snap_tx: &mpsc::Sender<SystemControlSnapshot>,
+) {
+    match cmd {
+        SystemControlCommand::Refresh => {
+            let snap = query_snapshot(sys_conn, hypr).await;
+            let _ = snap_tx.send(snap).await;
+        }
+        SystemControlCommand::ToggleWifi(enable) => {
+            set_wifi_enabled(sys_conn, enable).await;
+            if enable {
+                tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                let snap = query_snapshot(sys_conn, hypr).await;
+                let _ = snap_tx.send(snap).await;
+            }
+        }
+        SystemControlCommand::ToggleBluetooth(enable) => {
+            set_bluetooth_enabled(sys_conn, enable).await;
+            if enable {
+                tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                let snap = query_snapshot(sys_conn, hypr).await;
+                let _ = snap_tx.send(snap).await;
+            }
+        }
+        SystemControlCommand::ToggleNightLight(enable) => {
+            execute_hub_command(HubCommand::SetNightLight(enable)).await;
+        }
+        SystemControlCommand::ToggleFloating => {
+            if let Some(h) = hypr {
+                h.toggle_active_floating().await;
+            }
+        }
+        SystemControlCommand::SetVolume(pct) => {
+            execute_hub_command(HubCommand::SetVolume(pct)).await;
+        }
+        SystemControlCommand::ToggleMute => {
+            execute_hub_command(HubCommand::ToggleMute).await;
+        }
+        SystemControlCommand::ToggleMicMute => {
+            let _ = Command::new("wpctl")
+                .args(["set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"])
+                .kill_on_drop(true)
+                .status()
+                .await;
+        }
+        SystemControlCommand::CyclePowerProfile => {
+            cycle_power_profile().await;
+        }
+        SystemControlCommand::TakeScreenshot => {
+            spawn_screenshot();
+        }
+        SystemControlCommand::OpenWallpapers => {}
+        SystemControlCommand::SetBrightness(pct) => {
+            execute_hub_command(HubCommand::SetBrightness(pct)).await;
+        }
+        SystemControlCommand::Power(action) => {
+            execute_power_action(action).await;
+        }
+    }
 }
 
 async fn query_snapshot(
