@@ -219,34 +219,8 @@ impl IslandState {
     }
 
     pub fn set_ambient_battery(&mut self, percent: u8, plugged: bool) {
-        let clamped = percent.min(100);
-        self.ambient_battery_percent = Some(clamped);
+        self.ambient_battery_percent = Some(percent.min(100));
         self.ambient_battery_plugged = plugged;
-        if plugged {
-            let message = if clamped >= 100 {
-                "Fully charged · 100%".into()
-            } else {
-                format!("Charging · {clamped}%")
-            };
-            let wave_until = self
-                .charging
-                .as_ref()
-                .map(|c| c.wave_until_ms)
-                .unwrap_or(0);
-            self.charging = Some(ChargingSlot {
-                percent: clamped,
-                plugged: true,
-                message,
-                expires_at_ms: None,
-                wave_until_ms: wave_until,
-            });
-        } else if self
-            .charging
-            .as_ref()
-            .is_some_and(|c| c.plugged && c.expires_at_ms.is_none())
-        {
-            self.charging = None;
-        }
     }
 
     pub fn set_ambient_audio(&mut self, percent: u8, muted: bool) {
@@ -394,11 +368,11 @@ impl IslandState {
             percent: clamped,
             plugged,
             message,
-            expires_at_ms: if plugged {
-                None
+            expires_at_ms: Some(now_ms.saturating_add(if plugged {
+                CHARGING_HOLD_MS
             } else {
-                Some(now_ms.saturating_add(2_400))
-            },
+                2_400
+            })),
             wave_until_ms: if plugged {
                 now_ms.saturating_add(CHARGING_HOLD_MS)
             } else {

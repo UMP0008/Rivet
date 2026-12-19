@@ -455,12 +455,12 @@ impl DynamicIslandSurface {
     }
 
     pub fn set_ambient_battery(&self, percent: u8, plugged: bool) {
-        {
-            let mut rt = self.runtime.borrow_mut();
-            rt.state.set_ambient_battery(percent, plugged);
-        }
-        if plugged || self.window.is_visible() {
-            self.wake();
+        self.runtime
+            .borrow_mut()
+            .state
+            .set_ambient_battery(percent, plugged);
+        if self.window.is_visible() {
+            self.area.queue_draw();
         }
     }
 
