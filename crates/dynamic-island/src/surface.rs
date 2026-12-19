@@ -969,41 +969,41 @@ fn draw_media_content(
             cursor_y += 6.0;
         }
 
-        // Seekable duration bar + crisp Inter tabular elapsed/total timing.
-        let time_w = 34.0;
-        let bar_x = inner_x + time_w + 6.0;
-        let bar_w = (inner_w - time_w * 2.0 - 12.0).max(40.0);
-        let bar_cy = cursor_y + 7.0;
+        // Seekable duration bar + crisp Inter tabular elapsed/total timing (never ellipsized).
+        let time_w = 46.0;
+        let bar_x = inner_x + time_w + 8.0;
+        let bar_w = (inner_w - time_w * 2.0 - 16.0).max(40.0);
+        let bar_cy = cursor_y + 9.0;
 
         let bar_hit = RectF {
             x: bar_x,
-            y: bar_cy - 8.0,
+            y: bar_cy - 11.0,
             w: bar_w,
-            h: 16.0,
+            h: 22.0,
         };
         hits.media_progress = Some(bar_hit);
         let bar_hovered = pointer_xy.is_some_and(|(px, py)| bar_hit.contains(px, py));
         let bar_h = if bar_hovered { 5.5 } else { 4.0 };
 
-        draw_pango_text(
+        draw_pango_label_centered_y(
             cr,
             &format_time_mm_ss(pos_ms),
             inner_x,
-            bar_cy - 6.5,
+            bar_cy,
             time_w,
             "Inter Medium 8.5",
             pango::Alignment::Left,
-            (0.68, 0.68, 0.74, detail_alpha),
+            (0.72, 0.72, 0.78, detail_alpha),
         );
-        draw_pango_text(
+        draw_pango_label_centered_y(
             cr,
             &format_time_mm_ss(media.duration_ms),
             inner_x + inner_w - time_w,
-            bar_cy - 6.5,
+            bar_cy,
             time_w,
             "Inter Medium 8.5",
             pango::Alignment::Right,
-            (0.68, 0.68, 0.74, detail_alpha),
+            (0.72, 0.72, 0.78, detail_alpha),
         );
 
         pill_path(cr, bar_x, bar_cy - bar_h * 0.5, bar_w, bar_h);
@@ -1412,6 +1412,34 @@ fn draw_pango_text(
 
     cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
     cr.move_to(x, y);
+    pangocairo::functions::show_layout(cr, &layout);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_pango_label_centered_y(
+    cr: &cairo::Context,
+    text: &str,
+    x: f64,
+    cy: f64,
+    max_w: f64,
+    font_desc: &str,
+    align: pango::Alignment,
+    rgba: (f64, f64, f64, f64),
+) {
+    let layout = pangocairo::functions::create_layout(cr);
+    layout.set_font_description(Some(&pango::FontDescription::from_string(font_desc)));
+    let attrs = pango::AttrList::new();
+    attrs.insert(pango::AttrFontFeatures::new("tnum=1, cv01=1"));
+    layout.set_attributes(Some(&attrs));
+    layout.set_text(text);
+    layout.set_width((max_w * pango::SCALE as f64) as i32);
+    layout.set_ellipsize(pango::EllipsizeMode::None);
+    layout.set_single_paragraph_mode(true);
+    layout.set_alignment(align);
+
+    let (_, h_px) = layout.pixel_size();
+    cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
+    cr.move_to(x, cy - h_px as f64 * 0.5);
     pangocairo::functions::show_layout(cr, &layout);
 }
 

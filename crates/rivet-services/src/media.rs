@@ -1,14 +1,17 @@
 use futures_util::StreamExt;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::time::Duration;
 use tokio::process::Command;
 use tokio::sync::mpsc;
 use zbus::names::BusName;
+use zbus::proxy::CacheProperties;
 use zbus::zvariant::{OwnedValue, Value};
 
 const MPRIS_PREFIX: &str = "org.mpris.MediaPlayer2.";
 const MPRIS_PATH: &str = "/org/mpris/MediaPlayer2";
 const PLAYER_IFACE: &str = "org.mpris.MediaPlayer2.Player";
+const DBUS_TIMEOUT: Duration = Duration::from_millis(800);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MediaPlaybackStatus {
@@ -51,7 +54,6 @@ pub fn spawn_mpris_watcher(
         let mut active_bus: Option<String> = None;
         let mut last_duration_ms: u64 = 0;
 
-        // Subscribe to PropertiesChanged on any MPRIS2 player + NameOwnerChanged.
         let rule_props = zbus::MatchRule::builder()
             .msg_type(zbus::message::Type::Signal)
             .interface("org.freedesktop.DBus.Properties")
@@ -84,32 +86,45 @@ pub fn spawn_mpris_watcher(
             let _ = tx.send(Some(snap)).await;
         }
 
-        // Light 1.5s sync tick ONLY when a player is active so external seeks stay accurate.
-        let mut sync_interval = tokio::time::interval(std::time::Duration::from_millis(1_500));
+        // Light 1.2s sync tick while a player is active so external seeks & tab closes
+        // always stay in sync even if a browser drops silently.
+        let mut sync_interval = tokio::time::interval(Duration::from_millis(1_200));
         sync_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
             tokio::select! {
                 Some(cmd) = cmd_rx.recv() => {
-                    if let Some(ref bus) = active_bus {
-                        execute_media_command(&conn, bus, cmd, last_duration_ms).await;
-                        // Re-read state right after a user click for snappy feedback.
-                        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                    let target = match active_bus.clone() {
+                        Some(b) => Some(b),
+                        None => pick_best_player(&conn).await.map(|s| s.bus_name),
+                    };
+                    if let Some(ref bus) = target {
+                        let _ = tokio::time::timeout(
+                            DBUS_TIMEOUT,
+                            execute_media_command(&conn, bus, cmd, last_duration_ms),
+                        ).await;
+                        tokio::time::sleep(Duration::from_millis(80)).await;
                         let snap = pick_best_player(&conn).await;
                         active_bus = snap.as_ref().map(|s| s.bus_name.clone());
                         last_duration_ms = snap.as_ref().map(|s| s.duration_ms).unwrap_or(0);
                         let _ = tx.send(snap).await;
                     }
                 }
-                Some(Ok(msg)) = stream.next() => {
+                maybe_msg = stream.next() => {
+                    let Some(Ok(msg)) = maybe_msg else {
+                        continue;
+                    };
                     let hdr = msg.header();
                     let is_mpris_path = hdr.path().is_some_and(|p| p.as_str() == MPRIS_PATH);
                     let is_name_owner = hdr.member().is_some_and(|m| m.as_str() == "NameOwnerChanged");
                     if is_mpris_path || is_name_owner {
                         let snap = pick_best_player(&conn).await;
+                        let changed = snap.is_some() || active_bus.is_some();
                         active_bus = snap.as_ref().map(|s| s.bus_name.clone());
                         last_duration_ms = snap.as_ref().map(|s| s.duration_ms).unwrap_or(0);
-                        let _ = tx.send(snap).await;
+                        if changed {
+                            let _ = tx.send(snap).await;
+                        }
                     }
                 }
                 _ = sync_interval.tick(), if active_bus.is_some() => {
@@ -132,51 +147,90 @@ async fn execute_media_command(
     let Ok(dest) = BusName::try_from(bus_name) else {
         return;
     };
-    let Ok(proxy) = zbus::Proxy::new(conn, dest, MPRIS_PATH, PLAYER_IFACE).await else {
-        return;
-    };
     match cmd {
         MediaCommand::PlayPause => {
-            let _: Result<(), _> = proxy.call("PlayPause", &()).await;
+            let _ = conn
+                .call_method(Some(dest), MPRIS_PATH, Some(PLAYER_IFACE), "PlayPause", &())
+                .await;
         }
         MediaCommand::Next => {
-            let _: Result<(), _> = proxy.call("Next", &()).await;
+            let _ = conn
+                .call_method(Some(dest), MPRIS_PATH, Some(PLAYER_IFACE), "Next", &())
+                .await;
         }
         MediaCommand::Previous => {
-            let _: Result<(), _> = proxy.call("Previous", &()).await;
+            let _ = conn
+                .call_method(Some(dest), MPRIS_PATH, Some(PLAYER_IFACE), "Previous", &())
+                .await;
         }
         MediaCommand::SeekRatio(ratio) => {
             if duration_ms == 0 {
                 return;
             }
             let target_us = ((ratio.clamp(0.0, 1.0) * duration_ms as f64) * 1_000.0) as i64;
-            if let Ok(meta) = proxy
-                .get_property::<HashMap<String, OwnedValue>>("Metadata")
-                .await
-                && let Some(track_id_val) = meta.get("mpris:trackid")
-            {
-                let maybe_path = match &**track_id_val {
-                    Value::ObjectPath(p) => Some(p.clone()),
-                    Value::Str(s) => zbus::zvariant::ObjectPath::try_from(s.as_str()).ok(),
-                    _ => None,
-                };
-                if let Some(track_id) = maybe_path {
-                    let _: Result<(), _> = proxy.call("SetPosition", &(track_id, target_us)).await;
-                    return;
+            if let Ok(proxy) = bare_player_proxy(conn, dest.clone()).await {
+                if let Ok(meta) = proxy
+                    .get_property::<HashMap<String, OwnedValue>>("Metadata")
+                    .await
+                    && let Some(track_id_val) = meta.get("mpris:trackid")
+                {
+                    let maybe_path = match &**track_id_val {
+                        Value::ObjectPath(p) => Some(p.clone()),
+                        Value::Str(s) => zbus::zvariant::ObjectPath::try_from(s.as_str()).ok(),
+                        _ => None,
+                    };
+                    if let Some(track_id) = maybe_path {
+                        let _ = conn
+                            .call_method(
+                                Some(dest),
+                                MPRIS_PATH,
+                                Some(PLAYER_IFACE),
+                                "SetPosition",
+                                &(track_id, target_us),
+                            )
+                            .await;
+                        return;
+                    }
                 }
-            }
-            // Fallback to relative Seek if player didn't expose mpris:trackid.
-            if let Ok(cur_us) = proxy.get_property::<i64>("Position").await {
-                let delta = target_us - cur_us;
-                let _: Result<(), _> = proxy.call("Seek", &(delta,)).await;
+                if let Ok(cur_us) = proxy.get_property::<i64>("Position").await {
+                    let delta = target_us - cur_us;
+                    let _ = conn
+                        .call_method(
+                            Some(dest),
+                            MPRIS_PATH,
+                            Some(PLAYER_IFACE),
+                            "Seek",
+                            &(delta,),
+                        )
+                        .await;
+                }
             }
         }
     }
 }
 
+async fn bare_player_proxy<'a>(
+    conn: &'a zbus::Connection,
+    dest: BusName<'a>,
+) -> zbus::Result<zbus::Proxy<'a>> {
+    zbus::proxy::Builder::new(conn)
+        .destination(dest)?
+        .path(MPRIS_PATH)?
+        .interface(PLAYER_IFACE)?
+        .cache_properties(CacheProperties::No)
+        .build()
+        .await
+}
+
 async fn pick_best_player(conn: &zbus::Connection) -> Option<MediaSnapshot> {
-    let dbus = zbus::fdo::DBusProxy::new(conn).await.ok()?;
-    let names = dbus.list_names().await.ok()?;
+    let dbus = tokio::time::timeout(DBUS_TIMEOUT, zbus::fdo::DBusProxy::new(conn))
+        .await
+        .ok()?
+        .ok()?;
+    let names = tokio::time::timeout(DBUS_TIMEOUT, dbus.list_names())
+        .await
+        .ok()?
+        .ok()?;
 
     let mut best: Option<(u32, MediaSnapshot)> = None;
     for name in names {
@@ -184,11 +238,13 @@ async fn pick_best_player(conn: &zbus::Connection) -> Option<MediaSnapshot> {
         if !s.starts_with(MPRIS_PREFIX) {
             continue;
         }
-        let Some(snap) = read_player_snapshot(conn, s).await else {
+        let Some(snap) = tokio::time::timeout(DBUS_TIMEOUT, read_player_snapshot(conn, s))
+            .await
+            .ok()
+            .flatten()
+        else {
             continue;
         };
-        // Score players so Playing beats Paused, and players with real album artwork & artist
-        // (e.g. plasma-browser-integration, Spotify) beat bare Chromium/Brave MPRIS stubs.
         let mut score = match snap.status {
             MediaPlaybackStatus::Playing => 100,
             MediaPlaybackStatus::Paused => 10,
@@ -212,9 +268,7 @@ async fn pick_best_player(conn: &zbus::Connection) -> Option<MediaSnapshot> {
 
 async fn read_player_snapshot(conn: &zbus::Connection, bus_name: &str) -> Option<MediaSnapshot> {
     let dest = BusName::try_from(bus_name).ok()?;
-    let proxy = zbus::Proxy::new(conn, dest, MPRIS_PATH, PLAYER_IFACE)
-        .await
-        .ok()?;
+    let proxy = bare_player_proxy(conn, dest).await.ok()?;
 
     let status_str = proxy
         .get_property::<String>("PlaybackStatus")
