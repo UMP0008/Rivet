@@ -8,6 +8,7 @@ pub const VIZ_BANDS: usize = 5;
 const SAMPLE_RATE: f64 = 16_000.0;
 const CHUNK_SAMPLES: usize = 512; // ~32 ms (~31 Hz update rate)
 const BAND_FREQS_HZ: [f64; VIZ_BANDS] = [95.0, 240.0, 600.0, 1_500.0, 3_600.0];
+const BAND_GAINS: [f64; VIZ_BANDS] = [1.0, 1.15, 1.45, 2.0, 2.6];
 
 /// Computes normalized 5-band spectral energy (`0.0..=1.0`) from mono 16-bit PCM samples
 /// using a lightweight Goertzel filter bank (zero heap allocations, negligible CPU).
@@ -34,8 +35,9 @@ pub fn analyze_pcm_bands(samples: &[i16]) -> [f64; VIZ_BANDS] {
         }
         let power = (s_prev2 * s_prev2 + s_prev * s_prev - coeff * s_prev * s_prev2).max(0.0);
         let mag = power.sqrt() / (n * 0.25);
-        // Gentle perceptual compression so quiet & loud tracks both dance expressively.
-        let shaped = (mag * 5.2).powf(0.58).clamp(0.0, 1.0);
+        // High-sensitivity perceptual curve with gentle treble tilt so quiet tracks
+        // and upper harmonics both animate crisply.
+        let shaped = (mag * 14.0 * BAND_GAINS[band_idx]).powf(0.48).clamp(0.0, 1.0);
         out[band_idx] = shaped;
     }
     out
@@ -107,8 +109,8 @@ pub fn spawn_audio_visualizer(
                         }
                         let raw = analyze_pcm_bands(&samples);
                         for i in 0..VIZ_BANDS {
-                            // Fast attack, smooth decay.
-                            let alpha = if raw[i] > smoothed[i] { 0.58 } else { 0.24 };
+                            // Snappy attack, smooth decay.
+                            let alpha = if raw[i] > smoothed[i] { 0.78 } else { 0.28 };
                             smoothed[i] += (raw[i] - smoothed[i]) * alpha;
                         }
                         if levels_tx.try_send(smoothed).is_err() {
