@@ -20,10 +20,10 @@ use std::f64::consts::{FRAC_PI_2, PI};
 use std::rc::Rc;
 use std::time::Duration;
 
-const SURFACE_W: i32 = 368;
-const SURFACE_H: i32 = 384;
-const PANEL_W: f64 = 340.0;
-const PANEL_H: f64 = 356.0;
+const SURFACE_W: i32 = 344;
+const SURFACE_H: i32 = 316;
+const PANEL_W: f64 = 316.0;
+const PANEL_H: f64 = 288.0;
 const DWELL_LEAVE_RETRACT_MS: u64 = 350;
 
 #[derive(Clone, Copy, Debug)]
@@ -645,24 +645,23 @@ fn draw_system_controls(
         return;
     }
 
-    let (ar, ag, ab) = model.accent_rgb;
     let px = (view_w - PANEL_W).round();
     let py = (view_h - PANEL_H).round();
-    let pad = 18.0;
+    let pad = 14.0;
     let inner_x = px + pad;
-    let inner_w = PANEL_W - pad * 2.0; // 304 px
+    let inner_w = PANEL_W - pad * 2.0; // 288 px
 
-    // 2. 2×2 Essential Quick Toggle Grid (Wi-Fi, Bluetooth, Night Light, Window Mode).
+    // 2. 2×2 Quick Toggle Grid (Matte #141416 inactive -> Crisp solid #F4F4F6 active, zero borders).
     let gap = 8.0;
-    let tile_w = ((inner_w - gap) * 0.5).floor(); // 148 px
-    let tile_h = 66.0;
+    let tile_w = ((inner_w - gap) * 0.5).floor(); // 140 px
+    let tile_h = 56.0;
     let row1_y = py + pad;
     let row2_y = row1_y + tile_h + gap;
 
     let wifi_sub = if !model.wifi_enabled {
         "Off"
     } else {
-        model.wifi_ssid.as_deref().unwrap_or("Not connected")
+        model.wifi_ssid.as_deref().unwrap_or("Disconnected")
     };
     draw_toggle_tile(
         cr,
@@ -670,7 +669,6 @@ fn draw_system_controls(
         "Wi-Fi",
         wifi_sub,
         model.wifi_enabled,
-        (ar, ag, ab),
         alpha,
         pointer_xy,
         HitTarget::Wifi,
@@ -689,7 +687,6 @@ fn draw_system_controls(
         "Bluetooth",
         bt_sub,
         model.bt_enabled,
-        (ar, ag, ab),
         alpha,
         pointer_xy,
         HitTarget::Bluetooth,
@@ -701,9 +698,8 @@ fn draw_system_controls(
         cr,
         RectF { x: inner_x, y: row2_y, w: tile_w, h: tile_h },
         "Night Light",
-        if model.night_light { "Warm · 4200K" } else { "Off" },
+        if model.night_light { "4200K" } else { "Off" },
         model.night_light,
-        (ar, ag, ab),
         alpha,
         pointer_xy,
         HitTarget::NightLight,
@@ -717,7 +713,6 @@ fn draw_system_controls(
         "Window",
         if model.active_floating { "Floating" } else { "Tiled" },
         model.active_floating,
-        (ar, ag, ab),
         alpha,
         pointer_xy,
         HitTarget::Floating,
@@ -725,22 +720,24 @@ fn draw_system_controls(
         draw_layout_icon,
     );
 
-    // 3. Volume & Brightness Pill Sliders.
-    let slider_h = 46.0;
-    let vol_y = row2_y + tile_h + 14.0;
-    let bright_y = vol_y + slider_h + 10.0;
+    // 3. Two Tactile Full-Capsule Sliders (Volume & Brightness — clean solid fill, zero text clutter).
+    let slider_h = 38.0;
+    let vol_y = row2_y + tile_h + 12.0;
+    let bright_y = vol_y + slider_h + 8.0;
 
     draw_slider_pill(
         cr,
         RectF { x: inner_x, y: vol_y, w: inner_w, h: slider_h },
-        "Volume",
         if model.volume_muted {
             "Muted".into()
         } else {
             format!("{}%", model.volume_percent)
         },
-        if model.volume_muted { 0.0 } else { model.volume_percent as f64 / 100.0 },
-        (ar, ag, ab),
+        if model.volume_muted {
+            0.0
+        } else {
+            model.volume_percent as f64 / 100.0
+        },
         alpha,
         pointer_xy,
         Some(HitTarget::VolumeMute),
@@ -752,10 +749,8 @@ fn draw_system_controls(
     draw_slider_pill(
         cr,
         RectF { x: inner_x, y: bright_y, w: inner_w, h: slider_h },
-        "Brightness",
         format!("{}%", model.brightness_percent),
         model.brightness_percent as f64 / 100.0,
-        (ar, ag, ab),
         alpha,
         pointer_xy,
         None,
@@ -765,40 +760,48 @@ fn draw_system_controls(
     );
 
     // 4. Compact Battery & Inline Power Footer.
-    let footer_y = bright_y + slider_h + 14.0;
-    let footer_h = 46.0;
+    let footer_y = bright_y + slider_h + 12.0;
+    let footer_h = 38.0;
     if !model.power_expanded {
-        let pwr_w = 48.0;
+        let pwr_w = 38.0;
         let bat_w = inner_w - pwr_w - 8.0;
         let bat_rect = RectF { x: inner_x, y: footer_y, w: bat_w, h: footer_h };
-        rounded_rect_path(cr, bat_rect.x, bat_rect.y, bat_rect.w, bat_rect.h, 14.0);
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.065 * alpha);
+        rounded_rect_path(cr, bat_rect.x, bat_rect.y, bat_rect.w, bat_rect.h, 19.0);
+        cr.set_source_rgba(0.08, 0.08, 0.09, alpha);
         let _ = cr.fill();
 
         let bat_rgb = model.battery_color();
         draw_battery_glyph(
             cr,
-            bat_rect.x + 16.0,
+            bat_rect.x + 15.0,
             bat_rect.y + bat_rect.h * 0.5,
             model.battery_percent,
             bat_rgb,
             alpha,
         );
-        let status_label = if model.battery_charging {
-            format!("{}% · Charging", model.battery_percent)
-        } else {
-            format!("{}% · Battery", model.battery_percent)
-        };
+        let pct_text = format!("{}%", model.battery_percent);
         draw_pango_text(
             cr,
-            &status_label,
-            bat_rect.x + 48.0,
-            bat_rect.y + 15.0,
-            bat_rect.w - 58.0,
-            "Inter Medium 9.5",
+            &pct_text,
+            bat_rect.x + 47.0,
+            bat_rect.y + 11.0,
+            44.0,
+            "Inter SemiBold 9.5",
             pango::Alignment::Left,
-            (0.92, 0.92, 0.96, alpha),
+            (0.95, 0.95, 0.97, alpha),
         );
+        if model.battery_charging {
+            draw_pango_text(
+                cr,
+                "Charging",
+                bat_rect.x + 88.0,
+                bat_rect.y + 11.5,
+                110.0,
+                "Inter Medium 8.5",
+                pango::Alignment::Left,
+                (0.55, 0.55, 0.60, alpha),
+            );
+        }
 
         let pwr_rect = RectF {
             x: inner_x + bat_w + 8.0,
@@ -808,18 +811,22 @@ fn draw_system_controls(
         };
         hits.targets.push((HitTarget::PowerToggle, pwr_rect));
         let pwr_hov = pointer_xy.is_some_and(|(mx, my)| pwr_rect.contains(mx, my));
-        rounded_rect_path(cr, pwr_rect.x, pwr_rect.y, pwr_rect.w, pwr_rect.h, 14.0);
-        cr.set_source_rgba(1.0, 1.0, 1.0, (if pwr_hov { 0.16 } else { 0.08 }) * alpha);
+        rounded_rect_path(cr, pwr_rect.x, pwr_rect.y, pwr_rect.w, pwr_rect.h, 19.0);
+        if pwr_hov {
+            cr.set_source_rgba(0.16, 0.16, 0.18, alpha);
+        } else {
+            cr.set_source_rgba(0.08, 0.08, 0.09, alpha);
+        }
         let _ = cr.fill();
         draw_power_icon(
             cr,
             pwr_rect.x + pwr_rect.w * 0.5,
             pwr_rect.y + pwr_rect.h * 0.5,
-            (0.95, 0.95, 0.98, alpha),
+            (0.92, 0.92, 0.95, alpha),
         );
     } else {
-        // Inline 4 power actions + cancel `×` button.
-        let cancel_w = 34.0;
+        // Inline 4 power actions + circular cancel button.
+        let cancel_w = 38.0;
         let btn_gap = 6.0;
         let action_w = ((inner_w - cancel_w - btn_gap * 4.0) / 4.0).floor();
         let actions = [
@@ -834,22 +841,24 @@ fn draw_system_controls(
             hits.targets.push((HitTarget::PowerAction(*act), rect));
             let hov = pointer_xy.is_some_and(|(mx, my)| rect.contains(mx, my));
             let armed = model.confirm_power == Some(*act);
-            rounded_rect_path(cr, rect.x, rect.y, rect.w, rect.h, 12.0);
+            rounded_rect_path(cr, rect.x, rect.y, rect.w, rect.h, 19.0);
             if armed {
-                cr.set_source_rgba(1.0, 0.27, 0.23, (if hov { 0.92 } else { 0.80 }) * alpha);
+                cr.set_source_rgba(1.0, 0.27, 0.23, (if hov { 1.0 } else { 0.90 }) * alpha);
+            } else if hov {
+                cr.set_source_rgba(0.18, 0.18, 0.21, alpha);
             } else {
-                cr.set_source_rgba(1.0, 1.0, 1.0, (if hov { 0.16 } else { 0.08 }) * alpha);
+                cr.set_source_rgba(0.08, 0.08, 0.09, alpha);
             }
             let _ = cr.fill();
             draw_pango_text(
                 cr,
                 if armed { "Confirm" } else { label },
                 rect.x + 2.0,
-                rect.y + 16.0,
+                rect.y + 12.0,
                 rect.w - 4.0,
                 "Inter SemiBold 8.5",
                 pango::Alignment::Center,
-                (0.98, 0.98, 1.0, alpha),
+                (0.97, 0.97, 0.99, alpha),
             );
         }
 
@@ -863,15 +872,19 @@ fn draw_system_controls(
             cancel_rect.y,
             cancel_rect.w,
             cancel_rect.h,
-            12.0,
+            19.0,
         );
-        cr.set_source_rgba(1.0, 1.0, 1.0, (if cancel_hov { 0.16 } else { 0.07 }) * alpha);
+        if cancel_hov {
+            cr.set_source_rgba(0.18, 0.18, 0.21, alpha);
+        } else {
+            cr.set_source_rgba(0.08, 0.08, 0.09, alpha);
+        }
         let _ = cr.fill();
         draw_pango_text(
             cr,
             "×",
             cancel_rect.x,
-            cancel_rect.y + 11.0,
+            cancel_rect.y + 7.0,
             cancel_rect.w,
             "Inter Medium 13",
             pango::Alignment::Center,
@@ -891,7 +904,6 @@ fn draw_toggle_tile(
     title: &str,
     subtitle: &str,
     active: bool,
-    accent: (f64, f64, f64),
     alpha: f64,
     pointer_xy: Option<(f64, f64)>,
     target: HitTarget,
@@ -901,62 +913,64 @@ fn draw_toggle_tile(
     hits.targets.push((target, rect));
     let hovered = pointer_xy.is_some_and(|(mx, my)| rect.contains(mx, my));
 
-    rounded_rect_path(cr, rect.x, rect.y, rect.w, rect.h, 15.0);
+    rounded_rect_path(cr, rect.x, rect.y, rect.w, rect.h, 16.0);
     if active {
-        cr.set_source_rgba(
-            accent.0,
-            accent.1,
-            accent.2,
-            (if hovered { 0.28 } else { 0.20 }) * alpha,
-        );
+        if hovered {
+            cr.set_source_rgba(1.0, 1.0, 1.0, alpha);
+        } else {
+            cr.set_source_rgba(0.95, 0.95, 0.97, alpha);
+        }
+    } else if hovered {
+        cr.set_source_rgba(0.13, 0.13, 0.15, alpha);
     } else {
-        cr.set_source_rgba(1.0, 1.0, 1.0, (if hovered { 0.13 } else { 0.065 }) * alpha);
+        cr.set_source_rgba(0.08, 0.08, 0.09, alpha);
     }
     let _ = cr.fill();
 
+    // Subtle circular icon medallion for crisp optical anchoring.
+    let badge_cx = (rect.x + 24.0).round();
+    let badge_cy = (rect.y + rect.h * 0.5).round();
+    cr.arc(badge_cx, badge_cy, 15.0, 0.0, 2.0 * PI);
     if active {
-        rounded_rect_path(
-            cr,
-            rect.x + 0.5,
-            rect.y + 0.5,
-            rect.w - 1.0,
-            rect.h - 1.0,
-            15.0,
-        );
-        cr.set_source_rgba(accent.0, accent.1, accent.2, 0.48 * alpha);
-        cr.set_line_width(1.0);
-        let _ = cr.stroke();
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.08 * alpha);
+    } else {
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.06 * alpha);
     }
+    let _ = cr.fill();
 
     let icon_rgba = if active {
-        (accent.0, accent.1, accent.2, alpha)
+        (0.04, 0.04, 0.05, alpha)
     } else {
-        (0.75, 0.75, 0.80, alpha)
+        (0.88, 0.88, 0.92, alpha)
     };
-    draw_icon(cr, rect.x + 22.0, rect.y + rect.h * 0.5, icon_rgba);
+    draw_icon(cr, badge_cx, badge_cy, icon_rgba);
 
     draw_pango_text(
         cr,
         title,
-        rect.x + 42.0,
-        rect.y + 15.0,
-        rect.w - 50.0,
-        "Inter SemiBold 9.5",
+        rect.x + 46.0,
+        rect.y + 12.0,
+        rect.w - 54.0,
+        "Inter SemiBold 9",
         pango::Alignment::Left,
-        (0.97, 0.97, 0.99, alpha),
+        if active {
+            (0.04, 0.04, 0.05, alpha)
+        } else {
+            (0.95, 0.95, 0.97, alpha)
+        },
     );
     draw_pango_text(
         cr,
         subtitle,
-        rect.x + 42.0,
-        rect.y + 34.0,
-        rect.w - 50.0,
-        "Inter Medium 8.2",
+        rect.x + 46.0,
+        rect.y + 29.0,
+        rect.w - 54.0,
+        "Inter Medium 8",
         pango::Alignment::Left,
         if active {
-            (0.84, 0.84, 0.90, alpha)
+            (0.32, 0.32, 0.36, alpha)
         } else {
-            (0.56, 0.56, 0.62, alpha)
+            (0.54, 0.54, 0.60, alpha)
         },
     );
 }
@@ -965,10 +979,8 @@ fn draw_toggle_tile(
 fn draw_slider_pill<F>(
     cr: &cairo::Context,
     rect: RectF,
-    label: &str,
     value_text: String,
     fraction: f64,
-    accent: (f64, f64, f64),
     alpha: f64,
     pointer_xy: Option<(f64, f64)>,
     icon_target: Option<HitTarget>,
@@ -978,7 +990,7 @@ fn draw_slider_pill<F>(
 ) where
     F: FnOnce(&cairo::Context, f64, f64, (f64, f64, f64, f64)),
 {
-    let icon_zone_w = 40.0;
+    let icon_zone_w = rect.h;
     let track_rect = RectF {
         x: rect.x + if icon_target.is_some() { icon_zone_w } else { 0.0 },
         y: rect.y,
@@ -1003,50 +1015,56 @@ fn draw_slider_pill<F>(
         _ => {}
     }
 
+    let radius = rect.h * 0.5;
     let hovered = pointer_xy.is_some_and(|(mx, my)| rect.contains(mx, my));
     cr.save().ok();
-    rounded_rect_path(cr, rect.x, rect.y, rect.w, rect.h, 14.0);
-    cr.set_source_rgba(1.0, 1.0, 1.0, (if hovered { 0.11 } else { 0.065 }) * alpha);
+    rounded_rect_path(cr, rect.x, rect.y, rect.w, rect.h, radius);
+    if hovered {
+        cr.set_source_rgba(0.13, 0.13, 0.15, alpha);
+    } else {
+        cr.set_source_rgba(0.08, 0.08, 0.09, alpha);
+    }
     let _ = cr.fill_preserve();
     cr.clip();
 
-    // Accent fill bar across the pill.
-    let fill_w = (rect.w * fraction.clamp(0.0, 1.0)).round();
+    // Crisp solid off-white capsule fill.
+    let frac = fraction.clamp(0.0, 1.0);
+    let fill_w = if frac > 0.005 {
+        (rect.h + (rect.w - rect.h) * frac).round()
+    } else {
+        0.0
+    };
     if fill_w > 1.0 {
-        cr.rectangle(rect.x, rect.y, fill_w, rect.h);
-        cr.set_source_rgba(accent.0, accent.1, accent.2, 0.28 * alpha);
-        let _ = cr.fill();
-        // Crisp 2px accent leading edge inside the fill.
-        cr.rectangle(rect.x + fill_w - 2.0, rect.y + 8.0, 2.0, rect.h - 16.0);
-        cr.set_source_rgba(accent.0, accent.1, accent.2, 0.85 * alpha);
+        rounded_rect_path(cr, rect.x, rect.y, fill_w, rect.h, radius);
+        cr.set_source_rgba(0.95, 0.95, 0.97, alpha);
         let _ = cr.fill();
     }
 
-    draw_icon(
-        cr,
-        rect.x + 21.0,
-        rect.y + rect.h * 0.5,
-        (0.95, 0.95, 0.98, alpha),
-    );
-    draw_pango_text(
-        cr,
-        label,
-        rect.x + 42.0,
-        rect.y + 15.0,
-        140.0,
-        "Inter Medium 9.5",
-        pango::Alignment::Left,
-        (0.95, 0.95, 0.98, alpha),
-    );
+    // Icon flips smoothly between black (on white fill) and off-white (on dark track).
+    let icon_on_fill = fill_w >= rect.h * 0.7;
+    let icon_rgba = if icon_on_fill {
+        (0.04, 0.04, 0.05, alpha)
+    } else {
+        (0.90, 0.90, 0.94, alpha)
+    };
+    draw_icon(cr, rect.x + radius, rect.y + radius, icon_rgba);
+
+    // Percentage flips smoothly when the white fill crosses under the right readout.
+    let val_on_fill = fill_w >= rect.w - 38.0;
+    let val_rgba = if val_on_fill {
+        (0.06, 0.06, 0.08, alpha)
+    } else {
+        (0.72, 0.72, 0.78, alpha)
+    };
     draw_pango_text(
         cr,
         &value_text,
-        rect.x + rect.w - 72.0,
-        rect.y + 15.0,
-        58.0,
-        "Inter SemiBold 9",
+        rect.x + rect.w - 64.0,
+        rect.y + 11.0,
+        50.0,
+        "Inter SemiBold 8.8",
         pango::Alignment::Right,
-        (0.86, 0.86, 0.92, alpha),
+        val_rgba,
     );
     cr.restore().ok();
 }
@@ -1056,14 +1074,14 @@ fn draw_slider_pill<F>(
 fn draw_wifi_icon(cr: &cairo::Context, cx: f64, cy: f64, rgba: (f64, f64, f64, f64)) {
     cr.save().ok();
     cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
-    cr.set_line_width(1.7);
+    cr.set_line_width(1.85);
     cr.set_line_cap(cairo::LineCap::Round);
-    let base_y = cy + 6.0;
-    cr.arc(cx, base_y, 1.6, 0.0, 2.0 * PI);
+    let base_y = cy + 5.0;
+    cr.arc(cx, base_y, 1.5, 0.0, 2.0 * PI);
     let _ = cr.fill();
-    for r in [5.5, 9.5, 13.5] {
+    for r in [4.8, 8.2, 11.6] {
         cr.new_sub_path();
-        cr.arc(cx, base_y, r, -PI * 0.78, -PI * 0.22);
+        cr.arc(cx, base_y, r, -PI * 0.77, -PI * 0.23);
         let _ = cr.stroke();
     }
     cr.restore().ok();
@@ -1072,15 +1090,15 @@ fn draw_wifi_icon(cr: &cairo::Context, cx: f64, cy: f64, rgba: (f64, f64, f64, f
 fn draw_bluetooth_icon(cr: &cairo::Context, cx: f64, cy: f64, rgba: (f64, f64, f64, f64)) {
     cr.save().ok();
     cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
-    cr.set_line_width(1.65);
+    cr.set_line_width(1.75);
     cr.set_line_cap(cairo::LineCap::Round);
     cr.set_line_join(cairo::LineJoin::Round);
-    cr.move_to(cx - 4.0, cy - 3.5);
-    cr.line_to(cx + 4.5, cy + 3.5);
-    cr.line_to(cx, cy + 7.5);
-    cr.line_to(cx, cy - 7.5);
-    cr.line_to(cx + 4.5, cy - 3.5);
-    cr.line_to(cx - 4.0, cy + 3.5);
+    cr.move_to(cx - 3.6, cy - 3.2);
+    cr.line_to(cx + 3.8, cy + 3.2);
+    cr.line_to(cx, cy + 6.6);
+    cr.line_to(cx, cy - 6.6);
+    cr.line_to(cx + 3.8, cy - 3.2);
+    cr.line_to(cx - 3.6, cy + 3.2);
     let _ = cr.stroke();
     cr.restore().ok();
 }
@@ -1088,23 +1106,21 @@ fn draw_bluetooth_icon(cr: &cairo::Context, cx: f64, cy: f64, rgba: (f64, f64, f
 fn draw_night_light_icon(cr: &cairo::Context, cx: f64, cy: f64, rgba: (f64, f64, f64, f64)) {
     cr.save().ok();
     cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
-    cr.set_line_width(1.7);
-    cr.set_line_cap(cairo::LineCap::Round);
-    cr.arc(cx, cy, 6.5, 0.35 * PI, 1.65 * PI);
-    cr.arc_negative(cx + 3.0, cy - 1.5, 5.2, 1.45 * PI, 0.55 * PI);
+    cr.arc(cx, cy, 6.2, 0.35 * PI, 1.65 * PI);
+    cr.arc_negative(cx + 2.8, cy - 1.4, 5.0, 1.45 * PI, 0.55 * PI);
     cr.close_path();
-    let _ = cr.stroke();
+    let _ = cr.fill();
     cr.restore().ok();
 }
 
 fn draw_layout_icon(cr: &cairo::Context, cx: f64, cy: f64, rgba: (f64, f64, f64, f64)) {
     cr.save().ok();
     cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
-    cr.set_line_width(1.6);
-    rounded_rect_path(cr, cx - 7.0, cy - 6.0, 14.0, 12.0, 2.5);
+    cr.set_line_width(1.75);
+    rounded_rect_path(cr, cx - 6.5, cy - 5.5, 13.0, 11.0, 2.5);
     let _ = cr.stroke();
-    cr.move_to(cx, cy - 6.0);
-    cr.line_to(cx, cy + 6.0);
+    cr.move_to(cx, cy - 5.5);
+    cr.line_to(cx, cy + 5.5);
     let _ = cr.stroke();
     cr.restore().ok();
 }
