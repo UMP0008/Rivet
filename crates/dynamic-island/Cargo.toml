@@ -1,0 +1,14 @@
+[package]
+name = "rivet-dynamic-island"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[features]
+default = ["layer-shell"]
+layer-shell = ["rivet-ui/layer-shell"]
+
+[dependencies]
+gtk.workspace = true
+rivet-core.workspace = true
+rivet-ui.workspace = true

@@ -766,6 +766,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rivet-dynamic-island"
+version = "0.1.0"
+dependencies = [
+ "gtk4",
+ "rivet-core",
+ "rivet-ui",
+]
+
+[[package]]
 name = "rivet-services"
 version = "0.1.0"
 dependencies = [

@@ -5,6 +5,7 @@ members = [
     "crates/rivet-services",
     "crates/rivet-ui",
     "crates/app-finder",
+    "crates/dynamic-island",
     "crates/shell",
 ]
 
