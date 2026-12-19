@@ -703,7 +703,7 @@ fn draw_notch_and_stack(
     let cx = view_w * 0.5;
     let notch_w = frame.notch_w;
     let notch_h = frame.notch_h;
-    let notch_x = cx - notch_w * 0.5 + frame.shake_x;
+    let notch_x = (cx - notch_w * 0.5 + frame.shake_x).round();
 
     // 1. Dead-centered bottom-middle viscous droplet neck separating from & returning to the notch.
     for item in &frame.notif_items {
@@ -1186,11 +1186,12 @@ fn draw_integrated_notch_slots(
 }
 
 fn draw_slot_divider(cr: &cairo::Context, x: f64, y: f64, h: f64, alpha: f64) {
-    let pad = (h * 0.24).clamp(6.0, 12.0);
+    let pad = (h * 0.24).clamp(6.0, 12.0).round();
+    let px = x.round() + 0.5;
     cr.set_source_rgba(1.0, 1.0, 1.0, 0.14 * alpha);
     cr.set_line_width(1.0);
-    cr.move_to(x + 0.5, y + pad);
-    cr.line_to(x + 0.5, y + h - pad);
+    cr.move_to(px, y.round() + pad);
+    cr.line_to(px, (y + h).round() - pad);
     let _ = cr.stroke();
 }
 
@@ -2328,21 +2329,21 @@ fn draw_resource_chip(
         cr,
         label,
         rect.x + 8.0,
-        rect.y + 5.5,
+        rect.y + 5.0,
         36.0,
-        "Inter SemiBold 7.2",
+        "Inter Medium 8",
         pango::Alignment::Left,
-        (0.56, 0.56, 0.62, alpha),
+        (0.60, 0.60, 0.66, alpha),
     );
     draw_pango_label_centered_y(
         cr,
         value,
-        rect.x + 36.0,
+        rect.x + 38.0,
         rect.y + 11.5,
-        (rect.w - 44.0).max(20.0),
-        "Inter SemiBold 8.2",
+        (rect.w - 46.0).max(20.0),
+        "Inter SemiBold 9",
         pango::Alignment::Right,
-        (0.95, 0.95, 0.98, alpha),
+        (0.97, 0.97, 0.99, alpha),
     );
 
     let bar_x = rect.x + 8.0;
@@ -2428,6 +2429,13 @@ thread_local! {
         attrs.insert(pango::AttrFontFeatures::new("tnum=1, cv01=1"));
         attrs
     };
+    static CRISP_FONT_OPTS: cairo::FontOptions = {
+        let mut opts = cairo::FontOptions::new().expect("cairo font options");
+        opts.set_antialias(cairo::Antialias::Gray);
+        opts.set_hint_style(cairo::HintStyle::Full);
+        opts.set_hint_metrics(cairo::HintMetrics::On);
+        opts
+    };
     static FONT_CACHE: RefCell<std::collections::HashMap<&'static str, pango::FontDescription>> =
         RefCell::new(std::collections::HashMap::new());
 }
@@ -2442,6 +2450,16 @@ fn with_cached_font<R>(font_desc: &'static str, f: impl FnOnce(&pango::FontDescr
     })
 }
 
+fn create_crisp_layout(cr: &cairo::Context, font_desc: &'static str) -> pango::Layout {
+    let layout = pangocairo::functions::create_layout(cr);
+    CRISP_FONT_OPTS.with(|opts| {
+        pangocairo::functions::context_set_font_options(&layout.context(), Some(opts));
+    });
+    with_cached_font(font_desc, |d| layout.set_font_description(Some(d)));
+    TABULAR_ATTRS.with(|attrs| layout.set_attributes(Some(attrs)));
+    layout
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_pango_text(
     cr: &cairo::Context,
@@ -2453,17 +2471,15 @@ fn draw_pango_text(
     align: pango::Alignment,
     rgba: (f64, f64, f64, f64),
 ) {
-    let layout = pangocairo::functions::create_layout(cr);
-    with_cached_font(font_desc, |d| layout.set_font_description(Some(d)));
-    TABULAR_ATTRS.with(|attrs| layout.set_attributes(Some(attrs)));
+    let layout = create_crisp_layout(cr, font_desc);
     layout.set_text(text);
-    layout.set_width((max_w * pango::SCALE as f64) as i32);
+    layout.set_width((max_w.round() * pango::SCALE as f64) as i32);
     layout.set_ellipsize(pango::EllipsizeMode::End);
     layout.set_single_paragraph_mode(true);
     layout.set_alignment(align);
 
     cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
-    cr.move_to(x, y);
+    cr.move_to(x.round(), y.round());
     pangocairo::functions::show_layout(cr, &layout);
 }
 
@@ -2478,18 +2494,16 @@ fn draw_pango_label_centered_y(
     align: pango::Alignment,
     rgba: (f64, f64, f64, f64),
 ) {
-    let layout = pangocairo::functions::create_layout(cr);
-    with_cached_font(font_desc, |d| layout.set_font_description(Some(d)));
-    TABULAR_ATTRS.with(|attrs| layout.set_attributes(Some(attrs)));
+    let layout = create_crisp_layout(cr, font_desc);
     layout.set_text(text);
-    layout.set_width((max_w * pango::SCALE as f64) as i32);
+    layout.set_width((max_w.round() * pango::SCALE as f64) as i32);
     layout.set_ellipsize(pango::EllipsizeMode::None);
     layout.set_single_paragraph_mode(true);
     layout.set_alignment(align);
 
     let (_, h_px) = layout.pixel_size();
     cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
-    cr.move_to(x, cy - h_px as f64 * 0.5);
+    cr.move_to(x.round(), (cy - h_px as f64 * 0.5).round());
     pangocairo::functions::show_layout(cr, &layout);
 }
 
