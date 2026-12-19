@@ -136,18 +136,24 @@ impl DockSurface {
         let rt_draw = runtime.clone();
         area.set_draw_func(move |_, cr, w, h| {
             let mut rt = rt_draw.borrow_mut();
-            let model = rt.model.clone();
-            let frame = rt.last_frame.clone();
-            let pointer_xy = rt.pointer_xy;
             let mut hits = DockHitRegions::default();
+            let DockRuntime {
+                ref model,
+                ref last_frame,
+                pointer_xy,
+                ref desktop_apps,
+                ref mut accent_cache,
+                ..
+            } = *rt;
             draw_dock_and_previews(
                 cr,
                 w as f64,
                 h as f64,
-                &model,
-                &frame,
+                model,
+                last_frame,
                 pointer_xy,
-                &mut rt.accent_cache,
+                desktop_apps,
+                accent_cache,
                 &mut hits,
             );
             rt.hits = hits;
@@ -366,11 +372,13 @@ impl DockSurface {
             let mut rt = self.runtime.borrow_mut();
             let DockRuntime {
                 ref mut model,
+                ref desktop_apps,
                 ref mut accent_cache,
                 ..
             } = *rt;
             model.update_windows(windows, |class_key| {
-                accent_cache.resolve(class_key, class_key).accent_rgb
+                let icon_hint = resolve_icon_hint(class_key, desktop_apps);
+                accent_cache.resolve(class_key, &icon_hint).accent_rgb
             });
             model.open || self.window.is_visible()
         };
@@ -516,6 +524,7 @@ fn draw_dock_and_previews(
     model: &DockModel,
     frame: &DockRenderFrame,
     pointer_xy: Option<(f64, f64)>,
+    desktop_apps: &[AppRecord],
     cache: &mut IconAccentCache,
     hits: &mut DockHitRegions,
 ) {
@@ -585,7 +594,8 @@ fn draw_dock_and_previews(
                     let _ = cr.fill();
                 }
 
-                let resolved = cache.resolve(&icon.class_key, &icon.class_key);
+                let icon_hint = resolve_icon_hint(&icon.class_key, desktop_apps);
+                let resolved = cache.resolve(&icon.class_key, &icon_hint);
                 draw_app_icon(
                     cr,
                     resolved.pixbuf.as_ref(),
@@ -671,7 +681,8 @@ fn draw_dock_and_previews(
         cr.set_line_width(1.0);
         let _ = cr.stroke();
 
-        let resolved = cache.resolve(&group.class_key, &group.class_key);
+        let icon_hint = resolve_icon_hint(&group.class_key, desktop_apps);
+        let resolved = cache.resolve(&group.class_key, &icon_hint);
         for (idx, win) in group.windows.iter().take(max_cards).enumerate() {
             let cx_card = (shelf_x + 10.0 + idx as f64 * (card_w + gap)).round();
             let cy_card = (shelf_y + 10.0).round();
@@ -905,6 +916,48 @@ fn draw_pango_multiline(
     cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
     cr.move_to(x.round(), y.round());
     pangocairo::functions::show_layout(cr, &layout);
+}
+
+fn resolve_icon_hint(class_key: &str, apps: &[AppRecord]) -> String {
+    let lower = class_key.trim().to_ascii_lowercase();
+    let short = lower.rsplit('.').next().unwrap_or(&lower);
+
+    // 1. Direct match against installed .desktop records (id, icon name, or app name).
+    for app in apps {
+        let id = app
+            .id
+            .trim_end_matches(".desktop")
+            .to_ascii_lowercase();
+        let name_compact: String = app
+            .name
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        let icon_lower = app
+            .icon
+            .as_deref()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+
+        let matched = id == lower
+            || id == short
+            || name_compact == short
+            || icon_lower == lower
+            || icon_lower == short
+            || (short == "vscode" && (id.contains("code") || icon_lower.contains("vscode") || icon_lower.contains("visual-studio-code")))
+            || (lower.starts_with("brave") && (id.contains("brave") || icon_lower.contains("brave")));
+        if matched && let Some(ref ic) = app.icon && !ic.trim().is_empty() {
+            return ic.clone();
+        }
+    }
+
+    // 2. Fallback common reverse-DNS aliases.
+    match short {
+        "vscode" | "code-oss" | "code" => "visual-studio-code".into(),
+        _ if lower.starts_with("brave") => "brave-browser".into(),
+        _ => short.to_string(),
+    }
 }
 
 fn open_files_with_app(class_key: &str, apps: &[AppRecord], files: &[gtk::gio::File]) {

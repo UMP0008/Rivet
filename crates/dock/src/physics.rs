@@ -3,11 +3,11 @@ use rivet_core::config::AnimationMode;
 use std::collections::HashMap;
 
 const TIME_SCALE: f64 = 0.68;
-pub const ACTIVE_ICON_SIZE: f64 = 58.0;
-pub const FLANK_ICON_SIZE: f64 = 42.0;
-pub const ICON_GAP: f64 = 16.0;
-pub const DOCK_H_OPEN: f64 = 80.0;
-pub const DOCK_PAD_X: f64 = 24.0;
+pub const ACTIVE_ICON_SIZE: f64 = 44.0;
+pub const FLANK_ICON_SIZE: f64 = 32.0;
+pub const ICON_GAP: f64 = 12.0;
+pub const DOCK_H_OPEN: f64 = 62.0;
+pub const DOCK_PAD_X: f64 = 20.0;
 
 #[derive(Clone, Copy, Debug)]
 struct Spring {
