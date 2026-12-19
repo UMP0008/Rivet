@@ -226,18 +226,18 @@ fn draw_notch_and_stack(
     state: &IslandState,
     frame: &IslandRenderFrame,
 ) {
-    if !frame.visible || frame.notch_alpha <= 0.01 || frame.notch_h < 2.0 {
+    if !frame.visible || frame.notch_alpha <= 0.01 {
         return;
     }
 
     let has_main = state.has_main_activity();
-    let top_side_w = if has_main {
-        frame.notif_items.first().map_or(0.0, |n| n.w)
+    let top_side = if has_main {
+        frame.notif_items.first()
     } else {
-        0.0
+        None
     };
-    let total_top_w = if top_side_w > 6.0 {
-        frame.notch_w + frame.side_gap + top_side_w
+    let total_top_w = if let Some(side) = top_side {
+        frame.notch_w + side.x_offset.max(0.0) + side.w
     } else {
         frame.notch_w
     };
@@ -247,105 +247,105 @@ fn draw_notch_and_stack(
     let notch_h = frame.notch_h;
 
     // 1. Draw AMOLED black notch welded flush to y = 0 with inverted concave top bezel shoulders.
-    cr.save().ok();
-    notch_path(cr, notch_x, notch_w, notch_h);
-    cr.set_source_rgba(0.0, 0.0, 0.0, frame.notch_alpha);
-    let _ = cr.fill();
+    if notch_h >= 2.0 {
+        cr.save().ok();
+        notch_path(cr, notch_x, notch_w, notch_h);
+        cr.set_source_rgba(0.0, 0.0, 0.0, frame.notch_alpha);
+        let _ = cr.fill();
 
-    // 2. Render active content clipped inside the notch.
-    notch_path(cr, notch_x, notch_w, notch_h);
-    cr.clip();
+        // 2. Render active main content clipped inside the notch.
+        if has_main {
+            notch_path(cr, notch_x, notch_w, notch_h);
+            cr.clip();
 
-    if let Some(ref primary) = state.transient_primary {
-        match primary {
-            PrimaryActivity::WorkspaceSwitch { id, name, .. } => {
-                draw_workspace_content(
+            if let Some(ref primary) = state.transient_primary {
+                match primary {
+                    PrimaryActivity::WorkspaceSwitch { id, name, .. } => {
+                        draw_workspace_content(
+                            cr,
+                            notch_x,
+                            0.0,
+                            notch_w,
+                            notch_h,
+                            *id,
+                            name,
+                            frame.notch_alpha,
+                        );
+                    }
+                    PrimaryActivity::Charging {
+                        percent, message, ..
+                    } => {
+                        draw_charging_content(
+                            cr,
+                            notch_x,
+                            0.0,
+                            notch_w,
+                            notch_h,
+                            *percent,
+                            message,
+                            frame,
+                        );
+                    }
+                }
+            } else if let Some(ref media) = state.persistent_media {
+                draw_media_content(
                     cr,
                     notch_x,
                     0.0,
                     notch_w,
                     notch_h,
-                    *id,
-                    name,
-                    frame.notch_alpha,
-                );
-            }
-            PrimaryActivity::Charging {
-                percent, message, ..
-            } => {
-                draw_charging_content(
-                    cr,
-                    notch_x,
-                    0.0,
-                    notch_w,
-                    notch_h,
-                    *percent,
-                    message,
+                    &media.title,
+                    &media.artist,
                     frame,
                 );
             }
         }
-    } else if let Some(ref media) = state.persistent_media {
-        draw_media_content(
-            cr,
-            notch_x,
-            0.0,
-            notch_w,
-            notch_h,
-            &media.title,
-            &media.artist,
-            frame,
-        );
-    } else if let Some(top_notif) = state.notifications.first()
-        && notch_w > 110.0
-    {
-        draw_notification_content(
-            cr,
-            notch_x,
-            0.0,
-            notch_w,
-            notch_h,
-            &top_notif.summary,
-            &top_notif.body,
-            frame.notch_alpha,
-        );
+        cr.restore().ok();
     }
-    cr.restore().ok();
 
-    // 3. Draw vertical FIFO notification stack:
-    // - When standalone (no main activity): index 0 lives in the top notch; indices 1.. stack below it.
-    // - When main activity is active: index 0 emerges from the right side Vanta dot, and older ones stack downward below it.
+    // 3. Draw Vanta appearing-dot notifications stacked vertically (newest at top pushes older down; FIFO expiry):
+    // - Standalone: each notification drops out of the top bezel notch as a circular Vanta dot, then blooms into a pill.
+    // - While notch is active: circular Vanta dot emerges from the right side of the notch (preserving the left activity),
+    //   blooms into a side compartment, and pushes older notifications smoothly downward.
     for (idx, item) in frame.notif_items.iter().enumerate() {
-        if !item.side_mode && idx == 0 {
-            continue;
-        }
         let Some(notif) = state.notifications.iter().find(|n| n.seq == item.seq) else {
             continue;
         };
-        if item.w < 6.0 || item.alpha <= 0.02 {
+        if item.w < 6.0 || item.h < 6.0 || item.alpha <= 0.02 {
             continue;
         }
 
         let card_x = if item.side_mode {
-            notch_x + notch_w + frame.side_gap
+            notch_x + notch_w + item.x_offset
         } else {
             (view_w - item.w) * 0.5
         };
         let card_y = item.y;
 
-        // Smooth concave Vanta bridge while top side-notification detaches from the notch.
-        if item.side_mode && idx == 0 && frame.side_gap > 0.5 && frame.side_gap < 14.0 {
+        // Smooth liquid Vanta meniscus bridge while a circular dot is emerging from the notch.
+        if idx == 0 && item.side_mode && item.x_offset > -12.0 && item.x_offset < 12.0 {
             let bridge_x0 = notch_x + notch_w - 8.0;
             let bridge_x1 = card_x + 8.0;
             let mid_y = card_y + item.h * 0.5;
-            let pinch = (frame.side_gap / 14.0).clamp(0.0, 1.0);
-            let neck = (item.h * 0.32) * (1.0 - pinch * 0.65);
+            let pinch = ((item.x_offset + 12.0) / 24.0).clamp(0.0, 1.0);
+            let neck = (item.h * 0.34) * (1.0 - pinch * 0.65);
             cr.set_source_rgba(0.0, 0.0, 0.0, item.alpha * frame.notch_alpha);
             cr.new_path();
             cr.move_to(bridge_x0, mid_y - neck);
             cr.line_to(bridge_x1, mid_y - neck);
             cr.line_to(bridge_x1, mid_y + neck);
             cr.line_to(bridge_x0, mid_y + neck);
+            cr.close_path();
+            let _ = cr.fill();
+        } else if idx == 0 && !item.side_mode && card_y < 14.0 {
+            let cx = view_w * 0.5;
+            let neck = (item.w * 0.28).clamp(8.0, 26.0);
+            cr.set_source_rgba(0.0, 0.0, 0.0, item.alpha * frame.notch_alpha);
+            cr.new_path();
+            cr.move_to(cx - neck, 0.0);
+            cr.line_to(cx + neck, 0.0);
+            cr.line_to(cx + neck * 0.7, card_y + item.h * 0.5);
+            cr.line_to(cx - neck * 0.7, card_y + item.h * 0.5);
             cr.close_path();
             let _ = cr.fill();
         }
@@ -355,7 +355,7 @@ fn draw_notch_and_stack(
         cr.set_source_rgba(0.0, 0.0, 0.0, item.alpha);
         let _ = cr.fill();
 
-        if item.w > 86.0 {
+        if !item.in_dot_phase && item.w > 92.0 {
             pill_path(cr, card_x, card_y, item.w, item.h);
             cr.clip();
             draw_notification_content(
@@ -368,6 +368,17 @@ fn draw_notch_and_stack(
                 &notif.body,
                 item.alpha,
             );
+        } else {
+            // Crisp white Vanta pulse dot centered inside the circular black notification dot.
+            cr.arc(
+                card_x + item.w * 0.5,
+                card_y + item.h * 0.5,
+                4.5,
+                0.0,
+                2.0 * PI,
+            );
+            cr.set_source_rgba(0.96, 0.96, 0.98, item.alpha);
+            let _ = cr.fill();
         }
         cr.restore().ok();
     }

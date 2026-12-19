@@ -1,11 +1,11 @@
-use crate::model::{
-    IslandState, NotificationPresentation, PrimaryActivity, VANTA_DOT_PHASE_MS,
-};
+use crate::model::{IslandState, PrimaryActivity, VANTA_DOT_PHASE_MS};
 use rivet_core::config::AnimationMode;
 
-const TIME_SCALE: f64 = 0.62;
+const TIME_SCALE: f64 = 0.60;
 const NOTIF_CARD_H: f64 = 48.0;
 const NOTIF_STACK_GAP: f64 = 8.0;
+const STANDALONE_TOP_Y: f64 = 16.0;
+const SIDE_TOP_Y: f64 = 4.0;
 
 #[derive(Clone, Copy, Debug)]
 struct Spring {
@@ -39,6 +39,8 @@ struct NotifAnim {
     seq: u64,
     y: Spring,
     w: Spring,
+    h: Spring,
+    x_offset: Spring,
     alpha: f64,
 }
 
@@ -48,8 +50,10 @@ pub struct NotifRenderItem {
     pub y: f64,
     pub w: f64,
     pub h: f64,
+    pub x_offset: f64,
     pub alpha: f64,
     pub side_mode: bool,
+    pub in_dot_phase: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -60,7 +64,6 @@ pub struct IslandRenderFrame {
     pub notch_h: f64,
     pub notch_alpha: f64,
     pub shake_x: f64,
-    pub side_gap: f64,
     pub charge_fill: f64,
     pub wave_amp: f64,
     pub wave_phase: f64,
@@ -73,7 +76,6 @@ pub struct IslandPhysics {
     notch_w: Spring,
     notch_h: Spring,
     notch_alpha: f64,
-    side_gap: Spring,
     charge_fill: Spring,
     shake_time: Option<f64>,
     wave_phase: f64,
@@ -90,10 +92,9 @@ impl Default for IslandPhysics {
 impl IslandPhysics {
     pub fn new() -> Self {
         Self {
-            notch_w: Spring::new(64.0),
+            notch_w: Spring::new(68.0),
             notch_h: Spring::new(0.0),
             notch_alpha: 0.0,
-            side_gap: Spring::new(0.0),
             charge_fill: Spring::new(0.0),
             shake_time: None,
             wave_phase: 0.0,
@@ -120,10 +121,8 @@ impl IslandPhysics {
         let has_notifs = !state.notifications.is_empty();
         let active = has_main || has_notifs;
 
-        let (target_w, target_h) = target_notch_size(state, now_ms);
+        let (target_w, target_h) = target_notch_size(state);
         let target_notch_alpha = if active { 1.0 } else { 0.0 };
-        let side_mode = has_main && has_notifs;
-        let target_side_gap = if side_mode { 10.0 } else { 0.0 };
 
         let target_charge = match state.transient_primary {
             Some(PrimaryActivity::Charging { percent, .. }) => percent as f64 / 100.0,
@@ -132,17 +131,20 @@ impl IslandPhysics {
         let is_charging = matches!(state.transient_primary, Some(PrimaryActivity::Charging { .. }));
         let is_media = state.persistent_media.is_some() && state.transient_primary.is_none();
 
-        // Sync per-notification spring entries (newest at index 0 pushes older ones down).
+        // Spawn a fresh Vanta circular dot spring for every newly arrived notification.
         self.notif_anims
             .retain(|a| state.notifications.iter().any(|n| n.seq == a.seq));
-        for (idx, notif) in state.notifications.iter().enumerate() {
+        for notif in &state.notifications {
             if !self.notif_anims.iter().any(|a| a.seq == notif.seq) {
-                let start_y = if idx == 0 { 0.0 } else { 12.0 };
-                let start_w = 40.0;
+                // Starts tucked inside the top bezel (standalone) or inside the right edge of the notch (side mode).
+                let start_y = if has_main { SIDE_TOP_Y } else { -18.0 };
+                let start_x_offset = if has_main { -14.0 } else { 0.0 };
                 self.notif_anims.push(NotifAnim {
                     seq: notif.seq,
                     y: Spring::new(start_y),
-                    w: Spring::new(start_w),
+                    w: Spring::new(40.0),
+                    h: Spring::new(40.0),
+                    x_offset: Spring::new(start_x_offset),
                     alpha: 0.0,
                 });
             }
@@ -152,7 +154,6 @@ impl IslandPhysics {
             self.notch_w.snap(target_w);
             self.notch_h.snap(target_h);
             self.notch_alpha = target_notch_alpha;
-            self.side_gap.snap(target_side_gap);
             self.charge_fill.snap(target_charge);
             self.shake_time = None;
             let notif_items = self.step_notifs(state, now_ms, dt, true, false);
@@ -163,7 +164,6 @@ impl IslandPhysics {
                 notch_h: self.notch_h.pos,
                 notch_alpha: self.notch_alpha,
                 shake_x: 0.0,
-                side_gap: self.side_gap.pos,
                 charge_fill: self.charge_fill.pos,
                 wave_amp: 0.0,
                 wave_phase: 0.0,
@@ -177,7 +177,6 @@ impl IslandPhysics {
             self.notch_h.snap(target_h);
             let step = raw_dt / 0.18;
             self.notch_alpha = move_toward(self.notch_alpha, target_notch_alpha, step);
-            self.side_gap.snap(target_side_gap);
             self.charge_fill.snap(target_charge);
             self.shake_time = None;
             let notif_items = self.step_notifs(state, now_ms, raw_dt, false, true);
@@ -190,7 +189,6 @@ impl IslandPhysics {
                 notch_h: self.notch_h.pos,
                 notch_alpha: self.notch_alpha,
                 shake_x: 0.0,
-                side_gap: self.side_gap.pos,
                 charge_fill: self.charge_fill.pos,
                 wave_amp: 0.0,
                 wave_phase: 0.0,
@@ -200,10 +198,9 @@ impl IslandPhysics {
         }
 
         // Measured, fluid spring motion welded to y = 0 top bezel.
-        self.notch_w.step(target_w, 150.0, 21.0, dt);
-        self.notch_h.step(target_h, 155.0, 21.5, dt);
-        self.notch_alpha = move_toward(self.notch_alpha, target_notch_alpha, raw_dt * 4.5);
-        self.side_gap.step(target_side_gap, 145.0, 20.5, dt);
+        self.notch_w.step(target_w, 145.0, 21.0, dt);
+        self.notch_h.step(target_h, 150.0, 21.5, dt);
+        self.notch_alpha = move_toward(self.notch_alpha, target_notch_alpha, raw_dt * 4.2);
         self.charge_fill.step(target_charge, 72.0, 15.0, dt);
 
         let shake_x = if let Some(t) = self.shake_time {
@@ -236,12 +233,10 @@ impl IslandPhysics {
         if settled_hidden {
             self.notch_h.snap(0.0);
             self.notch_alpha = 0.0;
-            self.side_gap.snap(0.0);
         }
 
         let still_animating = !self.notch_w.is_settled(target_w)
             || !self.notch_h.is_settled(target_h)
-            || !self.side_gap.is_settled(target_side_gap)
             || self.shake_time.is_some();
 
         IslandRenderFrame {
@@ -251,7 +246,6 @@ impl IslandPhysics {
             notch_h: self.notch_h.pos.max(0.0),
             notch_alpha: self.notch_alpha,
             shake_x,
-            side_gap: self.side_gap.pos.max(0.0),
             charge_fill: self.charge_fill.pos.clamp(0.0, 1.0),
             wave_amp,
             wave_phase: self.wave_phase,
@@ -268,57 +262,68 @@ impl IslandPhysics {
         instant: bool,
         reduced: bool,
     ) -> Vec<NotifRenderItem> {
-        let has_main = state.has_main_activity();
+        let side_mode = state.has_main_activity();
         let mut out = Vec::with_capacity(state.notifications.len());
 
         for (idx, notif) in state.notifications.iter().enumerate() {
-            let side_mode = has_main;
             let age = now_ms.saturating_sub(notif.started_at_ms);
             let remaining = notif.expires_at_ms.saturating_sub(now_ms);
-            let in_dot_phase = !instant
-                && !reduced
-                && (age < VANTA_DOT_PHASE_MS || (!state.hovered && remaining < VANTA_DOT_PHASE_MS));
+            let entering_dot = age < VANTA_DOT_PHASE_MS;
+            let exiting_dot = !state.hovered && remaining < VANTA_DOT_PHASE_MS;
+            let in_dot_phase = !instant && !reduced && (entering_dot || exiting_dot);
 
-            let target_w = if in_dot_phase {
-                44.0
+            let (target_w, target_h) = if in_dot_phase {
+                (40.0, 40.0)
             } else if side_mode {
-                232.0
+                (232.0, NOTIF_CARD_H)
             } else {
-                348.0
+                (344.0, NOTIF_CARD_H)
             };
 
-            // Index 0 sits at the top (inside the notch when standalone, or beside the notch when side_mode).
-            // Older notifications (idx >= 1) stack vertically downward, pushed smoothly as new ones arrive.
-            let target_y = if side_mode {
-                6.0 + idx as f64 * (NOTIF_CARD_H + NOTIF_STACK_GAP)
-            } else if idx == 0 {
-                0.0
+            let target_x_offset = if side_mode {
+                if exiting_dot { -10.0 } else { 10.0 }
             } else {
-                54.0 + (idx - 1) as f64 * (NOTIF_CARD_H + NOTIF_STACK_GAP) + NOTIF_STACK_GAP
+                0.0
             };
+
+            let base_y = if side_mode {
+                SIDE_TOP_Y
+            } else {
+                STANDALONE_TOP_Y
+            };
+            let target_y = base_y + idx as f64 * (NOTIF_CARD_H + NOTIF_STACK_GAP);
+            let target_alpha = if exiting_dot && !instant { 0.35 } else { 1.0 };
 
             if let Some(anim) = self.notif_anims.iter_mut().find(|a| a.seq == notif.seq) {
                 if instant {
                     anim.y.snap(target_y);
                     anim.w.snap(target_w);
+                    anim.h.snap(target_h);
+                    anim.x_offset.snap(target_x_offset);
                     anim.alpha = 1.0;
                 } else if reduced {
                     anim.y.snap(target_y);
                     anim.w.snap(target_w);
-                    anim.alpha = move_toward(anim.alpha, 1.0, dt / 0.16);
+                    anim.h.snap(target_h);
+                    anim.x_offset.snap(target_x_offset);
+                    anim.alpha = move_toward(anim.alpha, target_alpha, dt / 0.16);
                 } else {
-                    anim.y.step(target_y, 145.0, 21.0, dt);
-                    anim.w.step(target_w, 150.0, 21.5, dt);
-                    anim.alpha = move_toward(anim.alpha, 1.0, dt * 6.0);
+                    anim.y.step(target_y, 135.0, 20.5, dt);
+                    anim.w.step(target_w, 140.0, 20.5, dt);
+                    anim.h.step(target_h, 140.0, 20.5, dt);
+                    anim.x_offset.step(target_x_offset, 140.0, 20.5, dt);
+                    anim.alpha = move_toward(anim.alpha, target_alpha, dt * 5.0);
                 }
 
                 out.push(NotifRenderItem {
                     seq: notif.seq,
                     y: anim.y.pos,
                     w: anim.w.pos.max(0.0),
-                    h: NOTIF_CARD_H,
+                    h: anim.h.pos.max(0.0),
+                    x_offset: anim.x_offset.pos,
                     alpha: anim.alpha,
                     side_mode,
+                    in_dot_phase,
                 });
             }
         }
@@ -326,7 +331,7 @@ impl IslandPhysics {
     }
 }
 
-fn target_notch_size(state: &IslandState, now_ms: u64) -> (f64, f64) {
+fn target_notch_size(state: &IslandState) -> (f64, f64) {
     if let Some(ref primary) = state.transient_primary {
         return match primary {
             PrimaryActivity::WorkspaceSwitch { .. } => (216.0, 44.0),
@@ -336,17 +341,11 @@ fn target_notch_size(state: &IslandState, now_ms: u64) -> (f64, f64) {
     if state.persistent_media.is_some() {
         return (284.0, 48.0);
     }
-    if let Some(top) = state.notifications.first()
-        && top.presentation == NotificationPresentation::StandaloneDotToPill
-    {
-        let age = now_ms.saturating_sub(top.started_at_ms);
-        let remaining = top.expires_at_ms.saturating_sub(now_ms);
-        if age < VANTA_DOT_PHASE_MS || (!state.hovered && remaining < VANTA_DOT_PHASE_MS) {
-            return (54.0, 40.0);
-        }
-        return (352.0, 52.0);
+    if !state.notifications.is_empty() {
+        // Subtle welded top-bezel notch lip from which Vanta notification dots emerge.
+        return (84.0, 10.0);
     }
-    (64.0, 0.0)
+    (68.0, 0.0)
 }
 
 fn move_toward(current: f64, target: f64, max_delta: f64) -> f64 {
