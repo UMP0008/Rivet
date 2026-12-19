@@ -1,0 +1,137 @@
+window {
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+    outline: none;
+}
+
+.finder-content {
+    background-color: transparent;
+}
+
+.finder-search {
+    min-height: 42px;
+    border-radius: 10px;
+    padding: 0 12px;
+    background-color: #111111;
+    color: #f2f2f2;
+    border: none;
+    box-shadow: none;
+    font-size: 14px;
+    font-weight: 500;
+    caret-color: #f2f2f2;
+}
+
+.finder-search:focus {
+    background-color: #171717;
+    border: none;
+    box-shadow: none;
+    outline: none;
+}
+
+.finder-list {
+    background-color: transparent;
+}
+
+.finder-section-row {
+    background-color: transparent;
+    padding: 12px 6px 4px 6px;
+}
+
+.finder-section-label {
+    color: #666666;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.finder-app-row {
+    min-height: 44px;
+    border-radius: 10px;
+    margin: 1px 0;
+    padding: 2px 6px;
+    color: #e8e8e8;
+    background-color: transparent;
+    border: none;
+}
+
+.finder-app-row:hover {
+    background-color: #121212;
+}
+
+.finder-app-row:selected {
+    background-color: #f2f2f2;
+    color: #000000;
+}
+
+.finder-app-name {
+    font-size: 14px;
+    font-weight: 500;
+}
+
+.finder-app-sub {
+    color: #777777;
+    font-size: 12px;
+}
+
+.finder-app-row:selected .finder-app-sub {
+    color: #3a3a3a;
+}
+
+.finder-fav-btn {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0;
+    border-radius: 8px;
+    border: none;
+    box-shadow: none;
+    background-color: transparent;
+    color: #f2f2f2;
+    opacity: 0;
+    transition: opacity 140ms ease, background-color 140ms ease;
+}
+
+.finder-app-row:hover .finder-fav-btn,
+.finder-app-row:selected .finder-fav-btn {
+    opacity: 0.32;
+}
+
+.finder-fav-btn:hover {
+    background-color: #1c1c1c;
+    opacity: 0.9;
+}
+
+.finder-fav-btn.is-fav,
+.finder-app-row:hover .finder-fav-btn.is-fav {
+    opacity: 0.95;
+    color: #f2f2f2;
+}
+
+.finder-app-row:selected .finder-fav-btn {
+    color: #000000;
+}
+
+.finder-app-row:selected .finder-fav-btn:hover {
+    background-color: #dcdcdc;
+    opacity: 0.9;
+}
+
+.finder-app-row:selected .finder-fav-btn.is-fav {
+    opacity: 0.95;
+    color: #000000;
+}
+
+.finder-empty {
+    color: #666666;
+    font-size: 13px;
+    padding: 28px 0;
+}
+
+scrollbar slider {
+    background-color: #262626;
+    border-radius: 4px;
+    min-width: 4px;
+}
+
+scrollbar trough {
+    background-color: transparent;
+}

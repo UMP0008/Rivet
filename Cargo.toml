@@ -1,0 +1,10 @@
+[package]
+name = "dots"
+version = "0.1.0"
+edition = "2024"
+description = "A lightweight, keyboard-first Linux desktop shell prototype"
+license = "MIT"
+
+[dependencies]
+gtk = { package = "gtk4", version = "0.10" }
+
