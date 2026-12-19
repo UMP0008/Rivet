@@ -1,0 +1,9 @@
+[package]
+name = "dots-services"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+dots-core.workspace = true
+tokio.workspace = true
