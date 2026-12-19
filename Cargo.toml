@@ -4,6 +4,7 @@ members = [
     ".",
     "crates/dots-core",
     "crates/dots-services",
+    "crates/dots-ui",
 ]
 
 [workspace.dependencies]

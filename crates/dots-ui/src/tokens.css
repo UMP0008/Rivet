@@ -1,0 +1,14 @@
+window {
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+    outline: none;
+}
+
+.dots-backdrop {
+    background-color: transparent;
+}
+
+.dots-edge-trigger {
+    background-color: transparent;
+}
