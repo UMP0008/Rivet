@@ -61,6 +61,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dots-app-finder"
+version = "0.1.0"
+dependencies = [
+ "dots-core",
+ "dots-services",
+ "dots-ui",
+ "gtk4",
+]
+
+[[package]]
 name = "dots-core"
 version = "0.1.0"
 dependencies = [

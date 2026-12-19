@@ -1,0 +1,15 @@
+[package]
+name = "dots-app-finder"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[features]
+default = []
+layer-shell = ["dots-ui/layer-shell"]
+
+[dependencies]
+dots-core.workspace = true
+dots-services.workspace = true
+dots-ui.workspace = true
+gtk.workspace = true
