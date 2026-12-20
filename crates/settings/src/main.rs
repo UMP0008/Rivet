@@ -1730,8 +1730,8 @@ fn populate_widget_inspector(
         host.append(&gn);
     }
 
-    // ── 2. GEOMETRY & POSITION ──
-    host.append(&section_title("Size & Placement"));
+    // ── 2. GEOMETRY & POSITION (1 px Fine-Tuning) ──
+    host.append(&section_title("Size, Padding & Placement"));
     let g_geo = group_box();
     let (eff_w, eff_h) = w.effective_dimensions();
 
@@ -1740,10 +1740,10 @@ fn populate_widget_inspector(
         let ctx_c = ctx.clone();
         g_geo.append(&slider_row(
             "Width",
-            "Exact horizontal width in pixels",
+            "Exact horizontal width (or drag the bottom-right corner on desktop)",
             140.0,
             680.0,
-            4.0,
+            1.0,
             eff_w,
             " px",
             move |v| {
@@ -1763,7 +1763,7 @@ fn populate_widget_inspector(
             "Exact vertical height in pixels",
             64.0,
             520.0,
-            4.0,
+            1.0,
             eff_h,
             " px",
             move |v| {
@@ -1779,11 +1779,31 @@ fn populate_widget_inspector(
         let lay_c = layout.clone();
         let ctx_c = ctx.clone();
         g_geo.append(&slider_row(
+            "Inner Padding",
+            "Breathing room between card edge and content",
+            6.0,
+            40.0,
+            1.0,
+            w.style.padding,
+            " px",
+            move |v| {
+                mutate_widget(&lay_c, wid, &ctx_c, "Widget padding updated", |t| {
+                    t.style.padding = v.round();
+                });
+            },
+        ));
+    }
+    g_geo.append(&row_sep());
+
+    {
+        let lay_c = layout.clone();
+        let ctx_c = ctx.clone();
+        g_geo.append(&slider_row(
             "X Position",
-            "Horizontal offset from left screen edge",
+            "Exact horizontal offset from left screen edge",
             0.0,
             2400.0,
-            12.0,
+            1.0,
             w.x,
             " px",
             move |v| {
@@ -1800,10 +1820,10 @@ fn populate_widget_inspector(
         let ctx_c = ctx.clone();
         g_geo.append(&slider_row(
             "Y Position",
-            "Vertical offset from top screen edge",
+            "Exact vertical offset from top screen edge",
             48.0,
             1400.0,
-            12.0,
+            1.0,
             w.y,
             " px",
             move |v| {
@@ -1835,8 +1855,8 @@ fn populate_widget_inspector(
     g_geo.append(&rst_row);
     host.append(&g_geo);
 
-    // ── 3. SURFACE & SHAPE ──
-    host.append(&section_title("Surface & Shape"));
+    // ── 3. SURFACE, GRADIENT, BORDER & SHADOW ──
+    host.append(&section_title("Surface, Gradient & Depth"));
     let g_surf = group_box();
 
     {
@@ -1844,7 +1864,7 @@ fn populate_widget_inspector(
         let ctx_c = ctx.clone();
         g_surf.append(&color_row(
             "Background Color",
-            "Surface fill behind the widget",
+            "Primary surface fill behind the widget",
             &w.style.bg_color,
             move |hex| {
                 mutate_widget(&lay_c, wid, &ctx_c, "Widget background updated", |t| {
@@ -1855,6 +1875,61 @@ fn populate_widget_inspector(
     }
     g_surf.append(&row_sep());
 
+    let grad_box = GtkBox::new(Orientation::Vertical, 0);
+    grad_box.set_visible(w.style.bg_gradient_enabled);
+    {
+        let lay_c = layout.clone();
+        let ctx_c = ctx.clone();
+        let gb_c = grad_box.clone();
+        g_surf.append(&switch_row(
+            "Two-Tone Gradient",
+            "Blend background smoothly into a second color",
+            w.style.bg_gradient_enabled,
+            move |v| {
+                gb_c.set_visible(v);
+                mutate_widget(&lay_c, wid, &ctx_c, "Gradient toggled", |t| {
+                    t.style.bg_gradient_enabled = v;
+                });
+            },
+        ));
+    }
+    grad_box.append(&row_sep());
+    {
+        let lay_c = layout.clone();
+        let ctx_c = ctx.clone();
+        grad_box.append(&color_row(
+            "Second Gradient Color",
+            "End color of the background gradient",
+            &w.style.bg_color_2,
+            move |hex| {
+                mutate_widget(&lay_c, wid, &ctx_c, "Gradient color updated", |t| {
+                    t.style.bg_color_2 = hex;
+                });
+            },
+        ));
+    }
+    grad_box.append(&row_sep());
+    {
+        let lay_c = layout.clone();
+        let ctx_c = ctx.clone();
+        grad_box.append(&slider_row(
+            "Gradient Angle",
+            "Direction of the background gradient in degrees",
+            0.0,
+            360.0,
+            5.0,
+            w.style.bg_gradient_angle,
+            "°",
+            move |v| {
+                mutate_widget(&lay_c, wid, &ctx_c, "Gradient angle updated", |t| {
+                    t.style.bg_gradient_angle = v.round();
+                });
+            },
+        ));
+    }
+    g_surf.append(&grad_box);
+    g_surf.append(&row_sep());
+
     {
         let lay_c = layout.clone();
         let ctx_c = ctx.clone();
@@ -1863,7 +1938,7 @@ fn populate_widget_inspector(
             "0% for borderless floating text, 100% for solid OLED card",
             0.0,
             100.0,
-            2.0,
+            1.0,
             (w.style.bg_opacity * 100.0).round(),
             "%",
             move |v| {
@@ -1893,6 +1968,82 @@ fn populate_widget_inspector(
             },
         ));
     }
+    g_surf.append(&row_sep());
+
+    {
+        let lay_c = layout.clone();
+        let ctx_c = ctx.clone();
+        g_surf.append(&slider_row(
+            "Shadow Depth",
+            "Subtle soft drop shadow behind the widget",
+            0.0,
+            100.0,
+            5.0,
+            (w.style.shadow_strength * 100.0).round(),
+            "%",
+            move |v| {
+                mutate_widget(&lay_c, wid, &ctx_c, "Shadow depth updated", |t| {
+                    t.style.shadow_strength = (v / 100.0).clamp(0.0, 1.0);
+                });
+            },
+        ));
+    }
+    g_surf.append(&row_sep());
+
+    {
+        let lay_c = layout.clone();
+        let ctx_c = ctx.clone();
+        g_surf.append(&slider_row(
+            "Border Thickness",
+            "0 px for borderless OLED, up to 6 px crisp outline",
+            0.0,
+            6.0,
+            0.5,
+            w.style.border_width,
+            " px",
+            move |v| {
+                mutate_widget(&lay_c, wid, &ctx_c, "Border width updated", |t| {
+                    t.style.border_width = v.clamp(0.0, 6.0);
+                });
+            },
+        ));
+    }
+    g_surf.append(&row_sep());
+
+    {
+        let lay_c = layout.clone();
+        let ctx_c = ctx.clone();
+        g_surf.append(&color_row(
+            "Border Color",
+            "Stroke color when Border Thickness > 0",
+            &w.style.border_color,
+            move |hex| {
+                mutate_widget(&lay_c, wid, &ctx_c, "Border color updated", |t| {
+                    t.style.border_color = hex;
+                });
+            },
+        ));
+    }
+    g_surf.append(&row_sep());
+
+    {
+        let lay_c = layout.clone();
+        let ctx_c = ctx.clone();
+        g_surf.append(&slider_row(
+            "Border Opacity",
+            "Transparency of the optional border stroke",
+            0.0,
+            100.0,
+            5.0,
+            (w.style.border_opacity * 100.0).round(),
+            "%",
+            move |v| {
+                mutate_widget(&lay_c, wid, &ctx_c, "Border opacity updated", |t| {
+                    t.style.border_opacity = (v / 100.0).clamp(0.0, 1.0);
+                });
+            },
+        ));
+    }
     host.append(&g_surf);
 
     // ── 4. TYPOGRAPHY & COLORS ──
@@ -1916,6 +2067,48 @@ fn populate_widget_inspector(
     }
     g_type.append(&row_sep());
 
+    // Font Weight segmented control
+    let wt_row = setting_row("Font Weight", "Stroke weight for custom text");
+    let wt_tray = GtkBox::new(Orientation::Horizontal, 2);
+    wt_tray.add_css_class("seg-tray");
+    let weights = [
+        ("Light", "Light"),
+        ("Reg", "Normal"),
+        ("Med", "Medium"),
+        ("Semi", "SemiBold"),
+        ("Bold", "Bold"),
+    ];
+    let wt_btns: Rc<RefCell<Vec<(String, Button)>>> = Rc::new(RefCell::new(Vec::new()));
+    for (lbl, val) in weights {
+        let b = Button::with_label(lbl);
+        b.add_css_class("seg-btn");
+        if w.style.font_weight.eq_ignore_ascii_case(val) {
+            b.add_css_class("active");
+        }
+        let lay_c = layout.clone();
+        let ctx_c = ctx.clone();
+        let wb_c = wt_btns.clone();
+        let val_s = val.to_string();
+        b.connect_clicked(move |_| {
+            for (k, btn) in wb_c.borrow().iter() {
+                if k == &val_s {
+                    btn.add_css_class("active");
+                } else {
+                    btn.remove_css_class("active");
+                }
+            }
+            let next = val_s.clone();
+            mutate_widget(&lay_c, wid, &ctx_c, "Font weight updated", |t| {
+                t.style.font_weight = next;
+            });
+        });
+        wt_btns.borrow_mut().push((val.to_string(), b.clone()));
+        wt_tray.append(&b);
+    }
+    wt_row.append(&wt_tray);
+    g_type.append(&wt_row);
+    g_type.append(&row_sep());
+
     {
         let lay_c = layout.clone();
         let ctx_c = ctx.clone();
@@ -1924,12 +2117,72 @@ fn populate_widget_inspector(
             "Scale typography up or down for this widget",
             70.0,
             180.0,
-            5.0,
+            2.0,
             (w.style.font_scale * 100.0).round(),
             "%",
             move |v| {
                 mutate_widget(&lay_c, wid, &ctx_c, "Font scale updated", |t| {
                     t.style.font_scale = (v / 100.0).clamp(0.7, 1.8);
+                });
+            },
+        ));
+    }
+    g_type.append(&row_sep());
+
+    {
+        let lay_c = layout.clone();
+        let ctx_c = ctx.clone();
+        g_type.append(&slider_row(
+            "Letter Spacing",
+            "Tracking between characters",
+            -2.0,
+            8.0,
+            0.5,
+            w.style.letter_spacing,
+            " px",
+            move |v| {
+                mutate_widget(&lay_c, wid, &ctx_c, "Letter spacing updated", |t| {
+                    t.style.letter_spacing = v.clamp(-2.0, 8.0);
+                });
+            },
+        ));
+    }
+    g_type.append(&row_sep());
+
+    {
+        let lay_c = layout.clone();
+        let ctx_c = ctx.clone();
+        g_type.append(&slider_row(
+            "Line Height",
+            "Vertical spacing between lines of text",
+            0.9,
+            2.0,
+            0.05,
+            w.style.line_height,
+            "x",
+            move |v| {
+                mutate_widget(&lay_c, wid, &ctx_c, "Line height updated", |t| {
+                    t.style.line_height = v.clamp(0.9, 2.0);
+                });
+            },
+        ));
+    }
+    g_type.append(&row_sep());
+
+    {
+        let lay_c = layout.clone();
+        let ctx_c = ctx.clone();
+        g_type.append(&slider_row(
+            "Text Opacity",
+            "Transparency of widget text",
+            20.0,
+            100.0,
+            2.0,
+            (w.style.text_opacity * 100.0).round(),
+            "%",
+            move |v| {
+                mutate_widget(&lay_c, wid, &ctx_c, "Text opacity updated", |t| {
+                    t.style.text_opacity = (v / 100.0).clamp(0.2, 1.0);
                 });
             },
         ));

@@ -117,16 +117,40 @@ pub struct WidgetStyle {
     pub custom_h: Option<f64>,
     /// Background surface hex color.
     pub bg_color: String,
+    /// Enable two-tone linear gradient background.
+    pub bg_gradient_enabled: bool,
+    /// Second gradient stop hex color.
+    pub bg_color_2: String,
+    /// Gradient angle in degrees (`0..=360`).
+    pub bg_gradient_angle: f64,
     /// Background opacity (`0.0` = completely transparent floating text, `1.0` = solid OLED).
     pub bg_opacity: f64,
     /// Corner radius (`0.0..=36.0`).
     pub corner_radius: f64,
+    /// Inner content padding (`6.0..=40.0`).
+    pub padding: f64,
+    /// Optional border stroke thickness (`0.0..=6.0`, default `0.0` borderless).
+    pub border_width: f64,
+    /// Optional border stroke hex color.
+    pub border_color: String,
+    /// Optional border opacity (`0.0..=1.0`).
+    pub border_opacity: f64,
+    /// Subtle drop shadow depth (`0.0..=1.0`).
+    pub shadow_strength: f64,
     /// Font family override (`"Inter"` default).
     pub font_family: String,
+    /// Font weight (`"Light"`, `"Normal"`, `"Medium"`, `"SemiBold"`, `"Bold"`).
+    pub font_weight: String,
     /// Typography scale (`0.7..=1.8`).
     pub font_scale: f64,
+    /// Letter spacing in px (`-2.0..=8.0`).
+    pub letter_spacing: f64,
+    /// Multi-line spacing factor (`0.9..=2.0`).
+    pub line_height: f64,
     /// Primary text hex color.
     pub text_color: String,
+    /// Primary text opacity (`0.2..=1.0`).
+    pub text_opacity: f64,
     /// Optional per-widget accent color (`None` = follow wallpaper accent).
     pub accent_override: Option<String>,
     /// Horizontal alignment for Custom / Notes / Clock widgets.
@@ -144,11 +168,23 @@ impl Default for WidgetStyle {
             custom_w: None,
             custom_h: None,
             bg_color: "#09090c".to_string(),
+            bg_gradient_enabled: false,
+            bg_color_2: "#161622".to_string(),
+            bg_gradient_angle: 135.0,
             bg_opacity: 0.84,
             corner_radius: 20.0,
+            padding: 18.0,
+            border_width: 0.0,
+            border_color: "#ffffff".to_string(),
+            border_opacity: 0.18,
+            shadow_strength: 0.0,
             font_family: "Inter".to_string(),
+            font_weight: "Bold".to_string(),
             font_scale: 1.0,
+            letter_spacing: 0.0,
+            line_height: 1.25,
             text_color: "#f7f7fa".to_string(),
+            text_opacity: 0.98,
             accent_override: None,
             align: WidgetAlign::Left,
             custom_title: "Custom Widget".to_string(),

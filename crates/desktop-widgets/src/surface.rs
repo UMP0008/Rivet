@@ -43,7 +43,7 @@ impl RectF {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WidgetHit {
-    Resize(u64),
+    ResizeHandle(u64),
     Remove(u64),
     AddKind(DesktopWidgetKind),
     OpenMaker,
@@ -52,6 +52,12 @@ enum WidgetHit {
     MediaPlayPause,
     MediaNext,
     Body(u64),
+}
+
+#[derive(Clone, Copy, Debug)]
+enum DragAction {
+    Move { id: u64, start_x: f64, start_y: f64 },
+    Resize { id: u64, start_w: f64, start_h: f64 },
 }
 
 type MediaCallback = Rc<dyn Fn(MediaCommand)>;
@@ -68,7 +74,7 @@ struct WidgetsRuntime {
     battery_charging: bool,
     sys_sampler: SysResourceSampler,
     pointer_xy: Option<(f64, f64)>,
-    drag_widget: Option<(u64, f64, f64)>,
+    drag_action: Option<DragAction>,
     hits: Vec<(WidgetHit, RectF)>,
     input_rects: Vec<RectF>,
     mon_w: f64,
@@ -140,7 +146,7 @@ impl DesktopWidgetsSurface {
             battery_charging: false,
             sys_sampler: SysResourceSampler::default(),
             pointer_xy: None,
-            drag_widget: None,
+            drag_action: None,
             hits: Vec::new(),
             input_rects: Vec::new(),
             mon_w: mon_w as f64,
@@ -183,11 +189,17 @@ impl DesktopWidgetsSurface {
         motion.connect_motion(move |_, x, y| {
             let mut rt = rt_m.borrow_mut();
             rt.pointer_xy = Some((x, y));
+            let over_resize = rt
+                .hits
+                .iter()
+                .any(|(h, r)| matches!(h, WidgetHit::ResizeHandle(_)) && r.contains(x, y));
             let over_btn = rt
                 .hits
                 .iter()
-                .any(|(h, r)| !matches!(h, WidgetHit::Body(_)) && r.contains(x, y));
-            if over_btn {
+                .any(|(h, r)| !matches!(h, WidgetHit::Body(_) | WidgetHit::ResizeHandle(_)) && r.contains(x, y));
+            if over_resize {
+                area_m.set_cursor_from_name(Some("nwse-resize"));
+            } else if over_btn {
                 area_m.set_cursor_from_name(Some("pointer"));
             } else if rt.hits.iter().any(|(_, r)| r.contains(x, y)) {
                 area_m.set_cursor_from_name(Some("grab"));
@@ -260,14 +272,7 @@ impl DesktopWidgetsSurface {
                     drop(rt);
                     area_c.queue_draw();
                 }
-                WidgetHit::Resize(id) => {
-                    let mut rt = rt_c.borrow_mut();
-                    if rt.layout.cycle_size(id) {
-                        rt.save();
-                    }
-                    drop(rt);
-                    area_c.queue_draw();
-                }
+                WidgetHit::ResizeHandle(_) => {}
                 WidgetHit::MediaPrev => {
                     if let Some(ref cb) = rt_c.borrow().on_media {
                         cb(MediaCommand::Previous);
@@ -288,50 +293,90 @@ impl DesktopWidgetsSurface {
         });
         area.add_controller(click);
 
-        // Smooth drag-to-reposition any widget with 12px magnetic snap
+        // Smooth drag-to-reposition & free-form corner drag-to-resize
         let drag = GestureDrag::new();
         drag.set_button(gdk::BUTTON_PRIMARY);
         let rt_d1 = runtime.clone();
         drag.connect_drag_begin(move |_, x, y| {
             let mut rt = rt_d1.borrow_mut();
+            if let Some((WidgetHit::ResizeHandle(id), _)) = rt
+                .hits
+                .iter()
+                .find(|(h, r)| matches!(h, WidgetHit::ResizeHandle(_)) && r.contains(x, y))
+                && let Some(w) = rt.layout.widgets.iter().find(|w| w.id == *id)
+            {
+                let (cur_w, cur_h) = w.effective_dimensions();
+                rt.drag_action = Some(DragAction::Resize {
+                    id: *id,
+                    start_w: cur_w,
+                    start_h: cur_h,
+                });
+                return;
+            }
             // Don't start dragging if pressing a control button
             let on_btn = rt
                 .hits
                 .iter()
                 .any(|(h, r)| !matches!(h, WidgetHit::Body(_)) && r.contains(x, y));
             if on_btn {
-                rt.drag_widget = None;
+                rt.drag_action = None;
                 return;
             }
             if let Some((WidgetHit::Body(id), _)) =
                 rt.hits.iter().find(|(h, r)| matches!(h, WidgetHit::Body(_)) && r.contains(x, y))
                 && let Some(w) = rt.layout.widgets.iter().find(|w| w.id == *id)
             {
-                rt.drag_widget = Some((*id, w.x, w.y));
+                rt.drag_action = Some(DragAction::Move {
+                    id: *id,
+                    start_x: w.x,
+                    start_y: w.y,
+                });
             }
         });
         let rt_d2 = runtime.clone();
         let area_d2 = area.clone();
         drag.connect_drag_update(move |_, dx, dy| {
             let mut rt = rt_d2.borrow_mut();
-            let Some((id, start_x, start_y)) = rt.drag_widget else {
+            let Some(action) = rt.drag_action else {
                 return;
             };
             let (mw, mh) = (rt.mon_w, rt.mon_h);
-            if let Some(w) = rt.layout.widgets.iter_mut().find(|w| w.id == id) {
-                let (ww, wh) = w.effective_dimensions();
-                let nx = ((start_x + dx) / 12.0).round() * 12.0;
-                let ny = ((start_y + dy) / 12.0).round() * 12.0;
-                w.x = nx.clamp(16.0, (mw - ww - 16.0).max(16.0));
-                w.y = ny.clamp(56.0, (mh - wh - 24.0).max(56.0));
-                drop(rt);
-                area_d2.queue_draw();
+            match action {
+                DragAction::Move {
+                    id,
+                    start_x,
+                    start_y,
+                } => {
+                    if let Some(w) = rt.layout.widgets.iter_mut().find(|w| w.id == id) {
+                        let (ww, wh) = w.effective_dimensions();
+                        let nx = ((start_x + dx) / 12.0).round() * 12.0;
+                        let ny = ((start_y + dy) / 12.0).round() * 12.0;
+                        w.x = nx.clamp(16.0, (mw - ww - 16.0).max(16.0));
+                        w.y = ny.clamp(56.0, (mh - wh - 24.0).max(56.0));
+                        drop(rt);
+                        area_d2.queue_draw();
+                    }
+                }
+                DragAction::Resize {
+                    id,
+                    start_w,
+                    start_h,
+                } => {
+                    if let Some(w) = rt.layout.widgets.iter_mut().find(|w| w.id == id) {
+                        let nw = (((start_w + dx) / 4.0).round() * 4.0).clamp(140.0, 680.0);
+                        let nh = (((start_h + dy) / 4.0).round() * 4.0).clamp(64.0, 520.0);
+                        w.style.custom_w = Some(nw);
+                        w.style.custom_h = Some(nh);
+                        drop(rt);
+                        area_d2.queue_draw();
+                    }
+                }
             }
         });
         let rt_d3 = runtime.clone();
         drag.connect_drag_end(move |_, _, _| {
             let mut rt = rt_d3.borrow_mut();
-            if rt.drag_widget.take().is_some() {
+            if rt.drag_action.take().is_some() {
                 rt.save();
             }
         });
@@ -495,10 +540,63 @@ fn draw_widgets_canvas(
         let bg_a = st.bg_opacity.clamp(0.0, 1.0);
         let radius = st.corner_radius.clamp(0.0, 36.0);
 
+        // Optional soft drop shadow
+        let shadow = st.shadow_strength.clamp(0.0, 1.0);
+        if shadow > 0.01 && bg_a > 0.02 {
+            for step in (1..=4).rev() {
+                let spread = step as f64 * 3.5;
+                let alpha = (shadow * 0.14) / (step as f64 * 0.75);
+                rounded_rect_path(
+                    cr,
+                    rect.x - spread * 0.35,
+                    rect.y + spread * 0.65,
+                    rect.w + spread * 0.7,
+                    rect.h + spread * 0.7,
+                    radius + spread * 0.3,
+                );
+                cr.set_source_rgba(0.0, 0.0, 0.0, alpha);
+                let _ = cr.fill();
+            }
+        }
+
+        // Solid or two-tone gradient background
         if bg_a > 0.005 {
             rounded_rect_path(cr, rect.x, rect.y, rect.w, rect.h, radius);
-            cr.set_source_rgba(bg_rgb.0, bg_rgb.1, bg_rgb.2, bg_a);
+            if st.bg_gradient_enabled {
+                let bg2 = parse_hex_rgb(&st.bg_color_2, (0.085, 0.085, 0.13));
+                let rad = st.bg_gradient_angle.to_radians();
+                let cx = rect.x + rect.w * 0.5;
+                let cy = rect.y + rect.h * 0.5;
+                let half_diag = (rect.w * rect.w + rect.h * rect.h).sqrt() * 0.5;
+                let dx = rad.cos() * half_diag;
+                let dy = rad.sin() * half_diag;
+                let grad = cairo::LinearGradient::new(cx - dx, cy - dy, cx + dx, cy + dy);
+                grad.add_color_stop_rgba(0.0, bg_rgb.0, bg_rgb.1, bg_rgb.2, bg_a);
+                grad.add_color_stop_rgba(1.0, bg2.0, bg2.1, bg2.2, bg_a);
+                let _ = cr.set_source(&grad);
+            } else {
+                cr.set_source_rgba(bg_rgb.0, bg_rgb.1, bg_rgb.2, bg_a);
+            }
             let _ = cr.fill();
+        }
+
+        // Optional crisp border stroke
+        let bw = st.border_width.clamp(0.0, 6.0);
+        let ba = st.border_opacity.clamp(0.0, 1.0);
+        if bw > 0.05 && ba > 0.01 {
+            let brgb = parse_hex_rgb(&st.border_color, (1.0, 1.0, 1.0));
+            let inset = bw * 0.5;
+            rounded_rect_path(
+                cr,
+                rect.x + inset,
+                rect.y + inset,
+                (rect.w - bw).max(4.0),
+                (rect.h - bw).max(4.0),
+                (radius - inset).max(0.0),
+            );
+            cr.set_source_rgba(brgb.0, brgb.1, brgb.2, ba);
+            cr.set_line_width(bw);
+            let _ = cr.stroke();
         }
 
         match widget.kind {
@@ -543,11 +641,34 @@ fn draw_widgets_canvas(
         }
 
         if edit_mode {
-            // Subtle accent outline in Edit Mode + Size & Remove badges
-            rounded_rect_path(cr, rect.x + 1.0, rect.y + 1.0, rect.w - 2.0, rect.h - 2.0, 19.0);
+            // Subtle accent outline in Edit Mode + live WxH badge + Remove + free-form corner resize grip
+            rounded_rect_path(
+                cr,
+                rect.x + 1.0,
+                rect.y + 1.0,
+                rect.w - 2.0,
+                rect.h - 2.0,
+                radius.max(4.0),
+            );
             cr.set_source_rgba(accent.0, accent.1, accent.2, 0.55);
             cr.set_line_width(1.5);
             let _ = cr.stroke();
+
+            // Live pixel dimension readout badge (top-left)
+            let dim_lbl = format!("{}×{}", rect.w.round() as i32, rect.h.round() as i32);
+            rounded_rect_path(cr, rect.x + 8.0, rect.y + 8.0, 62.0, 18.0, 6.0);
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.72);
+            let _ = cr.fill();
+            draw_text(
+                cr,
+                &dim_lbl,
+                rect.x + 8.0,
+                rect.y + 10.0,
+                62.0,
+                "Inter SemiBold 7.8",
+                pango::Alignment::Center,
+                (0.95, 0.96, 1.0, 0.92),
+            );
 
             let rm_r = RectF {
                 x: rect.x + rect.w - 28.0,
@@ -555,28 +676,14 @@ fn draw_widgets_canvas(
                 w: 20.0,
                 h: 20.0,
             };
-            let sz_r = RectF {
-                x: rm_r.x - 26.0,
-                y: rect.y + 8.0,
-                w: 22.0,
-                h: 20.0,
+            let grip_r = RectF {
+                x: rect.x + rect.w - 24.0,
+                y: rect.y + rect.h - 24.0,
+                w: 24.0,
+                h: 24.0,
             };
             hits.push((WidgetHit::Remove(widget.id), rm_r));
-            hits.push((WidgetHit::Resize(widget.id), sz_r));
-
-            rounded_rect_path(cr, sz_r.x, sz_r.y, sz_r.w, sz_r.h, 7.0);
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.14);
-            let _ = cr.fill();
-            draw_text(
-                cr,
-                widget.size.short_label(),
-                sz_r.x,
-                sz_r.y + 3.0,
-                sz_r.w,
-                "Inter Bold 8.2",
-                pango::Alignment::Center,
-                (0.96, 0.96, 0.99, 0.95),
-            );
+            hits.push((WidgetHit::ResizeHandle(widget.id), grip_r));
 
             rounded_rect_path(cr, rm_r.x, rm_r.y, rm_r.w, rm_r.h, 10.0);
             cr.set_source_rgba(0.95, 0.30, 0.28, 0.85);
@@ -591,6 +698,20 @@ fn draw_widgets_canvas(
                 pango::Alignment::Center,
                 (1.0, 1.0, 1.0, 0.98),
             );
+
+            // Bottom-right free-form corner drag-resize handle
+            cr.save().ok();
+            cr.set_line_cap(cairo::LineCap::Round);
+            cr.set_line_width(2.0);
+            cr.set_source_rgba(accent.0, accent.1, accent.2, 0.92);
+            let gx = rect.x + rect.w - 7.0;
+            let gy = rect.y + rect.h - 7.0;
+            cr.move_to(gx - 10.0, gy);
+            cr.line_to(gx, gy - 10.0);
+            cr.move_to(gx - 5.0, gy);
+            cr.line_to(gx, gy - 5.0);
+            let _ = cr.stroke();
+            cr.restore().ok();
         }
 
         hits.push((WidgetHit::Body(widget.id), rect));
@@ -1119,32 +1240,48 @@ fn draw_custom_widget(
     let expanded_title = expand_widget_tokens(&st.custom_title, wx, media, sys, bat_pct, charging);
     let expanded_body = expand_widget_tokens(&st.custom_body, wx, media, sys, bat_pct, charging);
 
-    let mut body_y = r.y + 18.0;
+    let pad = st.padding.clamp(6.0, 40.0);
+    let weight = if st.font_weight.trim().is_empty() {
+        "Medium"
+    } else {
+        st.font_weight.trim()
+    };
+    let text_alpha = st.text_opacity.clamp(0.2, 1.0);
+    let mut body_y = r.y + pad;
     if !expanded_title.trim().is_empty() {
         draw_text(
             cr,
             &expanded_title,
-            r.x + 18.0,
-            r.y + 16.0,
-            r.w - 36.0,
+            r.x + pad,
+            r.y + pad - 2.0,
+            (r.w - pad * 2.0).max(20.0),
             &format!("{fam} SemiBold {:.1}", (10.5 * sc).clamp(8.0, 24.0)),
             align,
-            (accent.0, accent.1, accent.2, 0.96),
+            (accent.0, accent.1, accent.2, text_alpha),
         );
-        body_y = r.y + 18.0 + (24.0 * sc).min(40.0);
+        body_y = r.y + pad + (24.0 * sc).min(40.0);
     }
 
     let layout = pangocairo::functions::create_layout(cr);
     layout.set_font_description(Some(&pango::FontDescription::from_string(&format!(
-        "{fam} Medium {:.1}",
+        "{fam} {weight} {:.1}",
         (12.5 * sc).clamp(8.5, 36.0)
     ))));
+    if st.letter_spacing.abs() > 0.05 {
+        let attrs = pango::AttrList::new();
+        attrs.insert(pango::AttrInt::new_letter_spacing(
+            (st.letter_spacing * pango::SCALE as f64).round() as i32,
+        ));
+        layout.set_attributes(Some(&attrs));
+    }
+    let spacing_px = ((st.line_height.clamp(0.9, 2.0) - 1.0) * 14.0 * sc).max(0.0);
+    layout.set_spacing((spacing_px * pango::SCALE as f64) as i32);
     layout.set_text(&expanded_body);
-    layout.set_width(((r.w - 36.0) * pango::SCALE as f64) as i32);
+    layout.set_width(((r.w - pad * 2.0).max(20.0) * pango::SCALE as f64) as i32);
     layout.set_wrap(pango::WrapMode::WordChar);
     layout.set_alignment(align);
-    cr.set_source_rgba(text_rgb.0, text_rgb.1, text_rgb.2, 0.95);
-    cr.move_to(r.x + 18.0, body_y);
+    cr.set_source_rgba(text_rgb.0, text_rgb.1, text_rgb.2, text_alpha);
+    cr.move_to(r.x + pad, body_y);
     pangocairo::functions::show_layout(cr, &layout);
 }
 
