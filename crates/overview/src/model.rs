@@ -41,6 +41,33 @@ impl OverviewModel {
         windows: Vec<WindowInfo>,
     ) {
         self.active_workspace_id = active_ws.max(1);
+        workspaces.retain(|w| w.id > 0);
+
+        // Always provide predictable baseline workspaces 1..=4 (plus active & any occupied workspace)
+        // and compute exact live window counts directly from `windows`.
+        let max_needed = workspaces
+            .iter()
+            .map(|w| w.id)
+            .chain(
+                windows
+                    .iter()
+                    .filter(|w| !w.is_minimized() && w.workspace_id > 0)
+                    .map(|w| w.workspace_id),
+            )
+            .max()
+            .unwrap_or(1)
+            .max(self.active_workspace_id)
+            .max(4);
+
+        for id in 1..=4.min(max_needed) {
+            if !workspaces.iter().any(|w| w.id == id) {
+                workspaces.push(WorkspaceInfo {
+                    id,
+                    name: id.to_string(),
+                    window_count: 0,
+                });
+            }
+        }
         if !workspaces.iter().any(|w| w.id == self.active_workspace_id) {
             workspaces.push(WorkspaceInfo {
                 id: self.active_workspace_id,
@@ -48,17 +75,46 @@ impl OverviewModel {
                 window_count: 0,
             });
         }
+        for w in &windows {
+            if !w.is_minimized()
+                && w.workspace_id > 0
+                && !workspaces.iter().any(|ws| ws.id == w.workspace_id)
+            {
+                workspaces.push(WorkspaceInfo {
+                    id: w.workspace_id,
+                    name: w.workspace_id.to_string(),
+                    window_count: 0,
+                });
+            }
+        }
+        for ws in &mut workspaces {
+            ws.window_count = windows
+                .iter()
+                .filter(|w| !w.is_minimized() && w.workspace_id == ws.id)
+                .count();
+        }
         workspaces.sort_by_key(|w| w.id);
         self.workspaces = workspaces;
         self.all_windows = windows;
     }
 
-    /// Returns all mapped windows on the currently active workspace, most-recently-focused first.
+    /// Returns all mapped non-minimized windows on the currently active workspace, most-recently-focused first.
     pub fn active_workspace_windows(&self) -> Vec<&WindowInfo> {
         let mut wins: Vec<&WindowInfo> = self
             .all_windows
             .iter()
-            .filter(|w| w.workspace_id == self.active_workspace_id)
+            .filter(|w| !w.is_minimized() && w.workspace_id == self.active_workspace_id)
+            .collect();
+        wins.sort_by_key(|w| w.focus_history_id);
+        wins
+    }
+
+    /// Returns all currently minimized windows (`special:minimized`), most-recently-focused first.
+    pub fn minimized_windows(&self) -> Vec<&WindowInfo> {
+        let mut wins: Vec<&WindowInfo> = self
+            .all_windows
+            .iter()
+            .filter(|w| w.is_minimized())
             .collect();
         wins.sort_by_key(|w| w.focus_history_id);
         wins
@@ -148,7 +204,7 @@ mod tests {
         assert_eq!(active[0].address, "0x3");
         assert_eq!(active[1].address, "0x2");
         assert!(model.active_workspace_has_floating());
-        assert_eq!(model.next_empty_workspace_id(), 3);
+        assert_eq!(model.next_empty_workspace_id(), 5);
     }
 
     #[test]
@@ -162,7 +218,7 @@ mod tests {
             ],
             vec![],
         );
-        assert_eq!(model.adjacent_workspace_id(1), 3);
-        assert_eq!(model.next_empty_workspace_id(), 2);
+        assert_eq!(model.adjacent_workspace_id(1), 2);
+        assert_eq!(model.next_empty_workspace_id(), 5);
     }
 }

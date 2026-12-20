@@ -332,36 +332,25 @@ fn start_background_services(
                                 }
                             }
                             TouchGesture::ThreeFingerDown => {
-                                let (closed_tx, closed_rx) = tokio::sync::oneshot::channel();
                                 glib::MainContext::default().invoke(move || {
-                                    let mut closed_overview = false;
                                     SHELL.with(|cell| {
                                         if let Some(shell) = cell.borrow().as_ref()
                                             && shell.overview.is_open()
                                         {
                                             shell.overview.close();
-                                            closed_overview = true;
                                         }
                                     });
-                                    let _ = closed_tx.send(closed_overview);
                                 });
-                                if let Ok(false) = closed_rx.await
-                                    && let Some(ref h) = hypr_touch
-                                {
-                                    h.minimize_active_window().await;
-                                }
                             }
                             other => {
                                 glib::MainContext::default().invoke(move || {
                                     SHELL.with(|cell| {
                                         if let Some(shell) = cell.borrow().as_ref() {
                                             match other {
-                                                TouchGesture::ThreeFingerUp => {
-                                                    if shell.overview.is_open() {
-                                                        shell.overview.close();
-                                                    } else {
-                                                        shell.overview.open();
-                                                    }
+                                                TouchGesture::ThreeFingerUp
+                                                    if !shell.overview.is_open() =>
+                                                {
+                                                    shell.overview.open();
                                                 }
                                                 TouchGesture::FourFingerUp => {
                                                     shell.app_finder.toggle(None);
@@ -413,9 +402,15 @@ fn start_background_services(
                                 hypr_dock.minimize_window(&addr).await;
                             }
                         }
-                        let clients = hypr_dock.query_clients().await;
+                        let (clients, ws_list, active_ws) = tokio::join!(
+                            hypr_dock.query_clients(),
+                            hypr_dock.query_workspaces(),
+                            hypr_dock.query_active_workspace_id(),
+                        );
+                        let clients_ov = clients.clone();
                         glib::MainContext::default().invoke(move || {
                             with_dock(|dock| dock.update_windows(clients));
+                            with_overview(|ov| ov.update_state(active_ws, ws_list, clients_ov));
                         });
                     }
                 });
@@ -424,6 +419,7 @@ fn start_background_services(
                 tokio::spawn(async move {
                     while let Some(action) = overview_cmd_rx.recv().await {
                         match action {
+                            OverviewAction::Refresh => {}
                             OverviewAction::FocusWindow(addr) => {
                                 hypr_ov.restore_or_focus_window(&addr).await;
                             }
@@ -947,8 +943,10 @@ fn main() -> glib::ExitCode {
             }),
         );
 
-        // Bottom-center edge trigger: hovering the bottom bezel reveals the context-aware Dock.
+        // Bottom-center edge trigger: hovering the bottom bezel reveals the context-aware Dock
+        // and immediately refreshes live window state.
         let dock_for_bottom_edge = dock.clone();
+        let ov_tx_for_dock = overview_cmd_tx.clone();
         spawn_edge_triggers_all_monitors(
             app,
             AnchorOrigin::BottomCenter,
@@ -957,6 +955,7 @@ fn main() -> glib::ExitCode {
             80,
             Rc::new(move |_| {
                 if !dock_for_bottom_edge.is_open() {
+                    let _ = ov_tx_for_dock.try_send(OverviewAction::Refresh);
                     dock_for_bottom_edge.open();
                 }
             }),

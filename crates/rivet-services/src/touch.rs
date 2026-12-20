@@ -3,7 +3,8 @@
 //! - Opens the direct touchscreen (e.g. `ELAN Touchscreen`) in a blocking OS thread:
 //!   emits exact normalized touch points for the ripple overlay + multi-finger/edge gestures.
 //! - Opens the multi-touch touchpad (e.g. `DLL06FE Touchpad`) in a blocking OS thread:
-//!   recognizes 3-finger vertical and 4-finger gestures directly with zero Hyprland Lua quirks.
+//!   recognizes deliberate 3-finger and 4-finger swipes with cooldown protection so
+//!   2-finger scrolling never triggers accidental gestures.
 //!
 //! Both threads block in `read(2)` and consume 0.0% CPU when idle.
 
@@ -12,6 +13,7 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
@@ -30,6 +32,8 @@ const ABS_MT_TRACKING_ID: u16 = 0x39;
 const EVIOCGABS_MT_X: u64 = 0x8018_4575;
 /// `_IOR('E', 0x40 + 0x36, struct input_absinfo)` on Linux.
 const EVIOCGABS_MT_Y: u64 = 0x8018_4576;
+
+const GESTURE_COOLDOWN: Duration = Duration::from_millis(450);
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -115,14 +119,12 @@ pub struct TouchTracker {
     kind: InputKind,
     current_slot: i32,
     slots: HashMap<i32, ActiveSlot>,
-    /// Remembers last known `(x, y)` per slot so kernel `evdev` coordinate deduplication
-    /// never falls back to a bogus default like `(0.5, 0.5)`.
     last_slot_pos: HashMap<i32, (f64, f64)>,
     peak_fingers: usize,
     gesture_fired: bool,
     multi_start_centroid: Option<(f64, f64)>,
-    multi_last_centroid: Option<(f64, f64)>,
     multi_finger_count: usize,
+    last_gesture_at: Option<Instant>,
 }
 
 impl Default for TouchTracker {
@@ -141,8 +143,8 @@ impl TouchTracker {
             peak_fingers: 0,
             gesture_fired: false,
             multi_start_centroid: None,
-            multi_last_centroid: None,
             multi_finger_count: 0,
+            last_gesture_at: None,
         }
     }
 
@@ -261,20 +263,9 @@ impl TouchTracker {
 
         let active_count = self.slots.len();
         if active_count == 0 {
-            // Fast-flick fallback: if 3+ fingers swiped and lifted before the continuous threshold,
-            // evaluate the final displacement on release.
-            if !self.gesture_fired
-                && self.peak_fingers >= 3
-                && let (Some((sx, sy)), Some((lx, ly))) =
-                    (self.multi_start_centroid, self.multi_last_centroid)
-                && let Some(g) = self.classify_multi_swipe(self.peak_fingers, lx - sx, ly - sy, 0.055)
-            {
-                out.push(TouchSignal::Gesture(g));
-            }
             self.peak_fingers = 0;
             self.gesture_fired = false;
             self.multi_start_centroid = None;
-            self.multi_last_centroid = None;
             self.multi_finger_count = 0;
             return out;
         }
@@ -283,36 +274,39 @@ impl TouchTracker {
             self.peak_fingers = active_count;
         }
 
-        if !self.gesture_fired {
+        let in_cooldown = self
+            .last_gesture_at
+            .is_some_and(|t| t.elapsed() < GESTURE_COOLDOWN);
+
+        if !self.gesture_fired && !in_cooldown {
             if active_count >= 3 {
                 let (cx, cy) = self.centroid();
                 match self.multi_start_centroid {
                     None => {
                         self.multi_start_centroid = Some((cx, cy));
-                        self.multi_last_centroid = Some((cx, cy));
                         self.multi_finger_count = active_count;
                     }
                     Some((sx, sy)) => {
-                        // If a 4th finger lands before much movement, upgrade finger count & re-anchor.
                         if active_count > self.multi_finger_count
-                            && (cx - sx).hypot(cy - sy) < 0.04
+                            && (cx - sx).hypot(cy - sy) < 0.05
                         {
                             self.multi_finger_count = active_count;
                             self.multi_start_centroid = Some((cx, cy));
-                            self.multi_last_centroid = Some((cx, cy));
                         } else {
-                            self.multi_last_centroid = Some((cx, cy));
+                            // Deliberate swipe thresholds so 2-finger scrolling + palm brush
+                            // never fires spurious workspace jumps.
                             let thresh = match self.kind {
-                                InputKind::Touchpad => 0.075,
-                                InputKind::Touchscreen => 0.070,
+                                InputKind::Touchpad => 0.20,
+                                InputKind::Touchscreen => 0.13,
                             };
                             if let Some(g) = self.classify_multi_swipe(
-                                self.peak_fingers,
+                                active_count,
                                 cx - sx,
                                 cy - sy,
                                 thresh,
                             ) {
                                 self.gesture_fired = true;
+                                self.last_gesture_at = Some(Instant::now());
                                 out.push(TouchSignal::Gesture(g));
                             }
                         }
@@ -327,17 +321,19 @@ impl TouchTracker {
                 let dx = (slot.x - slot.start_x).abs();
                 if slot.start_y <= 0.04
                     && (0.25..=0.75).contains(&slot.start_x)
-                    && dy >= 0.07
-                    && dy > dx * 1.15
+                    && dy >= 0.09
+                    && dy > dx * 1.3
                 {
                     self.gesture_fired = true;
+                    self.last_gesture_at = Some(Instant::now());
                     out.push(TouchSignal::Gesture(TouchGesture::TopEdgeDown));
                 } else if slot.start_y >= 0.96
                     && (0.20..=0.80).contains(&slot.start_x)
-                    && dy <= -0.07
-                    && (-dy) > dx * 1.15
+                    && dy <= -0.09
+                    && (-dy) > dx * 1.3
                 {
                     self.gesture_fired = true;
+                    self.last_gesture_at = Some(Instant::now());
                     out.push(TouchSignal::Gesture(TouchGesture::BottomEdgeUp));
                 }
             }
@@ -353,7 +349,7 @@ impl TouchTracker {
         dy: f64,
         threshold: f64,
     ) -> Option<TouchGesture> {
-        if dy.abs() > dx.abs() * 1.15 && dy.abs() >= threshold {
+        if dy.abs() > dx.abs() * 1.35 && dy.abs() >= threshold {
             return Some(match (fingers >= 4, dy < 0.0) {
                 (true, true) => TouchGesture::FourFingerUp,
                 (true, false) => TouchGesture::FourFingerDown,
@@ -361,8 +357,7 @@ impl TouchTracker {
                 (false, false) => TouchGesture::ThreeFingerDown,
             });
         }
-        // Horizontal 3-finger workspace swipe on both trackpad and touchscreen.
-        if fingers == 3 && dx.abs() > dy.abs() * 1.15 && dx.abs() >= threshold {
+        if fingers == 3 && dx.abs() > dy.abs() * 1.35 && dx.abs() >= threshold {
             return Some(if dx < 0.0 {
                 TouchGesture::ThreeFingerLeft
             } else {
@@ -553,22 +548,29 @@ mod tests {
     #[test]
     fn recognizes_three_finger_swipe_up_once_per_gesture() {
         let mut t = TouchTracker::new(InputKind::Touchpad);
-        push_finger(&mut t, 0, 10, 400, 600);
-        push_finger(&mut t, 1, 11, 500, 600);
-        push_finger(&mut t, 2, 12, 600, 600);
+        push_finger(&mut t, 0, 10, 400, 700);
+        push_finger(&mut t, 1, 11, 500, 700);
+        push_finger(&mut t, 2, 12, 600, 700);
         let s1 = t.flush_syn();
         assert!(!s1.iter().any(|s| matches!(s, TouchSignal::Gesture(_))));
 
-        move_finger(&mut t, 0, 400, 500);
-        move_finger(&mut t, 1, 500, 500);
-        move_finger(&mut t, 2, 600, 500);
+        // Tiny 5% jitter must NOT trigger
+        move_finger(&mut t, 0, 400, 650);
+        move_finger(&mut t, 1, 500, 650);
+        move_finger(&mut t, 2, 600, 650);
+        let s_small = t.flush_syn();
+        assert!(!s_small.iter().any(|s| matches!(s, TouchSignal::Gesture(_))));
+
+        // Deliberate 25% swipe triggers ThreeFingerUp once
+        move_finger(&mut t, 0, 400, 450);
+        move_finger(&mut t, 1, 500, 450);
+        move_finger(&mut t, 2, 600, 450);
         let s2 = t.flush_syn();
         assert!(s2.contains(&TouchSignal::Gesture(TouchGesture::ThreeFingerUp)));
 
-        // Continuing upward should not re-trigger until fingers lift.
-        move_finger(&mut t, 0, 400, 300);
-        move_finger(&mut t, 1, 500, 300);
-        move_finger(&mut t, 2, 600, 300);
+        move_finger(&mut t, 0, 400, 250);
+        move_finger(&mut t, 1, 500, 250);
+        move_finger(&mut t, 2, 600, 250);
         let s3 = t.flush_syn();
         assert!(!s3.iter().any(|s| matches!(s, TouchSignal::Gesture(_))));
     }
@@ -581,7 +583,6 @@ mod tests {
         push_finger(&mut t, 0, -1, 0, 0);
         let _ = t.flush_syn();
 
-        // Second tap at exact same X (kernel omits ABS_MT_POSITION_X, sends only Y)
         t.handle_abs(ABS_MT_SLOT, 0, 0, 1000, 0, 1000);
         t.handle_abs(ABS_MT_TRACKING_ID, 2, 0, 1000, 0, 1000);
         t.handle_abs(ABS_MT_POSITION_Y, 820, 0, 1000, 0, 1000);
@@ -603,7 +604,7 @@ mod tests {
         push_finger(&mut t, 0, 1, 500, 10);
         let _ = t.flush_syn();
 
-        move_finger(&mut t, 0, 505, 110);
+        move_finger(&mut t, 0, 505, 130);
         let sigs = t.flush_syn();
         assert!(sigs.contains(&TouchSignal::Gesture(TouchGesture::TopEdgeDown)));
     }

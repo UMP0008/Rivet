@@ -22,6 +22,7 @@ use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OverviewAction {
+    Refresh,
     FocusWindow(String),
     MinimizeWindow(String),
     CloseWindow(String),
@@ -341,6 +342,8 @@ impl OverviewSurface {
             }
             rt.anim_mode
         };
+        // Immediately sync fresh live state from Hyprland every time Overview opens.
+        self.runtime.borrow().emit(OverviewAction::Refresh);
         if !self.window.is_visible() {
             self.window.present();
         }
@@ -597,15 +600,18 @@ fn draw_overview(
     }
 
     let cards_y = header_y + 48.0;
+    let minimized = model.minimized_windows();
+    let mut next_section_y = cards_y;
+
     if wins.is_empty() {
-        rounded_rect_path(cr, grid_x, cards_y, grid_w.min(460.0), 116.0, 22.0);
+        rounded_rect_path(cr, grid_x, cards_y, grid_w.min(460.0), 96.0, 22.0);
         cr.set_source_rgba(0.05, 0.05, 0.06, 0.90 * t);
         let _ = cr.fill();
         draw_pango_text(
             cr,
-            "No windows on this workspace",
+            "No active windows on this workspace",
             grid_x + 22.0,
-            cards_y + 36.0,
+            cards_y + 28.0,
             400.0,
             "Inter SemiBold 10.5",
             pango::Alignment::Left,
@@ -613,126 +619,212 @@ fn draw_overview(
         );
         draw_pango_text(
             cr,
-            "Launch an app from the Finder on the left, or pick a workspace above.",
+            if minimized.is_empty() {
+                "Pick another workspace above or launch an app."
+            } else {
+                "Click a minimized window below to restore it onto this workspace."
+            },
             grid_x + 22.0,
-            cards_y + 62.0,
-            416.0,
+            cards_y + 54.0,
+            420.0,
             "Inter Medium 8.8",
             pango::Alignment::Left,
             (0.58, 0.60, 0.66, t),
         );
-        return;
+        next_section_y = cards_y + 124.0;
+    } else {
+        let cols = if wins.len() == 1 {
+            1
+        } else if wins.len() <= 4 || grid_w < 860.0 {
+            2
+        } else {
+            3
+        };
+        let gap = 16.0;
+        let card_w = ((grid_w - gap * (cols as f64 - 1.0)) / cols as f64)
+            .min(360.0)
+            .floor();
+        let card_h = 152.0;
+
+        for (idx, win) in wins.iter().enumerate() {
+            let row = idx / cols;
+            let col = idx % cols;
+            let cx = (grid_x + col as f64 * (card_w + gap)).round();
+            let cy = (cards_y + row as f64 * (card_h + gap)).round();
+            if cy + card_h > view_h - 32.0 {
+                break;
+            }
+            next_section_y = next_section_y.max(cy + card_h + 28.0);
+            draw_window_card(
+                cr,
+                win,
+                cx,
+                cy,
+                card_w,
+                card_h,
+                false,
+                t,
+                pointer_xy,
+                desktop_apps,
+                cache,
+                hits,
+            );
+        }
     }
 
-    let cols = if wins.len() == 1 {
-        1
-    } else if wins.len() <= 4 || grid_w < 860.0 {
-        2
-    } else {
-        3
-    };
-    let gap = 16.0;
-    let card_w = ((grid_w - gap * (cols as f64 - 1.0)) / cols as f64)
-        .min(360.0)
-        .floor();
-    let card_h = 152.0;
-
-    for (idx, win) in wins.iter().enumerate() {
-        let row = idx / cols;
-        let col = idx % cols;
-        let cx = (grid_x + col as f64 * (card_w + gap)).round();
-        let cy = (cards_y + row as f64 * (card_h + gap)).round();
-        if cy + card_h > view_h - 32.0 {
-            break;
-        }
-
-        let card_rect = RectF { x: cx, y: cy, w: card_w, h: card_h };
-        hits.targets
-            .push((HitTarget::FocusWindow(win.address.clone()), card_rect));
-        let card_hov = pointer_xy.is_some_and(|(mx, my)| card_rect.contains(mx, my));
-
-        let class_lower = win.class.trim().to_ascii_lowercase();
-        let icon_hint = resolve_icon_hint(&class_lower, desktop_apps);
-        let resolved = cache.resolve(&class_lower, &icon_hint);
-        let (cr_a, cg_a, cb_a) = resolved.accent_rgb;
-
-        // Card AMOLED body
-        rounded_rect_path(cr, cx, cy, card_w, card_h, 20.0);
-        if card_hov {
-            cr.set_source_rgba(0.08, 0.08, 0.10, 0.98 * t);
-        } else {
-            cr.set_source_rgba(0.04, 0.04, 0.05, 0.96 * t);
-        }
-        let _ = cr.fill();
-
-        // Top subtle app-accent tint inside card
-        cr.save().ok();
-        rounded_rect_path(cr, cx, cy, card_w, card_h, 20.0);
-        cr.clip();
-        let grad = cairo::LinearGradient::new(cx, cy, cx, cy + 54.0);
-        grad.add_color_stop_rgba(0.0, cr_a, cg_a, cb_a, (if card_hov { 0.24 } else { 0.14 }) * t);
-        grad.add_color_stop_rgba(1.0, cr_a, cg_a, cb_a, 0.0);
-        let _ = cr.set_source(&grad);
-        cr.rectangle(cx, cy, card_w, 54.0);
-        let _ = cr.fill();
-        cr.restore().ok();
-
-        // Crisp border (stronger on focused or hovered card)
-        rounded_rect_path(cr, cx + 0.5, cy + 0.5, card_w - 1.0, card_h - 1.0, 20.0);
-        if win.focus_history_id == 0 || card_hov {
-            cr.set_source_rgba(cr_a, cg_a, cb_a, (if card_hov { 0.85 } else { 0.55 }) * t);
-            cr.set_line_width(1.4);
-        } else {
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.10 * t);
-            cr.set_line_width(1.0);
-        }
-        let _ = cr.stroke();
-
-        // Real App Icon + App Name
-        draw_app_icon(
-            cr,
-            resolved.pixbuf.as_ref(),
-            &class_lower,
-            cx + 16.0,
-            cy + 16.0,
-            34.0,
-            resolved.accent_rgb,
-            t,
+    // 4. Minimized Windows Row (`special:minimized`) — always accessible to restore or close!
+    if !minimized.is_empty() && next_section_y + 150.0 <= view_h - 16.0 {
+        let min_header = format!(
+            "Minimized · {} {} (click to restore)",
+            minimized.len(),
+            if minimized.len() == 1 { "window" } else { "windows" }
         );
-        let app_name = pretty_class_name(&win.class);
         draw_pango_text(
             cr,
-            &app_name,
-            cx + 60.0,
-            cy + 24.0,
-            card_w - 104.0,
-            "Inter SemiBold 10",
+            &min_header,
+            grid_x,
+            next_section_y,
+            grid_w,
+            "Inter SemiBold 10.5",
             pango::Alignment::Left,
-            (0.96, 0.96, 0.99, t),
+            (1.0, 0.72, 0.22, 0.95 * t),
         );
+        let min_cards_y = next_section_y + 32.0;
+        let cols = 3.min(minimized.len().max(1));
+        let gap = 16.0;
+        let card_w = ((grid_w - gap * (cols as f64 - 1.0)) / cols as f64)
+            .min(340.0)
+            .floor();
+        let card_h = 132.0;
 
-        // Minimize (`—`) & Close (`×`) circular buttons on top-right
+        for (idx, win) in minimized.iter().enumerate() {
+            let row = idx / 3;
+            let col = idx % 3;
+            let cx = (grid_x + col as f64 * (card_w + gap)).round();
+            let cy = (min_cards_y + row as f64 * (card_h + gap)).round();
+            if cy + card_h > view_h - 20.0 {
+                break;
+            }
+            draw_window_card(
+                cr,
+                win,
+                cx,
+                cy,
+                card_w,
+                card_h,
+                true,
+                t,
+                pointer_xy,
+                desktop_apps,
+                cache,
+                hits,
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_window_card(
+    cr: &cairo::Context,
+    win: &WindowInfo,
+    cx: f64,
+    cy: f64,
+    card_w: f64,
+    card_h: f64,
+    is_minimized_card: bool,
+    t: f64,
+    pointer_xy: Option<(f64, f64)>,
+    desktop_apps: &[AppRecord],
+    cache: &mut IconAccentCache,
+    hits: &mut OverviewHitMap,
+) {
+    let card_rect = RectF { x: cx, y: cy, w: card_w, h: card_h };
+    hits.targets
+        .push((HitTarget::FocusWindow(win.address.clone()), card_rect));
+    let card_hov = pointer_xy.is_some_and(|(mx, my)| card_rect.contains(mx, my));
+
+    let class_lower = win.class.trim().to_ascii_lowercase();
+    let icon_hint = resolve_icon_hint(&class_lower, desktop_apps);
+    let resolved = cache.resolve(&class_lower, &icon_hint);
+    let (cr_a, cg_a, cb_a) = resolved.accent_rgb;
+
+    rounded_rect_path(cr, cx, cy, card_w, card_h, 20.0);
+    if card_hov {
+        cr.set_source_rgba(0.08, 0.08, 0.10, 0.98 * t);
+    } else {
+        cr.set_source_rgba(0.04, 0.04, 0.05, 0.96 * t);
+    }
+    let _ = cr.fill();
+
+    cr.save().ok();
+    rounded_rect_path(cr, cx, cy, card_w, card_h, 20.0);
+    cr.clip();
+    let grad = cairo::LinearGradient::new(cx, cy, cx, cy + 54.0);
+    grad.add_color_stop_rgba(0.0, cr_a, cg_a, cb_a, (if card_hov { 0.24 } else { 0.14 }) * t);
+    grad.add_color_stop_rgba(1.0, cr_a, cg_a, cb_a, 0.0);
+    let _ = cr.set_source(&grad);
+    cr.rectangle(cx, cy, card_w, 54.0);
+    let _ = cr.fill();
+    cr.restore().ok();
+
+    rounded_rect_path(cr, cx + 0.5, cy + 0.5, card_w - 1.0, card_h - 1.0, 20.0);
+    if is_minimized_card {
+        cr.set_source_rgba(1.0, 0.68, 0.14, (if card_hov { 0.85 } else { 0.42 }) * t);
+        cr.set_line_width(1.2);
+    } else if win.focus_history_id == 0 || card_hov {
+        cr.set_source_rgba(cr_a, cg_a, cb_a, (if card_hov { 0.85 } else { 0.55 }) * t);
+        cr.set_line_width(1.4);
+    } else {
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.10 * t);
+        cr.set_line_width(1.0);
+    }
+    let _ = cr.stroke();
+
+    draw_app_icon(
+        cr,
+        resolved.pixbuf.as_ref(),
+        &class_lower,
+        cx + 16.0,
+        cy + 16.0,
+        34.0,
+        resolved.accent_rgb,
+        t,
+    );
+    let app_name = pretty_class_name(&win.class);
+    draw_pango_text(
+        cr,
+        &app_name,
+        cx + 60.0,
+        cy + 24.0,
+        card_w - 104.0,
+        "Inter SemiBold 10",
+        pango::Alignment::Left,
+        (0.96, 0.96, 0.99, t),
+    );
+
+    let close_r = RectF {
+        x: cx + card_w - 36.0,
+        y: cy + 14.0,
+        w: 24.0,
+        h: 24.0,
+    };
+    hits.targets
+        .push((HitTarget::CloseWindow(win.address.clone()), close_r));
+    let close_hov = pointer_xy.is_some_and(|(mx, my)| close_r.contains(mx, my));
+
+    let min_hov = if !is_minimized_card {
         let min_r = RectF {
             x: cx + card_w - 66.0,
             y: cy + 14.0,
             w: 24.0,
             h: 24.0,
         };
-        let close_r = RectF {
-            x: cx + card_w - 36.0,
-            y: cy + 14.0,
-            w: 24.0,
-            h: 24.0,
-        };
         hits.targets
             .push((HitTarget::MinimizeWindow(win.address.clone()), min_r));
-        hits.targets
-            .push((HitTarget::CloseWindow(win.address.clone()), close_r));
-        let min_hov = pointer_xy.is_some_and(|(mx, my)| min_r.contains(mx, my));
-        let close_hov = pointer_xy.is_some_and(|(mx, my)| close_r.contains(mx, my));
-        if card_hov || close_hov || min_hov {
+        let mh = pointer_xy.is_some_and(|(mx, my)| min_r.contains(mx, my));
+        if card_hov || close_hov || mh {
             rounded_rect_path(cr, min_r.x, min_r.y, min_r.w, min_r.h, 12.0);
-            if min_hov {
+            if mh {
                 cr.set_source_rgba(1.0, 0.62, 0.04, 0.85 * t);
             } else {
                 cr.set_source_rgba(1.0, 1.0, 1.0, 0.10 * t);
@@ -744,43 +836,66 @@ fn draw_overview(
             cr.move_to(min_r.x + 7.5, min_r.y + 12.0);
             cr.line_to(min_r.x + 16.5, min_r.y + 12.0);
             let _ = cr.stroke();
-
-            rounded_rect_path(cr, close_r.x, close_r.y, close_r.w, close_r.h, 12.0);
-            if close_hov {
-                cr.set_source_rgba(1.0, 0.27, 0.23, 0.90 * t);
-            } else {
-                cr.set_source_rgba(1.0, 1.0, 1.0, 0.10 * t);
-            }
-            let _ = cr.fill();
-            draw_pango_text(
-                cr,
-                "×",
-                close_r.x,
-                close_r.y + 1.5,
-                close_r.w,
-                "Inter Medium 11",
-                pango::Alignment::Center,
-                (0.96, 0.96, 0.99, t),
-            );
         }
+        mh
+    } else {
+        false
+    };
 
-        // Window Title (2 wrapped lines)
-        let title_txt = if win.title.trim().is_empty() {
-            app_name.as_str()
+    if card_hov || close_hov || min_hov {
+        rounded_rect_path(cr, close_r.x, close_r.y, close_r.w, close_r.h, 12.0);
+        if close_hov {
+            cr.set_source_rgba(1.0, 0.27, 0.23, 0.90 * t);
         } else {
-            win.title.as_str()
-        };
-        draw_pango_multiline(
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.10 * t);
+        }
+        let _ = cr.fill();
+        draw_pango_text(
             cr,
-            title_txt,
-            cx + 16.0,
-            cy + 64.0,
-            card_w - 32.0,
-            "Inter Medium 9.2",
-            (0.84, 0.86, 0.90, t),
+            "×",
+            close_r.x,
+            close_r.y + 1.5,
+            close_r.w,
+            "Inter Medium 11",
+            pango::Alignment::Center,
+            (0.96, 0.96, 0.99, t),
         );
+    }
 
-        // Clickable Floating / Tiled badge pill in bottom-left
+    let title_txt = if win.title.trim().is_empty() {
+        app_name.as_str()
+    } else {
+        win.title.as_str()
+    };
+    draw_pango_multiline(
+        cr,
+        title_txt,
+        cx + 16.0,
+        cy + 60.0,
+        card_w - 32.0,
+        "Inter Medium 9.2",
+        (0.84, 0.86, 0.90, t),
+    );
+
+    if is_minimized_card {
+        let badge_w = 76.0;
+        let badge_h = 22.0;
+        let bx = cx + 16.0;
+        let by = cy + card_h - badge_h - 12.0;
+        rounded_rect_path(cr, bx, by, badge_w, badge_h, 11.0);
+        cr.set_source_rgba(1.0, 0.65, 0.10, 0.22 * t);
+        let _ = cr.fill();
+        draw_pango_text(
+            cr,
+            "Minimized",
+            bx,
+            by + 4.0,
+            badge_w,
+            "Inter SemiBold 7.8",
+            pango::Alignment::Center,
+            (1.0, 0.80, 0.35, t),
+        );
+    } else {
         let mode_w = 66.0;
         let mode_h = 22.0;
         let mode_rect = RectF {
