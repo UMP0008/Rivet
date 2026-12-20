@@ -1,5 +1,4 @@
-// Rivet Boot Splash — Pure AMOLED #000000 with Polished Copper Rivet emblem
-// Minimal, silent, zero text clutter.
+// Rivet Boot Splash — Pure AMOLED #000000 with Polished Copper Rivet emblem & smooth copper loader.
 
 Window.SetBackgroundTopColor(0.0, 0.0, 0.0);
 Window.SetBackgroundBottomColor(0.0, 0.0, 0.0);
@@ -10,43 +9,46 @@ screen_h = Window.GetHeight();
 logo_img = Image("logo.png");
 logo_sprite = Sprite(logo_img);
 logo_sprite.SetX(Math.Int((screen_w - logo_img.GetWidth()) / 2));
-logo_sprite.SetY(Math.Int((screen_h - logo_img.GetHeight()) / 2) - 18);
+logo_sprite.SetY(Math.Int((screen_h - logo_img.GetHeight()) / 2) - 24);
 logo_sprite.SetZ(10);
 
-// Subtle minimalist progress track & copper fill bar beneath the logo
-bar_w = 148;
-bar_h = 3;
-bar_x = Math.Int((screen_w - bar_w) / 2);
-bar_y = Math.Int((screen_h + logo_img.GetHeight()) / 2) + 18;
+// Smooth rotating copper loading ring beneath the Rivet emblem
+spinner_base = Image("spinner.png");
+spinner_sprite = Sprite(spinner_base);
+spinner_x = Math.Int((screen_w - spinner_base.GetWidth()) / 2);
+spinner_y = Math.Int((screen_h + logo_img.GetHeight()) / 2) + 12;
+spinner_sprite.SetX(spinner_x);
+spinner_sprite.SetY(spinner_y);
+spinner_sprite.SetZ(15);
 
-track_img = Image.Text("", 1, 1, 1);
-progress = 0.0;
 tick = 0;
 
 fun refresh_callback() {
     tick++;
-    // Gentle, calm breathing pulse on the copper emblem (0.82 .. 1.0)
-    pulse = 0.91 + 0.09 * Math.Sin(tick * 0.075);
+    // Calm breathing pulse on the copper emblem (0.86 .. 1.0)
+    pulse = 0.93 + 0.07 * Math.Sin(tick * 0.07);
     logo_sprite.SetOpacity(pulse);
+
+    // Smooth continuous rotation on the copper loading ring (~1.25 rev/sec at 50Hz)
+    angle = (tick * 0.14) % (2 * 3.14159265);
+    rotated = spinner_base.Rotate(angle);
+    spinner_sprite.SetImage(rotated);
+    spinner_sprite.SetX(Math.Int((screen_w - rotated.GetWidth()) / 2));
+    spinner_sprite.SetY(spinner_y + Math.Int((spinner_base.GetHeight() - rotated.GetHeight()) / 2));
 }
 
 Plymouth.SetRefreshFunction(refresh_callback);
 
-fun boot_progress_callback(duration, prog) {
-    progress = prog;
-}
-
-Plymouth.SetBootProgressFunction(boot_progress_callback);
-
-// Clean password prompt support (in case LUKS / disk encryption ever prompts)
+// Clean password prompt support (for encrypted disks if ever needed)
 prompt_sprite = Sprite();
 bullets_sprite = Sprite();
 
 fun password_callback(prompt_text, bullets) {
+    spinner_sprite.SetOpacity(0.0);
     prompt_img = Image.Text(prompt_text, 0.85, 0.86, 0.90, 1.0, "Inter 12");
     prompt_sprite.SetImage(prompt_img);
     prompt_sprite.SetX(Math.Int((screen_w - prompt_img.GetWidth()) / 2));
-    prompt_sprite.SetY(bar_y + 18);
+    prompt_sprite.SetY(spinner_y + 10);
     prompt_sprite.SetZ(20);
 
     dots = "";
@@ -56,11 +58,12 @@ fun password_callback(prompt_text, bullets) {
     dots_img = Image.Text(dots, 0.98, 0.98, 1.0, 1.0, "Inter Bold 14");
     bullets_sprite.SetImage(dots_img);
     bullets_sprite.SetX(Math.Int((screen_w - dots_img.GetWidth()) / 2));
-    bullets_sprite.SetY(bar_y + 44);
+    bullets_sprite.SetY(spinner_y + 36);
     bullets_sprite.SetZ(20);
 }
 
 fun normal_callback() {
+    spinner_sprite.SetOpacity(1.0);
     prompt_sprite.SetImage(Image.Text("", 0, 0, 0, 0));
     bullets_sprite.SetImage(Image.Text("", 0, 0, 0, 0));
 }

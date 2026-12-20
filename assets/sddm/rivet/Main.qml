@@ -193,7 +193,7 @@ Rectangle {
                     Text {
                         text: root.currentDisplayName
                         font.family: config.fontFamily || "Inter"
-                        font.pixelSize: 13.5
+                        font.pixelSize: 14
                         font.weight: Font.DemiBold
                         color: "#f7f8fc"
                         elide: Text.ElideRight
@@ -276,7 +276,7 @@ Rectangle {
                     text: root.isVerifying ? "Unlocking…" : "Enter password"
                     visible: passwordInput.text.length === 0
                     font.family: config.fontFamily || "Inter"
-                    font.pixelSize: 13.5
+                    font.pixelSize: 14
                     font.weight: Font.Medium
                     color: "#8e94a4"
                 }
@@ -321,7 +321,7 @@ Rectangle {
             text: root.errorText
             visible: root.errorText.length > 0
             font.family: config.fontFamily || "Inter"
-            font.pixelSize: 12.5
+            font.pixelSize: 13
             font.weight: Font.DemiBold
             color: "#ff6961"
         }
