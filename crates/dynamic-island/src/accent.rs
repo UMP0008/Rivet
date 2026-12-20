@@ -90,7 +90,7 @@ impl IconAccentCache {
             .unwrap_or_else(|| fallback_palette_rgb(app_name));
 
         let resolved = ResolvedAppIcon { accent_rgb, pixbuf };
-        if self.cache.len() >= 32 {
+        if self.cache.len() >= 256 {
             self.cache.clear();
         }
         self.cache.insert(key, resolved.clone());

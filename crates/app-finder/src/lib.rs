@@ -27,10 +27,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 const FINDER_CSS: &str = include_str!("style.css");
-pub const WINDOW_WIDTH: i32 = 468;
-pub const WINDOW_HEIGHT: i32 = 576;
-const PANEL_WIDTH: i32 = 440;
-const PANEL_HEIGHT: i32 = 540;
+pub const WINDOW_WIDTH: i32 = 416;
+pub const WINDOW_HEIGHT: i32 = 516;
+const PANEL_WIDTH: i32 = 388;
+const PANEL_HEIGHT: i32 = 480;
 const DWELL_LEAVE_RETRACT_MS: u64 = 350;
 const GRID_COLS: usize = 4;
 
@@ -182,7 +182,9 @@ struct FinderRuntime {
     sections: Vec<(&'static str, usize, usize)>,
     selected: usize,
     scroll_y: f64,
+    target_scroll_y: f64,
     max_scroll: f64,
+    scroll_ticking: bool,
     pointer_xy: Option<(f64, f64)>,
     pointer_cursor: bool,
     hit_rects: Vec<(usize, RectF)>,
@@ -199,7 +201,9 @@ impl FinderRuntime {
             sections: Vec::new(),
             selected: 0,
             scroll_y: 0.0,
+            target_scroll_y: 0.0,
             max_scroll: 0.0,
+            scroll_ticking: false,
             pointer_xy: None,
             pointer_cursor: false,
             hit_rects: Vec::new(),
@@ -224,6 +228,7 @@ impl FinderRuntime {
             }
             self.selected = 0;
             self.scroll_y = 0.0;
+            self.target_scroll_y = 0.0;
             return;
         }
 
@@ -281,10 +286,12 @@ impl FinderRuntime {
         if let Some((_, rect)) = self.hit_rects.iter().find(|(i, _)| *i == self.selected) {
             let view_h = (PANEL_HEIGHT - 96) as f64;
             if rect.y < 8.0 {
-                self.scroll_y = (self.scroll_y + rect.y - 12.0).max(0.0);
+                self.target_scroll_y = (self.target_scroll_y + rect.y - 12.0).max(0.0);
+                self.scroll_y = self.target_scroll_y;
             } else if rect.y + rect.h > view_h - 8.0 {
-                self.scroll_y = (self.scroll_y + (rect.y + rect.h - view_h + 12.0))
+                self.target_scroll_y = (self.target_scroll_y + (rect.y + rect.h - view_h + 12.0))
                     .clamp(0.0, self.max_scroll);
+                self.scroll_y = self.target_scroll_y;
             }
         }
     }
@@ -562,16 +569,45 @@ impl AppFinderSurface {
         }
         canvas.add_controller(right_click);
 
-        // Smooth wheel scroll
+        // Smooth 60fps damped wheel scroll (0% CPU when settled)
         let scroll = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
         {
             let rt_s = runtime.clone();
             let canvas_s = canvas.clone();
             scroll.connect_scroll(move |_, _, dy| {
-                let mut rt = rt_s.borrow_mut();
-                rt.scroll_y = (rt.scroll_y + dy * 42.0).clamp(0.0, rt.max_scroll);
-                drop(rt);
-                canvas_s.queue_draw();
+                let start_tick = {
+                    let mut rt = rt_s.borrow_mut();
+                    rt.target_scroll_y = (rt.target_scroll_y + dy * 54.0).clamp(0.0, rt.max_scroll);
+                    if !rt.scroll_ticking {
+                        rt.scroll_ticking = true;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if start_tick {
+                    let rt_t = rt_s.clone();
+                    canvas_s.add_tick_callback(move |area, _| {
+                        let done = {
+                            let mut rt = rt_t.borrow_mut();
+                            let diff = rt.target_scroll_y - rt.scroll_y;
+                            if diff.abs() < 0.4 {
+                                rt.scroll_y = rt.target_scroll_y;
+                                rt.scroll_ticking = false;
+                                true
+                            } else {
+                                rt.scroll_y += diff * 0.28;
+                                false
+                            }
+                        };
+                        area.queue_draw();
+                        if done {
+                            glib::ControlFlow::Break
+                        } else {
+                            glib::ControlFlow::Continue
+                        }
+                    });
+                }
                 glib::Propagation::Stop
             });
         }
@@ -716,6 +752,7 @@ impl AppFinderSurface {
                         rt.state = FinderState::load();
                         rt.query.clear();
                         rt.scroll_y = 0.0;
+                        rt.target_scroll_y = 0.0;
                         rt.selected = 0;
                         rt.rebuild();
                     }
@@ -987,10 +1024,10 @@ fn draw_search_results(cr: &cairo::Context, w: f64, h: f64, rt: &mut FinderRunti
 fn draw_spatial_grid(cr: &cairo::Context, w: f64, h: f64, rt: &mut FinderRuntime) {
     let scrollbar_pad = 8.0;
     let usable_w = (w - scrollbar_pad).max(200.0);
-    let gap_x = 8.0;
-    let gap_y = 8.0;
+    let gap_x = 6.0;
+    let gap_y = 6.0;
     let tile_w = ((usable_w - gap_x * (GRID_COLS as f64 - 1.0)) / GRID_COLS as f64).floor();
-    let tile_h = 90.0;
+    let tile_h = 82.0;
 
     cr.save().ok();
     cr.rectangle(0.0, 0.0, w, h);
@@ -1001,34 +1038,21 @@ fn draw_spatial_grid(cr: &cairo::Context, w: f64, h: f64, rt: &mut FinderRuntime
 
     for (sec_idx, (title, start, count)) in sections.iter().enumerate() {
         if sec_idx > 0 {
-            y += 10.0;
+            y += 8.0;
         }
-        // Subtle section header + right-click hint on first section
-        if y + 22.0 >= -10.0 && y <= h + 10.0 {
+        if y + 20.0 >= -10.0 && y <= h + 10.0 {
             draw_pango_text(
                 cr,
                 title,
-                4.0,
+                6.0,
                 y,
-                usable_w * 0.5,
-                "Inter SemiBold 8.4",
+                usable_w - 12.0,
+                "Inter SemiBold 8.2",
                 pango::Alignment::Left,
-                (0.48, 0.50, 0.56, 0.95),
+                (0.45, 0.47, 0.53, 0.90),
             );
-            if sec_idx == 0 {
-                draw_pango_text(
-                    cr,
-                    "Right-click to pin",
-                    usable_w * 0.5,
-                    y + 0.5,
-                    usable_w * 0.5 - 4.0,
-                    "Inter Medium 7.6",
-                    pango::Alignment::Right,
-                    (0.38, 0.40, 0.46, 0.85),
-                );
-            }
         }
-        y += 22.0;
+        y += 20.0;
 
         let rows = (*count).div_ceil(GRID_COLS);
         for local_i in 0..*count {
@@ -1061,58 +1085,50 @@ fn draw_spatial_grid(cr: &cairo::Context, w: f64, h: f64, rt: &mut FinderRuntime
             let resolved = rt.accent_cache.resolve(&app.name, icon_hint);
             let (ar, ag, ab) = resolved.accent_rgb;
 
-            // Tile surface: pure AMOLED resting, soft app-accent lift on hover/selection
-            rounded_rect_path(cr, tx, ty, tile_w, tile_h, 18.0);
-            if selected {
-                cr.set_source_rgba(ar, ag, ab, 0.16);
-                let _ = cr.fill();
-                rounded_rect_path(cr, tx + 0.5, ty + 0.5, tile_w - 1.0, tile_h - 1.0, 17.5);
-                cr.set_source_rgba(ar, ag, ab, 0.52);
-                cr.set_line_width(1.2);
-                let _ = cr.stroke();
-            } else if hovered {
-                cr.set_source_rgba(1.0, 1.0, 1.0, 0.07);
-                let _ = cr.fill();
-            } else {
-                cr.set_source_rgba(1.0, 1.0, 1.0, 0.03);
+            // Weightless AMOLED design: resting icons sit directly on #000000 with zero box clutter;
+            // only hovered/selected tiles show a clean soft pill highlight.
+            if selected || hovered {
+                rounded_rect_path(cr, tx, ty, tile_w, tile_h, 16.0);
+                if selected {
+                    cr.set_source_rgba(ar, ag, ab, 0.16);
+                } else {
+                    cr.set_source_rgba(1.0, 1.0, 1.0, 0.08);
+                }
                 let _ = cr.fill();
             }
 
-            // Subtle copper pinned dot in top-right of pinned tiles
             if entry.is_fav {
                 cr.set_source_rgba(0.92, 0.58, 0.34, 0.90);
-                cr.arc(tx + tile_w - 11.0, ty + 11.0, 2.6, 0.0, std::f64::consts::TAU);
+                cr.arc(tx + tile_w - 10.0, ty + 10.0, 2.4, 0.0, std::f64::consts::TAU);
                 let _ = cr.fill();
             }
 
-            // Exact pixel-centered icon (`38 px`)
             draw_centered_icon(
                 cr,
                 resolved.pixbuf.as_ref(),
                 &app.name,
                 tx + tile_w * 0.5,
-                ty + 34.0,
-                38.0,
+                ty + 30.0,
+                36.0,
                 resolved.accent_rgb,
             );
 
-            // Crisp centered single-line app name beneath icon
             draw_pango_text(
                 cr,
                 &app.name,
-                tx + 5.0,
-                ty + 62.0,
-                tile_w - 10.0,
+                tx + 4.0,
+                ty + 56.0,
+                tile_w - 8.0,
                 if selected {
-                    "Inter SemiBold 8.2"
+                    "Inter SemiBold 8.0"
                 } else {
-                    "Inter Medium 8.1"
+                    "Inter Medium 7.9"
                 },
                 pango::Alignment::Center,
                 if selected || hovered {
                     (0.98, 0.98, 1.0, 1.0)
                 } else {
-                    (0.80, 0.82, 0.87, 0.92)
+                    (0.76, 0.78, 0.84, 0.90)
                 },
             );
         }
@@ -1124,6 +1140,7 @@ fn draw_spatial_grid(cr: &cairo::Context, w: f64, h: f64, rt: &mut FinderRuntime
     rt.max_scroll = (total_content_h - h + 6.0).max(0.0);
     if rt.scroll_y > rt.max_scroll {
         rt.scroll_y = rt.max_scroll;
+        rt.target_scroll_y = rt.max_scroll;
     }
 
     cr.restore().ok();
