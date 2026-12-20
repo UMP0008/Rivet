@@ -1235,71 +1235,32 @@ fn draw_power_menu_content(
     pointer_xy: Option<(f64, f64)>,
     hits: &mut HitRegions,
 ) {
-    if alpha <= 0.02 || h < 54.0 {
+    if alpha <= 0.02 || h < 44.0 {
         return;
     }
 
-    let pad_x = 18.0;
-    let header_y = y + 12.0;
+    // Single-row sleek monochrome Rivet power bar:
+    // [ Lock ] [ Sleep ] [ Restart ] [ Shut Down ]  (×)
+    let pad_x = 14.0;
+    let pad_top = 12.0;
+    let pad_bot = 14.0;
+    let close_sz = 26.0;
+    let close_gap = 10.0;
+    let gap = 8.0;
 
-    let header_label = match state.power_confirm {
-        Some(PowerAction::Reboot) => "Click Reboot again to confirm",
-        Some(PowerAction::PowerOff) => "Click Shut Down again to confirm",
-        _ => "Power Options",
-    };
-    let header_col = match state.power_confirm {
-        Some(PowerAction::Reboot) => (1.0, 0.72, 0.18, 0.96 * alpha),
-        Some(PowerAction::PowerOff) => (1.0, 0.36, 0.32, 0.96 * alpha),
-        _ => (0.82, 0.84, 0.90, 0.90 * alpha),
-    };
-    draw_pango_text(
-        cr,
-        header_label,
-        x + pad_x,
-        header_y + 2.0,
-        w - pad_x * 2.0 - 30.0,
-        "Inter SemiBold 9.5",
-        pango::Alignment::Left,
-        header_col,
-    );
+    let btn_y = y + pad_top;
+    let btn_h = (h - pad_top - pad_bot).clamp(42.0, 60.0);
+    let actions_w = (w - pad_x * 2.0 - close_sz - close_gap).max(160.0);
+    let btn_w = ((actions_w - gap * 3.0) / 4.0).floor();
 
-    // Dismiss `×` button top-right
-    let close_r = RectF {
-        x: x + w - pad_x - 22.0,
-        y: header_y - 1.0,
-        w: 22.0,
-        h: 22.0,
-    };
-    hits.power_close_btn = Some(close_r);
-    let close_hov = pointer_xy.is_some_and(|(mx, my)| close_r.contains(mx, my));
-    rounded_rect_path(cr, close_r.x, close_r.y, close_r.w, close_r.h, 11.0);
-    cr.set_source_rgba(1.0, 1.0, 1.0, (if close_hov { 0.22 } else { 0.10 }) * alpha);
-    let _ = cr.fill();
-    draw_pango_text(
-        cr,
-        "×",
-        close_r.x,
-        close_r.y + 1.0,
-        close_r.w,
-        "Inter Medium 10.5",
-        pango::Alignment::Center,
-        (0.95, 0.96, 0.99, alpha),
-    );
-
-    // 4 interactive power pills: Lock · Sleep · Reboot · Shut Down
-    let items: [(PowerAction, &str, (f64, f64, f64)); 4] = [
-        (PowerAction::Lock, "Lock", (0.42, 0.68, 1.0)),
-        (PowerAction::Suspend, "Sleep", (0.68, 0.54, 1.0)),
-        (PowerAction::Reboot, "Reboot", (1.0, 0.66, 0.14)),
-        (PowerAction::PowerOff, "Shut Down", (1.0, 0.28, 0.24)),
+    let items: [(PowerAction, &str); 4] = [
+        (PowerAction::Lock, "Lock"),
+        (PowerAction::Suspend, "Sleep"),
+        (PowerAction::Reboot, "Restart"),
+        (PowerAction::PowerOff, "Shut Down"),
     ];
 
-    let gap = 10.0;
-    let btn_y = y + 42.0;
-    let btn_h = (h - 56.0).clamp(44.0, 62.0);
-    let btn_w = ((w - pad_x * 2.0 - gap * 3.0) / 4.0).floor();
-
-    for (idx, (action, label, col)) in items.iter().enumerate() {
+    for (idx, (action, label)) in items.iter().enumerate() {
         let bx = (x + pad_x + idx as f64 * (btn_w + gap)).round();
         let rect = RectF {
             x: bx,
@@ -1310,56 +1271,80 @@ fn draw_power_menu_content(
         hits.power_btns.push((*action, rect));
         let hov = pointer_xy.is_some_and(|(mx, my)| rect.contains(mx, my));
         let armed = state.power_confirm == Some(*action);
+        let is_shutdown = *action == PowerAction::PowerOff;
 
-        rounded_rect_path(cr, bx, btn_y, btn_w, btn_h, 16.0);
-        if armed {
-            cr.set_source_rgba(col.0, col.1, col.2, 0.34 * alpha);
+        rounded_rect_path(cr, bx, btn_y, btn_w, btn_h, 15.0);
+        if armed && is_shutdown {
+            // Matte crimson fill ONLY when armed for Shut Down
+            cr.set_source_rgba(0.79, 0.20, 0.18, 0.96 * alpha);
+        } else if armed {
+            // Solid crisp off-white fill when armed for Restart
+            cr.set_source_rgba(0.95, 0.95, 0.97, 0.96 * alpha);
         } else if hov {
-            cr.set_source_rgba(col.0, col.1, col.2, 0.20 * alpha);
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.14 * alpha);
         } else {
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.08 * alpha);
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.06 * alpha);
         }
         let _ = cr.fill();
 
-        rounded_rect_path(cr, bx + 0.5, btn_y + 0.5, btn_w - 1.0, btn_h - 1.0, 15.5);
-        if armed {
-            cr.set_source_rgba(col.0, col.1, col.2, 0.92 * alpha);
-            cr.set_line_width(1.4);
-        } else if hov {
-            cr.set_source_rgba(col.0, col.1, col.2, 0.55 * alpha);
-            cr.set_line_width(1.1);
+        let (fg_r, fg_g, fg_b, fg_a) = if armed && !is_shutdown {
+            (0.04, 0.04, 0.05, alpha)
+        } else if armed || hov {
+            (0.98, 0.98, 1.0, alpha)
         } else {
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.09 * alpha);
-            cr.set_line_width(1.0);
-        }
-        let _ = cr.stroke();
-
-        // Crisp vector icon centered in upper half
-        let icx = bx + btn_w * 0.5;
-        let icy = btn_y + btn_h * 0.38;
-        let icon_col = if armed || hov {
-            (col.0, col.1, col.2, alpha)
-        } else {
-            (0.94, 0.95, 0.98, 0.92 * alpha)
+            (0.88, 0.89, 0.92, 0.90 * alpha)
         };
-        draw_power_option_icon(cr, *action, icx, icy, icon_col);
 
-        let text = if armed { "Confirm?" } else { *label };
+        let icx = bx + btn_w * 0.5;
+        let icy = btn_y + btn_h * 0.36;
+        draw_power_option_icon(cr, *action, icx, icy, (fg_r, fg_g, fg_b, fg_a));
+
+        let text = if armed { "Confirm" } else { *label };
         draw_pango_text(
             cr,
             text,
-            bx + 4.0,
-            btn_y + btn_h - 21.0,
-            btn_w - 8.0,
-            "Inter SemiBold 8.5",
-            pango::Alignment::Center,
+            bx + 2.0,
+            btn_y + btn_h - 19.5,
+            btn_w - 4.0,
             if armed {
-                (1.0, 1.0, 1.0, alpha)
+                "Inter SemiBold 8.2"
             } else {
-                (0.90, 0.92, 0.96, 0.92 * alpha)
+                "Inter Medium 8.2"
             },
+            pango::Alignment::Center,
+            (fg_r, fg_g, fg_b, if armed || hov { fg_a } else { 0.72 * alpha }),
         );
     }
+
+    // Minimalist circular dismiss button aligned vertically with the power pills
+    let close_r = RectF {
+        x: (x + w - pad_x - close_sz).round(),
+        y: (btn_y + (btn_h - close_sz) * 0.5).round(),
+        w: close_sz,
+        h: close_sz,
+    };
+    hits.power_close_btn = Some(close_r);
+    let close_hov = pointer_xy.is_some_and(|(mx, my)| close_r.contains(mx, my));
+    rounded_rect_path(
+        cr,
+        close_r.x,
+        close_r.y,
+        close_r.w,
+        close_r.h,
+        close_sz * 0.5,
+    );
+    cr.set_source_rgba(1.0, 1.0, 1.0, (if close_hov { 0.16 } else { 0.06 }) * alpha);
+    let _ = cr.fill();
+    draw_pango_text(
+        cr,
+        "×",
+        close_r.x,
+        close_r.y + 3.0,
+        close_r.w,
+        "Inter Medium 11",
+        pango::Alignment::Center,
+        (0.86, 0.87, 0.90, (if close_hov { 1.0 } else { 0.75 }) * alpha),
+    );
 }
 
 fn draw_power_option_icon(

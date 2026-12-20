@@ -510,7 +510,7 @@ pub fn integrated_osd_width(kind: OsdKind) -> f64 {
 
 fn target_notch_size(state: &IslandState) -> (f64, f64) {
     if state.power_menu_open {
-        return (436.0, 118.0);
+        return (412.0, 86.0);
     }
 
     let dots = state.collected_notifications.len();
