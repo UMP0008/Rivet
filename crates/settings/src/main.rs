@@ -589,6 +589,24 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
             ctx_hc.save_and_reload("Contrast saved");
         },
     ));
+    g1.append(&row_sep());
+
+    let dw_row = setting_row(
+        "Desktop Widgets",
+        "Borderless wallpaper widgets (Clock, Weather, Calendar, Music, Notes, System)",
+    );
+    let dw_box = GtkBox::new(Orientation::Horizontal, 8);
+    let dw_tog = Button::with_label("Toggle On/Off");
+    dw_tog.add_css_class("action-btn");
+    dw_tog.connect_clicked(|_| run_rivetctl(&["toggle", "widgets"]));
+    let dw_edit = Button::with_label("Edit / Add Widgets");
+    dw_edit.add_css_class("action-btn");
+    dw_edit.add_css_class("primary");
+    dw_edit.connect_clicked(|_| run_rivetctl(&["open", "widgets"]));
+    dw_box.append(&dw_tog);
+    dw_box.append(&dw_edit);
+    dw_row.append(&dw_box);
+    g1.append(&dw_row);
     page.append(&g1);
 
     // Hyprland Window Chrome

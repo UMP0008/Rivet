@@ -9,6 +9,7 @@ pub enum RegionId {
     Dock,
     SystemControls,
     Overview,
+    DesktopWidgets,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

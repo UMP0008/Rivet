@@ -6,6 +6,7 @@ use rivet_core::config::RivetConfig;
 use rivet_core::fluid::AnchorOrigin;
 use rivet_core::ipc::{IpcRequest, IpcResponse, RegionId};
 use rivet_core::state::ThemeState;
+use rivet_desktop_widgets::DesktopWidgetsSurface;
 use rivet_dock::{DockAction, DockSurface};
 use rivet_dynamic_island::DynamicIslandSurface;
 use rivet_lock_screen::LockScreenSurface;
@@ -46,6 +47,7 @@ struct ShellState {
     system_controls: SystemControlsSurface,
     wallpaper_switcher: WallpaperSwitcherSurface,
     lock_screen: LockScreenSurface,
+    desktop_widgets: DesktopWidgetsSurface,
     touch_ripple: TouchRippleOverlay,
     osk: OnScreenKeyboard,
     overview_cmd_tx: tokio::sync::mpsc::Sender<OverviewAction>,
@@ -75,6 +77,14 @@ fn with_lock(f: impl FnOnce(&LockScreenSurface)) {
     SHELL.with(|cell| {
         if let Some(shell) = cell.borrow().as_ref() {
             f(&shell.lock_screen);
+        }
+    });
+}
+
+fn with_widgets(f: impl FnOnce(&DesktopWidgetsSurface)) {
+    SHELL.with(|cell| {
+        if let Some(shell) = cell.borrow().as_ref() {
+            f(&shell.desktop_widgets);
         }
     });
 }
@@ -214,6 +224,18 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 shell.dynamic_island.clear();
                 IpcResponse::Ok
             }
+            IpcRequest::ToggleRegion(RegionId::DesktopWidgets) => {
+                shell.desktop_widgets.toggle_enabled();
+                IpcResponse::Ok
+            }
+            IpcRequest::OpenRegion(RegionId::DesktopWidgets) => {
+                shell.desktop_widgets.toggle_edit_mode();
+                IpcResponse::Ok
+            }
+            IpcRequest::CloseRegion(RegionId::DesktopWidgets) => {
+                shell.desktop_widgets.toggle_enabled();
+                IpcResponse::Ok
+            }
             IpcRequest::CloseAll => {
                 shell.app_finder.close();
                 shell.dock.close();
@@ -233,6 +255,7 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 shell.system_controls.reload_config(&fresh);
                 shell.wallpaper_switcher.reload_config(&fresh);
                 shell.lock_screen.reload_config(&fresh);
+                shell.desktop_widgets.reload_layout();
                 *shell.config.borrow_mut() = fresh;
                 IpcResponse::Ok
             }
@@ -296,6 +319,7 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                     shell.overview.set_accent_rgb(rgb);
                     shell.system_controls.set_accent_rgb(rgb);
                     shell.lock_screen.set_accent_rgb(rgb);
+                    shell.desktop_widgets.set_accent_rgb(rgb);
                     shell.touch_ripple.set_accent_rgb(rgb);
                 }
                 shell
@@ -640,6 +664,7 @@ fn start_background_services(
                                     with_island(|island| island.on_charging(percent, true));
                                     with_controls(|ctrl| ctrl.set_battery(percent, true));
                                     with_lock(|lock| lock.set_battery(percent, true));
+                                    with_widgets(|dw| dw.set_battery(percent, true));
                                 });
                             }
                             PowerEvent::ChargerDisconnected { percent } => {
@@ -647,6 +672,7 @@ fn start_background_services(
                                     with_island(|island| island.on_charging(percent, false));
                                     with_controls(|ctrl| ctrl.set_battery(percent, false));
                                     with_lock(|lock| lock.set_battery(percent, false));
+                                    with_widgets(|dw| dw.set_battery(percent, false));
                                 });
                             }
                             PowerEvent::BatteryUpdated { percent, charging } => {
@@ -656,6 +682,7 @@ fn start_background_services(
                                     });
                                     with_controls(|ctrl| ctrl.set_battery(percent, charging));
                                     with_lock(|lock| lock.set_battery(percent, charging));
+                                    with_widgets(|dw| dw.set_battery(percent, charging));
                                 });
                             }
                         }
@@ -794,6 +821,7 @@ fn start_background_services(
                                 }
 
                                 let snap_for_lock = snap.clone();
+                                let snap_for_dw = snap.clone();
                                 glib::MainContext::default().invoke(move || {
                                     with_island(|island| {
                                         island.on_media_snapshot(
@@ -809,6 +837,7 @@ fn start_background_services(
                                         }
                                     });
                                     with_lock(|lock| lock.on_media_update(Some(snap_for_lock)));
+                                    with_widgets(|dw| dw.set_media(Some(snap_for_dw)));
                                 });
                             }
                             None => {
@@ -818,6 +847,7 @@ fn start_background_services(
                                 let _ = viz_active_tx.send(false);
                                 glib::MainContext::default().invoke(|| {
                                     with_island(|island| island.on_media_cleared());
+                                    with_widgets(|dw| dw.set_media(None));
                                     with_lock(|lock| lock.on_media_update(None));
                                 });
                             }
@@ -857,8 +887,10 @@ fn start_background_services(
                 spawn_weather_monitor(wx_tx);
                 tokio::spawn(async move {
                     while let Some(snap) = wx_rx.recv().await {
+                        let snap_dw = snap.clone();
                         glib::idle_add_once(move || {
                             with_island(|island| island.set_weather(snap));
+                            with_widgets(|dw| dw.set_weather(snap_dw));
                         });
                     }
                 });
@@ -944,6 +976,7 @@ fn main() -> glib::ExitCode {
         let overview = OverviewSurface::mount(app, config.clone());
         let system_controls = SystemControlsSurface::mount(app, config.clone(), backdrop.clone());
         let lock_screen = LockScreenSurface::new(app);
+        let desktop_widgets = DesktopWidgetsSurface::mount(app);
         let touch_ripple = TouchRippleOverlay::mount(app);
         let osk = OnScreenKeyboard::mount(app);
         dynamic_island.set_clock_style(theme_state.clock_style);
@@ -958,6 +991,7 @@ fn main() -> glib::ExitCode {
             overview.set_accent_rgb(rgb);
             system_controls.set_accent_rgb(rgb);
             lock_screen.set_accent_rgb(rgb);
+            desktop_widgets.set_accent_rgb(rgb);
             touch_ripple.set_accent_rgb(rgb);
         }
 
@@ -971,6 +1005,7 @@ fn main() -> glib::ExitCode {
         let overview_for_accent = overview.clone();
         let controls_for_accent = system_controls.clone();
         let lock_for_accent = lock_screen.clone();
+        let dw_for_accent = desktop_widgets.clone();
         let touch_for_accent = touch_ripple.clone();
         let wallpaper_switcher = WallpaperSwitcherSurface::mount(
             app,
@@ -983,6 +1018,7 @@ fn main() -> glib::ExitCode {
                 overview_for_accent.set_accent_rgb(accent_rgb);
                 controls_for_accent.set_accent_rgb(accent_rgb);
                 lock_for_accent.set_accent_rgb(accent_rgb);
+                dw_for_accent.set_accent_rgb(accent_rgb);
                 lock_for_accent.set_wallpaper(wall_path.as_ref().map(std::path::PathBuf::from));
                 touch_for_accent.set_accent_rgb(accent_rgb);
                 let mut saved = ThemeState::load();
@@ -1014,8 +1050,9 @@ fn main() -> glib::ExitCode {
         dynamic_island.set_media_command_handler(move |cmd| {
             let _ = media_tx_island.try_send(cmd);
         });
+        let media_tx_for_lock = media_cmd_tx.clone();
         lock_screen.set_media_handler(move |cmd| {
-            let _ = media_cmd_tx.try_send(cmd);
+            let _ = media_tx_for_lock.try_send(cmd);
         });
 
         let (dock_action_tx, dock_action_rx) = tokio::sync::mpsc::channel(16);
@@ -1025,6 +1062,11 @@ fn main() -> glib::ExitCode {
 
         let (ctrl_cmd_tx, ctrl_cmd_rx) = tokio::sync::mpsc::channel(16);
         let wallpaper_for_ctrl = wallpaper_switcher.clone();
+        let media_tx_for_dw = media_cmd_tx.clone();
+        desktop_widgets.set_media_command_handler(move |cmd| {
+            let _ = media_tx_for_dw.try_send(cmd);
+        });
+
         let lock_for_ctrl = lock_screen.clone();
         let island_for_power = dynamic_island.clone();
         let osk_for_ctrl = osk.clone();
@@ -1145,6 +1187,7 @@ fn main() -> glib::ExitCode {
                 system_controls,
                 wallpaper_switcher,
                 lock_screen,
+                desktop_widgets,
                 touch_ripple,
                 osk,
                 overview_cmd_tx,
