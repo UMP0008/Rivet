@@ -256,6 +256,10 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 shell.wallpaper_switcher.reload_config(&fresh);
                 shell.lock_screen.reload_config(&fresh);
                 shell.desktop_widgets.reload_layout();
+                rivet_services::theme_sync::sync_system_themes_async(
+                    fresh.theme.clone(),
+                    ThemeState::load().accent_rgb,
+                );
                 *shell.config.borrow_mut() = fresh;
                 IpcResponse::Ok
             }
@@ -321,6 +325,10 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                     shell.lock_screen.set_accent_rgb(rgb);
                     shell.desktop_widgets.set_accent_rgb(rgb);
                     shell.touch_ripple.set_accent_rgb(rgb);
+                    rivet_services::theme_sync::sync_system_themes_async(
+                        shell.config.borrow().theme.clone(),
+                        Some(rgb),
+                    );
                 }
                 shell
                     .lock_screen
@@ -994,6 +1002,10 @@ fn main() -> glib::ExitCode {
             desktop_widgets.set_accent_rgb(rgb);
             touch_ripple.set_accent_rgb(rgb);
         }
+        rivet_services::theme_sync::sync_system_themes_async(
+            config.borrow().theme.clone(),
+            theme_state.accent_rgb,
+        );
 
         dynamic_island.set_clock_style_handler(|style| {
             let mut saved = ThemeState::load();
@@ -1025,6 +1037,10 @@ fn main() -> glib::ExitCode {
                 saved.active_wallpaper = wall_path;
                 saved.accent_rgb = Some(accent_rgb);
                 let _ = saved.save();
+                rivet_services::theme_sync::sync_system_themes_async(
+                    RivetConfig::load().theme,
+                    Some(accent_rgb),
+                );
             },
         );
 

@@ -19,6 +19,12 @@ pub struct ThemeConfig {
     pub font_family: String,
     pub corner_radius: f64,
     pub panel_opacity: f64,
+    pub system_theme_sync: bool,
+    pub sync_gtk: bool,
+    pub sync_qt: bool,
+    pub sync_terminals: bool,
+    pub sync_btop: bool,
+    pub sync_hyprland: bool,
 }
 
 impl Default for ThemeConfig {
@@ -29,6 +35,12 @@ impl Default for ThemeConfig {
             font_family: "Inter".to_string(),
             corner_radius: 16.0,
             panel_opacity: 0.96,
+            system_theme_sync: true,
+            sync_gtk: true,
+            sync_qt: true,
+            sync_terminals: true,
+            sync_btop: true,
+            sync_hyprland: true,
         }
     }
 }

@@ -734,6 +734,115 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
         },
     ));
     page.append(&g2);
+
+    // ── SYSTEM-WIDE THEMING ──
+    page.append(&section_title("System-Wide Theming"));
+    let g3 = group_box();
+
+    let cur_sync = ctx.cfg.borrow().theme.system_theme_sync;
+    let targets_box = GtkBox::new(Orientation::Vertical, 0);
+    targets_box.set_visible(cur_sync);
+
+    let ctx_ms = ctx.clone();
+    let tb_c = targets_box.clone();
+    g3.append(&switch_row(
+        "Auto-Sync System Apps",
+        "Push Rivet's AMOLED palette and live accent to apps whenever wallpaper or accent changes",
+        cur_sync,
+        move |v| {
+            tb_c.set_visible(v);
+            ctx_ms.cfg.borrow_mut().theme.system_theme_sync = v;
+            ctx_ms.save_and_reload(if v {
+                "System-wide theme sync enabled"
+            } else {
+                "System-wide theme sync paused"
+            });
+        },
+    ));
+
+    targets_box.append(&row_sep());
+    let cur_gtk = ctx.cfg.borrow().theme.sync_gtk;
+    let ctx_gtk = ctx.clone();
+    targets_box.append(&switch_row(
+        "GTK3 & GTK4 / libadwaita",
+        "Updates gtk-3.0, gtk-4.0 CSS, settings.ini, and dark portal preference",
+        cur_gtk,
+        move |v| {
+            ctx_gtk.cfg.borrow_mut().theme.sync_gtk = v;
+            ctx_gtk.save_and_reload("GTK theme sync updated");
+        },
+    ));
+
+    targets_box.append(&row_sep());
+    let cur_qt = ctx.cfg.borrow().theme.sync_qt;
+    let ctx_qt = ctx.clone();
+    targets_box.append(&switch_row(
+        "Qt5 / Qt6 & KDE Apps",
+        "Updates qt5ct, qt6ct Fusion AMOLED palette, and kdeglobals",
+        cur_qt,
+        move |v| {
+            ctx_qt.cfg.borrow_mut().theme.sync_qt = v;
+            ctx_qt.save_and_reload("Qt & KDE theme sync updated");
+        },
+    ));
+
+    targets_box.append(&row_sep());
+    let cur_term = ctx.cfg.borrow().theme.sync_terminals;
+    let ctx_term = ctx.clone();
+    targets_box.append(&switch_row(
+        "Kitty & Foot Terminals",
+        "Writes AMOLED terminal palettes and live-reloads open Kitty windows",
+        cur_term,
+        move |v| {
+            ctx_term.cfg.borrow_mut().theme.sync_terminals = v;
+            ctx_term.save_and_reload("Terminal theme sync updated");
+        },
+    ));
+
+    targets_box.append(&row_sep());
+    let cur_btop = ctx.cfg.borrow().theme.sync_btop;
+    let ctx_btop = ctx.clone();
+    targets_box.append(&switch_row(
+        "btop System Monitor",
+        "Generates pure-AMOLED btop theme with active accent meters",
+        cur_btop,
+        move |v| {
+            ctx_btop.cfg.borrow_mut().theme.sync_btop = v;
+            ctx_btop.save_and_reload("btop theme sync updated");
+        },
+    ));
+
+    targets_box.append(&row_sep());
+    let cur_hypr = ctx.cfg.borrow().theme.sync_hyprland;
+    let ctx_hypr = ctx.clone();
+    targets_box.append(&switch_row(
+        "Hyprland Color Variables",
+        "Exports $rivet_accent and surface tokens to ~/.config/hypr/rivet-colors.conf",
+        cur_hypr,
+        move |v| {
+            ctx_hypr.cfg.borrow_mut().theme.sync_hyprland = v;
+            ctx_hypr.save_and_reload("Hyprland colors sync updated");
+        },
+    ));
+
+    targets_box.append(&row_sep());
+    let sync_now_row = setting_row(
+        "Push Palette Now",
+        "Re-generate all enabled system theme files immediately",
+    );
+    let sync_btn = Button::with_label("Sync All Apps");
+    sync_btn.add_css_class("action-btn");
+    sync_btn.add_css_class("primary");
+    sync_btn.set_valign(Align::Center);
+    let ctx_sn = ctx.clone();
+    sync_btn.connect_clicked(move |_| {
+        ctx_sn.save_and_reload("System-wide AMOLED theme synced");
+    });
+    sync_now_row.append(&sync_btn);
+    targets_box.append(&sync_now_row);
+
+    g3.append(&targets_box);
+    page.append(&g3);
     page
 }
 

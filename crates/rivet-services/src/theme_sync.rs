@@ -1,0 +1,580 @@
+//! System-Wide AMOLED Theme Sync engine for Rivet.
+//!
+//! Synchronizes Rivet's pure-AMOLED (`#000000`) tonal palette and live accent color
+//! (wallpaper-extracted or custom) across GTK3, GTK4/libadwaita, Qt5/Qt6/KDE, Kitty,
+//! Foot, btop, and Hyprland using atomic writes and non-blocking live reloads.
+
+use rivet_core::config::{ThemeConfig, parse_hex_rgb};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Calibrated pure-AMOLED palette derived from the active Rivet accent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RivetPalette {
+    pub bg_void: String,
+    pub bg_rail: String,
+    pub bg_surface: String,
+    pub bg_elevated: String,
+    pub fg_primary: String,
+    pub fg_muted: String,
+    pub accent: String,
+    pub accent_hover: String,
+    pub accent_soft: String,
+    pub accent_fg: String,
+    pub accent_rgb: [u8; 3],
+}
+
+/// Summary of which system targets were updated during a sync pass.
+#[derive(Clone, Debug, Default)]
+pub struct ThemeSyncReport {
+    pub synced_targets: Vec<&'static str>,
+    pub errors: Vec<String>,
+}
+
+impl RivetPalette {
+    /// Builds a pure-AMOLED palette from either the wallpaper's extracted RGB or
+    /// the user's custom accent hex depending on `theme_cfg.use_wallpaper_accent`.
+    pub fn resolve(theme_cfg: &ThemeConfig, wallpaper_rgb: Option<[u8; 3]>) -> Self {
+        let rgb = if theme_cfg.use_wallpaper_accent {
+            if let Some([r, g, b]) = wallpaper_rgb {
+                calibrate_wallpaper_accent(r, g, b)
+            } else {
+                hex_to_u8(&theme_cfg.accent_color, [217, 119, 69])
+            }
+        } else {
+            hex_to_u8(&theme_cfg.accent_color, [217, 119, 69])
+        };
+        Self::from_rgb(rgb)
+    }
+
+    pub fn from_rgb([r, g, b]: [u8; 3]) -> Self {
+        let accent = fmt_hex(r, g, b);
+        let hover = lift_rgb([r, g, b], 0.14);
+        let soft = blend_rgb([r, g, b], [15, 15, 20], 0.22);
+        // WCAG relative luminance check for readable foreground on accent
+        let lum = 0.2126 * (r as f64 / 255.0)
+            + 0.7152 * (g as f64 / 255.0)
+            + 0.0722 * (b as f64 / 255.0);
+        let accent_fg = if lum > 0.52 { "#050507" } else { "#ffffff" };
+
+        Self {
+            bg_void: "#000000".to_string(),
+            bg_rail: "#07070a".to_string(),
+            bg_surface: "#0f0f14".to_string(),
+            bg_elevated: "#17171f".to_string(),
+            fg_primary: "#f5f5f8".to_string(),
+            fg_muted: "#9a9ca8".to_string(),
+            accent,
+            accent_hover: fmt_hex(hover[0], hover[1], hover[2]),
+            accent_soft: fmt_hex(soft[0], soft[1], soft[2]),
+            accent_fg: accent_fg.to_string(),
+            accent_rgb: [r, g, b],
+        }
+    }
+}
+
+/// Synchronizes all enabled system targets under `$HOME/.config` atomically.
+pub fn sync_system_themes(
+    theme_cfg: &ThemeConfig,
+    wallpaper_rgb: Option<[u8; 3]>,
+) -> ThemeSyncReport {
+    let mut report = ThemeSyncReport::default();
+    if !theme_cfg.system_theme_sync {
+        return report;
+    }
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        report.errors.push("HOME is not set".to_string());
+        return report;
+    };
+    let config_dir = home.join(".config");
+    let pal = RivetPalette::resolve(theme_cfg, wallpaper_rgb);
+
+    if theme_cfg.sync_gtk {
+        match apply_gtk(&config_dir, &pal, &theme_cfg.font_family) {
+            Ok(()) => report.synced_targets.push("GTK3 & GTK4"),
+            Err(e) => report.errors.push(format!("GTK: {e}")),
+        }
+    }
+    if theme_cfg.sync_qt {
+        match apply_qt_and_kde(&config_dir, &pal, &theme_cfg.font_family) {
+            Ok(()) => report.synced_targets.push("Qt5/Qt6 & KDE"),
+            Err(e) => report.errors.push(format!("Qt/KDE: {e}")),
+        }
+    }
+    if theme_cfg.sync_terminals {
+        match apply_terminals(&config_dir, &pal) {
+            Ok(()) => report.synced_targets.push("Kitty & Foot"),
+            Err(e) => report.errors.push(format!("Terminals: {e}")),
+        }
+    }
+    if theme_cfg.sync_btop {
+        match apply_btop(&config_dir, &pal) {
+            Ok(()) => report.synced_targets.push("btop"),
+            Err(e) => report.errors.push(format!("btop: {e}")),
+        }
+    }
+    if theme_cfg.sync_hyprland {
+        match apply_hyprland_colors(&config_dir, &pal) {
+            Ok(()) => report.synced_targets.push("Hyprland"),
+            Err(e) => report.errors.push(format!("Hyprland: {e}")),
+        }
+    }
+
+    report
+}
+
+/// Runs `sync_system_themes` asynchronously on a detached worker thread so GTK/UI
+/// threads never wait on filesystem or reload commands.
+pub fn sync_system_themes_async(theme_cfg: ThemeConfig, wallpaper_rgb: Option<[u8; 3]>) {
+    std::thread::spawn(move || {
+        let _ = sync_system_themes(&theme_cfg, wallpaper_rgb);
+    });
+}
+
+fn apply_gtk(config_dir: &Path, pal: &RivetPalette, font_family: &str) -> Result<(), String> {
+    let css = render_gtk_css(pal);
+    let font = if font_family.trim().is_empty() {
+        "Inter"
+    } else {
+        font_family.trim()
+    };
+    let settings_ini = format!(
+        "[Settings]\n\
+         gtk-application-prefer-dark-theme=1\n\
+         gtk-theme-name=adw-gtk3-dark\n\
+         gtk-font-name={font} 10\n"
+    );
+
+    for ver in ["gtk-3.0", "gtk-4.0"] {
+        let dir = config_dir.join(ver);
+        atomic_write(&dir.join("gtk.css"), &css)?;
+        atomic_write(&dir.join("settings.ini"), &settings_ini)?;
+    }
+
+    // Best-effort gsettings sync for portals & libadwaita apps
+    let _ = Command::new("gsettings")
+        .args(["set", "org.gnome.desktop.interface", "color-scheme", "prefer-dark"])
+        .status();
+    let _ = Command::new("gsettings")
+        .args(["set", "org.gnome.desktop.interface", "gtk-theme", "adw-gtk3-dark"])
+        .status();
+    Ok(())
+}
+
+pub fn render_gtk_css(pal: &RivetPalette) -> String {
+    format!(
+        "/* Generated automatically by Rivet System-Wide Theming */\n\
+         @define-color accent_color {accent};\n\
+         @define-color accent_bg_color {accent};\n\
+         @define-color accent_fg_color {accent_fg};\n\
+         @define-color window_bg_color {bg_void};\n\
+         @define-color window_fg_color {fg_primary};\n\
+         @define-color view_bg_color {bg_void};\n\
+         @define-color view_fg_color {fg_primary};\n\
+         @define-color headerbar_bg_color {bg_rail};\n\
+         @define-color headerbar_fg_color {fg_primary};\n\
+         @define-color headerbar_border_color transparent;\n\
+         @define-color headerbar_backdrop_color {bg_void};\n\
+         @define-color headerbar_shade_color transparent;\n\
+         @define-color sidebar_bg_color {bg_rail};\n\
+         @define-color sidebar_fg_color {fg_primary};\n\
+         @define-color sidebar_backdrop_color {bg_void};\n\
+         @define-color sidebar_shade_color transparent;\n\
+         @define-color card_bg_color {bg_surface};\n\
+         @define-color card_fg_color {fg_primary};\n\
+         @define-color card_shade_color transparent;\n\
+         @define-color popover_bg_color {bg_surface};\n\
+         @define-color popover_fg_color {fg_primary};\n\
+         @define-color dialog_bg_color {bg_surface};\n\
+         @define-color dialog_fg_color {fg_primary};\n\
+         @define-color shade_color rgba(0, 0, 0, 0.35);\n",
+        accent = pal.accent,
+        accent_fg = pal.accent_fg,
+        bg_void = pal.bg_void,
+        bg_rail = pal.bg_rail,
+        bg_surface = pal.bg_surface,
+        fg_primary = pal.fg_primary,
+    )
+}
+
+fn apply_qt_and_kde(config_dir: &Path, pal: &RivetPalette, font_family: &str) -> Result<(), String> {
+    let qt_scheme = render_qt_color_scheme(pal);
+    let font = if font_family.trim().is_empty() {
+        "Inter"
+    } else {
+        font_family.trim()
+    };
+
+    for qt_dir_name in ["qt5ct", "qt6ct"] {
+        let base = config_dir.join(qt_dir_name);
+        let scheme_path = base.join("colors").join("rivet-amoled.conf");
+        atomic_write(&scheme_path, &qt_scheme)?;
+        let conf = format!(
+            "# Generated automatically by Rivet System-Wide Theming\n\
+             [Appearance]\n\
+             style=Fusion\n\
+             icon_theme=breeze\n\
+             custom_palette=true\n\
+             color_scheme_path={}\n\
+             standard_dialogs=default\n\n\
+             [Fonts]\n\
+             general=\"{font},10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1\"\n",
+            scheme_path.display()
+        );
+        atomic_write(&base.join(format!("{qt_dir_name}.conf")), &conf)?;
+    }
+
+    let kde = render_kdeglobals(pal);
+    atomic_write(&config_dir.join("kdeglobals"), &kde)?;
+    Ok(())
+}
+
+pub fn render_qt_color_scheme(pal: &RivetPalette) -> String {
+    let active = format!(
+        "#ff{fg}, #ff{surf}, #ff{elev}, #ff{elev}, #ff{void}, #ff{rail}, #ff{fg}, #ff{fg}, \
+         #ff{fg}, #ff{void}, #ff{void}, #ff{void}, #ff{acc}, #ff{acc_fg}, #ff{acc}, #ff{acc_h}, \
+         #ff{rail}, #ff{fg}, #ff{surf}, #ff{fg}, #80{muted}",
+        fg = strip_hash(&pal.fg_primary),
+        surf = strip_hash(&pal.bg_surface),
+        elev = strip_hash(&pal.bg_elevated),
+        void = strip_hash(&pal.bg_void),
+        rail = strip_hash(&pal.bg_rail),
+        acc = strip_hash(&pal.accent),
+        acc_fg = strip_hash(&pal.accent_fg),
+        acc_h = strip_hash(&pal.accent_hover),
+        muted = strip_hash(&pal.fg_muted),
+    );
+    let disabled = format!(
+        "#ff{muted}, #ff{surf}, #ff{elev}, #ff{elev}, #ff{void}, #ff{rail}, #ff{muted}, #ff{muted}, \
+         #ff{muted}, #ff{void}, #ff{void}, #ff{void}, #ff{elev}, #ff{muted}, #ff{acc}, #ff{acc_h}, \
+         #ff{rail}, #ff{muted}, #ff{surf}, #ff{muted}, #80{muted}",
+        surf = strip_hash(&pal.bg_surface),
+        elev = strip_hash(&pal.bg_elevated),
+        void = strip_hash(&pal.bg_void),
+        rail = strip_hash(&pal.bg_rail),
+        acc = strip_hash(&pal.accent),
+        acc_h = strip_hash(&pal.accent_hover),
+        muted = strip_hash(&pal.fg_muted),
+    );
+    format!(
+        "[ColorScheme]\n\
+         active_colors={active}\n\
+         disabled_colors={disabled}\n\
+         inactive_colors={active}\n"
+    )
+}
+
+fn render_kdeglobals(pal: &RivetPalette) -> String {
+    let [ar, ag, ab] = pal.accent_rgb;
+    format!(
+        "# Generated automatically by Rivet System-Wide Theming\n\
+         [General]\n\
+         ColorScheme=RivetAMOLED\n\
+         AccentColor={ar},{ag},{ab}\n\n\
+         [Colors:Window]\n\
+         BackgroundNormal=0,0,0\n\
+         BackgroundAlternate=7,7,10\n\
+         ForegroundNormal=245,245,248\n\
+         ForegroundInactive=154,156,168\n\
+         DecorationFocus={ar},{ag},{ab}\n\
+         DecorationHover={ar},{ag},{ab}\n\n\
+         [Colors:View]\n\
+         BackgroundNormal=0,0,0\n\
+         BackgroundAlternate=15,15,20\n\
+         ForegroundNormal=245,245,248\n\
+         ForegroundInactive=154,156,168\n\
+         DecorationFocus={ar},{ag},{ab}\n\
+         DecorationHover={ar},{ag},{ab}\n\n\
+         [Colors:Selection]\n\
+         BackgroundNormal={ar},{ag},{ab}\n\
+         ForegroundNormal=5,5,7\n\n\
+         [Colors:Button]\n\
+         BackgroundNormal=15,15,20\n\
+         BackgroundAlternate=23,23,31\n\
+         ForegroundNormal=245,245,248\n\
+         DecorationFocus={ar},{ag},{ab}\n\
+         DecorationHover={ar},{ag},{ab}\n"
+    )
+}
+
+fn apply_terminals(config_dir: &Path, pal: &RivetPalette) -> Result<(), String> {
+    // 1. Kitty
+    let kitty_dir = config_dir.join("kitty");
+    let kitty_theme = format!(
+        "# Generated automatically by Rivet System-Wide Theming\n\
+         foreground              {fg}\n\
+         background              {bg}\n\
+         selection_foreground    {acc_fg}\n\
+         selection_background    {acc}\n\
+         cursor                  {acc}\n\
+         cursor_text_color       {acc_fg}\n\
+         url_color               {acc}\n\
+         active_tab_foreground   {acc_fg}\n\
+         active_tab_background   {acc}\n\
+         inactive_tab_foreground {muted}\n\
+         inactive_tab_background {rail}\n\
+         tab_bar_background      {bg}\n\
+         active_border_color     {acc}\n\
+         inactive_border_color   {elev}\n\
+         color0  #0a0a0f\n\
+         color8  #3a3c4a\n\
+         color1  #e06c75\n\
+         color9  #f08089\n\
+         color2  #6fa88d\n\
+         color10 #84bfa3\n\
+         color3  #d9a66b\n\
+         color11 #ebbc83\n\
+         color4  {acc}\n\
+         color12 {acc_h}\n\
+         color5  #9a89c9\n\
+         color13 #b2a3de\n\
+         color6  #6aaeb8\n\
+         color14 #84c5cf\n\
+         color7  #d4d6e0\n\
+         color15 #f5f5f8\n",
+        fg = pal.fg_primary,
+        bg = pal.bg_void,
+        acc = pal.accent,
+        acc_h = pal.accent_hover,
+        acc_fg = pal.accent_fg,
+        muted = pal.fg_muted,
+        rail = pal.bg_rail,
+        elev = pal.bg_elevated,
+    );
+    atomic_write(&kitty_dir.join("rivet-theme.conf"), &kitty_theme)?;
+
+    let kitty_conf = kitty_dir.join("kitty.conf");
+    let existing = fs::read_to_string(&kitty_conf).unwrap_or_default();
+    if !existing.contains("include rivet-theme.conf") {
+        let updated = if existing.is_empty() {
+            "include rivet-theme.conf\n".to_string()
+        } else {
+            format!("{}\ninclude rivet-theme.conf\n", existing.trim_end())
+        };
+        atomic_write(&kitty_conf, &updated)?;
+    }
+    // Live-reload any open Kitty terminal instances
+    let _ = Command::new("pkill").args(["-USR1", "-x", "kitty"]).status();
+
+    // 2. Foot
+    let foot_dir = config_dir.join("foot");
+    let foot_theme = format!(
+        "# Generated automatically by Rivet System-Wide Theming\n\
+         [colors]\n\
+         background={bg}\n\
+         foreground={fg}\n\
+         selection-foreground={acc_fg}\n\
+         selection-background={acc}\n\
+         regular0=0a0a0f\n\
+         regular1=e06c75\n\
+         regular2=6fa88d\n\
+         regular3=d9a66b\n\
+         regular4={acc}\n\
+         regular5=9a89c9\n\
+         regular6=6aaeb8\n\
+         regular7=d4d6e0\n\
+         bright0=3a3c4a\n\
+         bright1=f08089\n\
+         bright2=84bfa3\n\
+         bright3=ebbc83\n\
+         bright4={acc_h}\n\
+         bright5=b2a3de\n\
+         bright6=84c5cf\n\
+         bright7=f5f5f8\n",
+        bg = strip_hash(&pal.bg_void),
+        fg = strip_hash(&pal.fg_primary),
+        acc = strip_hash(&pal.accent),
+        acc_h = strip_hash(&pal.accent_hover),
+        acc_fg = strip_hash(&pal.accent_fg),
+    );
+    atomic_write(&foot_dir.join("rivet-theme.ini"), &foot_theme)?;
+
+    Ok(())
+}
+
+fn apply_btop(config_dir: &Path, pal: &RivetPalette) -> Result<(), String> {
+    let btop_theme = format!(
+        "# Generated automatically by Rivet System-Wide Theming\n\
+         theme[main_bg]=\"{bg}\"\n\
+         theme[main_fg]=\"{fg}\"\n\
+         theme[title]=\"{fg}\"\n\
+         theme[hi_fg]=\"{acc}\"\n\
+         theme[selected_bg]=\"{acc_soft}\"\n\
+         theme[selected_fg]=\"{acc}\"\n\
+         theme[inactive_fg]=\"{muted}\"\n\
+         theme[proc_misc]=\"{acc}\"\n\
+         theme[cpu_box]=\"{elev}\"\n\
+         theme[mem_box]=\"{elev}\"\n\
+         theme[net_box]=\"{elev}\"\n\
+         theme[proc_box]=\"{elev}\"\n\
+         theme[div_line]=\"{elev}\"\n\
+         theme[temp_start]=\"#6fa88d\"\n\
+         theme[temp_mid]=\"{acc}\"\n\
+         theme[temp_end]=\"#e06c75\"\n\
+         theme[cpu_start]=\"{acc_soft}\"\n\
+         theme[cpu_mid]=\"{acc}\"\n\
+         theme[cpu_end]=\"{acc_h}\"\n\
+         theme[free_start]=\"#6fa88d\"\n\
+         theme[free_mid]=\"#6fa88d\"\n\
+         theme[free_end]=\"#84bfa3\"\n\
+         theme[cached_start]=\"{acc}\"\n\
+         theme[cached_mid]=\"{acc}\"\n\
+         theme[cached_end]=\"{acc_h}\"\n\
+         theme[available_start]=\"{acc}\"\n\
+         theme[available_mid]=\"{acc}\"\n\
+         theme[available_end]=\"{acc_h}\"\n\
+         theme[used_start]=\"{acc}\"\n\
+         theme[used_mid]=\"{acc_h}\"\n\
+         theme[used_end]=\"#e06c75\"\n",
+        bg = pal.bg_void,
+        fg = pal.fg_primary,
+        acc = pal.accent,
+        acc_h = pal.accent_hover,
+        acc_soft = pal.accent_soft,
+        muted = pal.fg_muted,
+        elev = pal.bg_elevated,
+    );
+    atomic_write(&config_dir.join("btop/themes/rivet.theme"), &btop_theme)
+}
+
+fn apply_hyprland_colors(config_dir: &Path, pal: &RivetPalette) -> Result<(), String> {
+    let hypr_colors = format!(
+        "# Generated automatically by Rivet System-Wide Theming\n\
+         $rivet_bg = rgb({bg})\n\
+         $rivet_surface = rgb({surf})\n\
+         $rivet_fg = rgb({fg})\n\
+         $rivet_accent = rgb({acc})\n\
+         $rivet_accent_hover = rgb({acc_h})\n",
+        bg = strip_hash(&pal.bg_void),
+        surf = strip_hash(&pal.bg_surface),
+        fg = strip_hash(&pal.fg_primary),
+        acc = strip_hash(&pal.accent),
+        acc_h = strip_hash(&pal.accent_hover),
+    );
+    atomic_write(&config_dir.join("hypr/rivet-colors.conf"), &hypr_colors)
+}
+
+fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp = path.with_extension("rivet.tmp");
+    fs::write(&tmp, content).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn strip_hash(hex: &str) -> &str {
+    hex.strip_prefix('#').unwrap_or(hex)
+}
+
+fn fmt_hex(r: u8, g: u8, b: u8) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+fn hex_to_u8(hex: &str, fallback: [u8; 3]) -> [u8; 3] {
+    let (r, g, b) = parse_hex_rgb(
+        hex,
+        (
+            fallback[0] as f64 / 255.0,
+            fallback[1] as f64 / 255.0,
+            fallback[2] as f64 / 255.0,
+        ),
+    );
+    [
+        (r * 255.0).round() as u8,
+        (g * 255.0).round() as u8,
+        (b * 255.0).round() as u8,
+    ]
+}
+
+fn blend_rgb(a: [u8; 3], b: [u8; 3], t: f64) -> [u8; 3] {
+    let mix = |x: u8, y: u8| ((x as f64 * t + y as f64 * (1.0 - t)).round()).clamp(0.0, 255.0) as u8;
+    [mix(a[0], b[0]), mix(a[1], b[1]), mix(a[2], b[2])]
+}
+
+fn lift_rgb(c: [u8; 3], amount: f64) -> [u8; 3] {
+    let lift = |v: u8| ((v as f64 + (255.0 - v as f64) * amount).round()).clamp(0.0, 255.0) as u8;
+    [lift(c[0]), lift(c[1]), lift(c[2])]
+}
+
+/// Hue-preserving HSL calibration matching Rivet's UI surfaces (never washes crimson to salmon).
+pub fn calibrate_wallpaper_accent(r: u8, g: u8, b: u8) -> [u8; 3] {
+    let rf = r as f64 / 255.0;
+    let gf = g as f64 / 255.0;
+    let bf = b as f64 / 255.0;
+    let max = rf.max(gf).max(bf);
+    let min = rf.min(gf).min(bf);
+    let delta = max - min;
+    let l = (max + min) * 0.5;
+    if delta < 0.04 {
+        return [184, 186, 198];
+    }
+    let s = delta / (1.0 - (2.0 * l - 1.0).abs()).max(1e-6);
+    let mut h = if (max - rf).abs() < 1e-6 {
+        ((gf - bf) / delta) % 6.0
+    } else if (max - gf).abs() < 1e-6 {
+        (bf - rf) / delta + 2.0
+    } else {
+        (rf - gf) / delta + 4.0
+    };
+    if h < 0.0 {
+        h += 6.0;
+    }
+    let target_s = (s * 1.35).clamp(0.54, 0.84);
+    let target_l = l.clamp(0.46, 0.62);
+    let (rr, gg, bb) = hsl_to_rgb(h * 60.0, target_s, target_l);
+    [
+        (rr * 255.0).round() as u8,
+        (gg * 255.0).round() as u8,
+        (bb * 255.0).round() as u8,
+    ]
+}
+
+fn hsl_to_rgb(h_deg: f64, s: f64, l: f64) -> (f64, f64, f64) {
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h_deg / 60.0) % 2.0 - 1.0).abs());
+    let m = l - c * 0.5;
+    let (r1, g1, b1) = match h_deg as u32 {
+        0..=59 => (c, x, 0.0),
+        60..=119 => (x, c, 0.0),
+        120..=179 => (0.0, c, x),
+        180..=239 => (0.0, x, c),
+        240..=299 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    (
+        (r1 + m).clamp(0.0, 1.0),
+        (g1 + m).clamp(0.0, 1.0),
+        (b1 + m).clamp(0.0, 1.0),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn palette_preserves_amoled_void_and_readable_accent_fg() {
+        let bright = RivetPalette::from_rgb([240, 220, 120]);
+        assert_eq!(bright.bg_void, "#000000");
+        assert_eq!(bright.accent_fg, "#050507");
+
+        let deep = RivetPalette::from_rgb([160, 40, 50]);
+        assert_eq!(deep.bg_void, "#000000");
+        assert_eq!(deep.accent_fg, "#ffffff");
+    }
+
+    #[test]
+    fn gtk_and_qt_renderers_contain_accent_and_void_bg() {
+        let pal = RivetPalette::from_rgb([217, 119, 69]);
+        let gtk = render_gtk_css(&pal);
+        assert!(gtk.contains("@define-color accent_color #d97745;"));
+        assert!(gtk.contains("@define-color window_bg_color #000000;"));
+
+        let qt = render_qt_color_scheme(&pal);
+        assert!(qt.contains("[ColorScheme]"));
+        assert!(qt.contains("#ffd97745"));
+    }
+}
