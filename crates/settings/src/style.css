@@ -1,0 +1,75 @@
+window.rivet-settings-win {
+    background-color: #000000;
+    color: #f3f4f8;
+    font-family: "Inter", sans-serif;
+}
+
+.settings-title {
+    font-size: 20px;
+    font-weight: 700;
+    color: #f7f8fc;
+}
+
+.settings-sub {
+    font-size: 12.5px;
+    color: #7c808c;
+}
+
+.settings-section {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.7px;
+    color: #7c808c;
+    margin-top: 10px;
+}
+
+.settings-card {
+    background-color: #0e0e11;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 18px;
+    padding: 14px 16px;
+}
+
+.settings-row-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: #f3f4f8;
+}
+
+.settings-row-desc {
+    font-size: 11.5px;
+    color: #7c808c;
+}
+
+button.settings-pill {
+    min-height: 32px;
+    padding: 4px 14px;
+    border-radius: 16px;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    background-color: #17171b;
+    color: #cfd3de;
+    font-size: 12px;
+    font-weight: 600;
+    box-shadow: none;
+}
+
+button.settings-pill:hover {
+    background-color: #222228;
+    color: #ffffff;
+}
+
+button.settings-pill.active {
+    background-color: #f2f3f7;
+    color: #000000;
+    border-color: #f2f3f7;
+}
+
+.settings-kbd {
+    background-color: #19191e;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 8px;
+    padding: 3px 9px;
+    font-family: "JetBrains Mono", monospace;
+    font-size: 11px;
+    color: #e2e4ec;
+}

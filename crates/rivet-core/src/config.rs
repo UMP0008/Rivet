@@ -63,6 +63,21 @@ impl RivetConfig {
         }
         cfg
     }
+
+    /// Atomically persists the configuration to `~/.config/rivet/config.toml`.
+    pub fn save(&self) -> Result<(), String> {
+        let Some(path) = default_config_path() else {
+            return Err("could not determine config path".to_string());
+        };
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let body = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
+        let tmp = path.with_extension("toml.tmp");
+        fs::write(&tmp, body).map_err(|e| e.to_string())?;
+        fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+        Ok(())
+    }
 }
 
 pub fn default_config_path() -> Option<PathBuf> {

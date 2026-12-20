@@ -852,6 +852,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rivet-settings"
+version = "0.1.0"
+dependencies = [
+ "gtk4",
+ "rivet-core",
+]
+
+[[package]]
 name = "rivet-shell"
 version = "0.1.0"
 dependencies = [

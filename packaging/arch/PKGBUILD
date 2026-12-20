@@ -1,0 +1,26 @@
+# Maintainer: UMP0008 <mrperfecto9000@gmail.com>
+pkgname=rivet-git
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Custom AMOLED Wayland desktop shell in Rust for Hyprland"
+arch=('x86_64' 'aarch64')
+url="https://github.com/UMP0008/Rivet"
+license=('MIT')
+depends=('gtk4' 'gtk4-layer-shell' 'pam' 'pango' 'cairo' 'hyprland')
+makedepends=('cargo' 'git')
+source=("git+${url}.git")
+sha256sums=('SKIP')
+
+build() {
+    cd "$srcdir/Rivet"
+    cargo build --release --locked --bin rivet-shell --bin rivetctl --bin rivet-settings
+}
+
+package() {
+    cd "$srcdir/Rivet"
+    install -Dm755 target/release/rivet-shell "$pkgdir/usr/bin/rivet-shell"
+    install -Dm755 target/release/rivetctl "$pkgdir/usr/bin/rivetctl"
+    install -Dm755 target/release/rivet-settings "$pkgdir/usr/bin/rivet-settings"
+    install -Dm644 assets/rivet-logo.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/rivet.png"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
