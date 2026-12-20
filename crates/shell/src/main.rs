@@ -13,6 +13,7 @@ use rivet_dock::{DockAction, DockSurface};
 use rivet_dynamic_island::DynamicIslandSurface;
 use rivet_lock_screen::LockScreenSurface;
 use rivet_overview::{OverviewAction, OverviewSurface};
+use rivet_screenshot::{ScreenshotEvent, ScreenshotOverlay};
 use rivet_system_controls::SystemControlsSurface;
 use rivet_wallpaper_switcher::WallpaperSwitcherSurface;
 use rivet_services::audio_viz::spawn_audio_visualizer;
@@ -51,6 +52,7 @@ struct ShellState {
     lock_screen: LockScreenSurface,
     desktop_widgets: DesktopWidgetsSurface,
     welcome: welcome::WelcomeSurface,
+    screenshot: ScreenshotOverlay,
     touch_ripple: TouchRippleOverlay,
     osk: OnScreenKeyboard,
     overview_cmd_tx: tokio::sync::mpsc::Sender<OverviewAction>,
@@ -141,6 +143,9 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 }
                 if shell.welcome.is_open() {
                     visible_regions.push(RegionId::Welcome);
+                }
+                if shell.screenshot.is_open() {
+                    visible_regions.push(RegionId::Screenshot);
                 }
                 IpcResponse::Status { visible_regions }
             }
@@ -254,6 +259,32 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 shell.welcome.close();
                 IpcResponse::Ok
             }
+            IpcRequest::ToggleRegion(RegionId::Screenshot) => {
+                if shell.screenshot.is_open() {
+                    shell.screenshot.close();
+                } else {
+                    shell.app_finder.close();
+                    shell.dock.close();
+                    shell.overview.close();
+                    shell.system_controls.close();
+                    shell.wallpaper_switcher.close();
+                    shell.screenshot.open();
+                }
+                IpcResponse::Ok
+            }
+            IpcRequest::OpenRegion(RegionId::Screenshot) => {
+                shell.app_finder.close();
+                shell.dock.close();
+                shell.overview.close();
+                shell.system_controls.close();
+                shell.wallpaper_switcher.close();
+                shell.screenshot.open();
+                IpcResponse::Ok
+            }
+            IpcRequest::CloseRegion(RegionId::Screenshot) => {
+                shell.screenshot.close();
+                IpcResponse::Ok
+            }
             IpcRequest::CloseAll => {
                 shell.app_finder.close();
                 shell.dock.close();
@@ -261,6 +292,7 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 shell.system_controls.close();
                 shell.wallpaper_switcher.close();
                 shell.welcome.close();
+                shell.screenshot.close();
                 shell.dynamic_island.clear();
                 IpcResponse::Ok
             }
@@ -343,6 +375,7 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                     shell.system_controls.set_accent_rgb(rgb);
                     shell.lock_screen.set_accent_rgb(rgb);
                     shell.desktop_widgets.set_accent_rgb(rgb);
+                    shell.screenshot.set_accent((rgb[0], rgb[1], rgb[2]));
                     shell.touch_ripple.set_accent_rgb(rgb);
                     rivet_services::theme_sync::sync_system_themes_async(
                         shell.config.borrow().theme.clone(),
@@ -1134,6 +1167,17 @@ fn main() -> glib::ExitCode {
                 lock_for_ctrl.lock();
                 return;
             }
+            if matches!(cmd, SystemControlCommand::TakeScreenshot) {
+                SHELL.with(|cell| {
+                    if let Some(shell) = cell.borrow().as_ref() {
+                        shell.system_controls.close();
+                        shell.app_finder.close();
+                        shell.overview.close();
+                        shell.screenshot.open();
+                    }
+                });
+                return;
+            }
             let _ = ctrl_tx_for_ctrl.try_send(cmd);
         });
         let lock_for_island = lock_screen.clone();
@@ -1219,6 +1263,70 @@ fn main() -> glib::ExitCode {
             });
         }
 
+        let initial_shot_accent = ThemeState::load()
+            .accent_rgb
+            .map(|c| (c[0], c[1], c[2]))
+            .unwrap_or((124, 156, 255));
+        let island_for_shot = dynamic_island.clone();
+        let screenshot = ScreenshotOverlay::new(app, initial_shot_accent, move |ev| match ev {
+            ScreenshotEvent::Copied { width, height } => {
+                island_for_shot.on_notification(
+                    "Rivet Capture".into(),
+                    "Rivet Capture".into(),
+                    "Screenshot Copied".into(),
+                    format!("{width} × {height} copied to clipboard"),
+                );
+            }
+            ScreenshotEvent::Saved {
+                path,
+                width,
+                height,
+            } => {
+                let name = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("screenshot.png");
+                island_for_shot.on_notification(
+                    "Rivet Capture".into(),
+                    "Rivet Capture".into(),
+                    "Screenshot Saved".into(),
+                    format!("{name} ({width} × {height})"),
+                );
+            }
+            ScreenshotEvent::CopiedAndSaved {
+                path,
+                width,
+                height,
+            } => {
+                let name = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("screenshot.png");
+                island_for_shot.on_notification(
+                    "Rivet Capture".into(),
+                    "Rivet Capture".into(),
+                    "Copied & Saved".into(),
+                    format!("{name} ({width} × {height})"),
+                );
+            }
+            ScreenshotEvent::Countdown { seconds } => {
+                island_for_shot.on_notification(
+                    "Rivet Capture".into(),
+                    "Rivet Capture".into(),
+                    format!("Capturing in {seconds}s"),
+                    "Get your screen ready…".into(),
+                );
+            }
+            ScreenshotEvent::Error(msg) => {
+                island_for_shot.on_notification(
+                    "Rivet Capture".into(),
+                    "Rivet Capture".into(),
+                    "Screenshot Failed".into(),
+                    msg,
+                );
+            }
+        });
+
         SHELL.with(|cell| {
             *cell.borrow_mut() = Some(ShellState {
                 app: app.clone(),
@@ -1232,6 +1340,7 @@ fn main() -> glib::ExitCode {
                 lock_screen,
                 desktop_widgets,
                 welcome,
+                screenshot,
                 touch_ripple,
                 osk,
                 overview_cmd_tx,

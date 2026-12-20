@@ -853,6 +853,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rivet-screenshot"
+version = "0.1.0"
+dependencies = [
+ "gtk4",
+ "gtk4-layer-shell",
+ "pangocairo",
+ "rivet-core",
+ "rivet-services",
+ "tokio",
+]
+
+[[package]]
 name = "rivet-services"
 version = "0.1.0"
 dependencies = [
@@ -870,6 +882,7 @@ version = "0.1.0"
 dependencies = [
  "gtk4",
  "rivet-core",
+ "rivet-desktop-widgets",
  "serde_json",
 ]
 
@@ -878,6 +891,7 @@ name = "rivet-shell"
 version = "0.1.0"
 dependencies = [
  "gtk4",
+ "gtk4-layer-shell",
  "rivet-app-finder",
  "rivet-core",
  "rivet-desktop-widgets",
@@ -885,6 +899,7 @@ dependencies = [
  "rivet-dynamic-island",
  "rivet-lock-screen",
  "rivet-overview",
+ "rivet-screenshot",
  "rivet-services",
  "rivet-system-controls",
  "rivet-ui",

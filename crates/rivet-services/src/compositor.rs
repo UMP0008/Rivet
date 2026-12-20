@@ -23,6 +23,17 @@ impl WindowInfo {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowRect {
+    pub address: String,
+    pub class: String,
+    pub title: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkspaceInfo {
     pub id: i32,
     pub name: String,
@@ -116,6 +127,10 @@ struct RawClient {
     floating: bool,
     #[serde(default)]
     fullscreen: i32,
+    #[serde(default)]
+    at: [i32; 2],
+    #[serde(default)]
+    size: [i32; 2],
 }
 
 pub fn parse_hyprland_clients_json(raw: &str) -> Vec<WindowInfo> {
@@ -192,6 +207,30 @@ impl HyprlandBackend {
         let mut buf = Vec::with_capacity(4096);
         stream.read_to_end(&mut buf).await.ok()?;
         String::from_utf8(buf).ok()
+    }
+
+    /// Returns mapped window bounding rectangles on the active workspace, ordered
+    /// front-to-back by Hyprland's `focusHistoryID` so hover hit-testing picks the
+    /// topmost window.
+    pub async fn query_active_workspace_window_rects(&self) -> Vec<WindowRect> {
+        let (active_ws, mut clients) = tokio::join!(
+            self.query_active_workspace_id(),
+            self.query_raw_clients(),
+        );
+        clients.retain(|c| c.workspace.id == active_ws && c.size[0] > 0 && c.size[1] > 0);
+        clients.sort_by_key(|c| c.focus_history_id);
+        clients
+            .into_iter()
+            .map(|c| WindowRect {
+                address: c.address,
+                class: c.class,
+                title: c.title,
+                x: c.at[0],
+                y: c.at[1],
+                width: c.size[0],
+                height: c.size[1],
+            })
+            .collect()
     }
 
     pub async fn query_clients(&self) -> Vec<WindowInfo> {
