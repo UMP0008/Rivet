@@ -73,14 +73,18 @@ pub fn parse_hyprland_event_line(line: &str) -> Option<CompositorEvent> {
         | "windowtitle"
         | "windowtitlev2"
         | "movewindow"
-        | "movewindowv2" => Some(CompositorEvent::WindowsChanged),
+        | "movewindowv2"
+        | "fullscreen"
+        | "changefloatingmode" => Some(CompositorEvent::WindowsChanged),
         _ => None,
     }
 }
 
 #[derive(Deserialize)]
 struct RawWorkspace {
+    #[serde(default)]
     id: i32,
+    #[serde(default)]
     name: String,
 }
 
@@ -122,7 +126,9 @@ pub fn parse_hyprland_clients_json(raw: &str) -> Vec<WindowInfo> {
 
 #[derive(Deserialize)]
 struct RawWorkspaceEntry {
+    #[serde(default)]
     id: i32,
+    #[serde(default)]
     name: String,
     #[serde(default)]
     windows: usize,
@@ -184,6 +190,9 @@ impl HyprlandBackend {
     pub async fn focus_window(&self, address: &str) {
         let cmd = format!(r#"dispatch hl.dsp.focus({{ window = "address:{address}" }})"#);
         let _ = self.send_cmd(&cmd).await;
+        let _ = self
+            .send_cmd("dispatch hl.dsp.window.bring_to_top()")
+            .await;
     }
 
     /// Moves a window cleanly to `special:minimized` without switching the active workspace.
@@ -385,11 +394,12 @@ mod tests {
     fn parses_hyprland_clients_json_and_filters_unmapped() {
         let raw = r#"[
             {"address":"0x1","mapped":true,"class":"kitty","title":"zsh","workspace":{"id":1,"name":"1"},"focusHistoryID":0},
-            {"address":"0x2","mapped":false,"class":"hidden","title":"x","workspace":{"id":1,"name":"1"},"focusHistoryID":2}
+            {"address":"0x2","mapped":false,"class":"hidden","title":"x","workspace":{"id":1,"name":"1"},"focusHistoryID":2},
+            {"address":"0x3","mapped":true,"class":"Brave-origin","title":"Tab","workspace":{"address":"special:minimized","type":"special","name":"special:minimized"},"focusHistoryID":1}
         ]"#;
         let wins = parse_hyprland_clients_json(raw);
-        assert_eq!(wins.len(), 1);
+        assert_eq!(wins.len(), 2);
         assert_eq!(wins[0].class, "kitty");
-        assert_eq!(wins[0].focus_history_id, 0);
+        assert!(wins[1].is_minimized());
     }
 }
