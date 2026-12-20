@@ -2,24 +2,52 @@
     background-color: transparent;
 }
 
-.finder-search {
-    min-height: 42px;
-    border-radius: 10px;
-    padding: 0 12px;
-    background-color: #111111;
-    color: #f2f2f2;
-    border: none;
-    box-shadow: none;
-    font-size: 14px;
-    font-weight: 500;
-    caret-color: #f2f2f2;
+.finder-search-wrap {
+    min-height: 46px;
+    border-radius: 23px;
+    padding: 0 14px;
+    background-color: #121215;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    transition: background-color 140ms ease, border-color 160ms ease;
 }
 
-.finder-search:focus {
-    background-color: #171717;
+.finder-search-wrap:focus-within {
+    background-color: #17171b;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+}
+
+.finder-search-icon {
+    color: #7c808c;
+    opacity: 0.85;
+}
+
+.finder-search {
+    min-height: 44px;
+    padding: 0 4px;
+    background-color: transparent;
+    color: #f5f6fa;
     border: none;
     box-shadow: none;
     outline: none;
+    font-size: 14px;
+    font-weight: 500;
+    caret-color: #f5f6fa;
+}
+
+.finder-search:focus {
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+    outline: none;
+}
+
+.finder-enter-hint {
+    color: #6b6f7b;
+    background-color: rgba(255, 255, 255, 0.06);
+    border-radius: 7px;
+    padding: 2px 7px;
+    font-size: 11px;
+    font-weight: 600;
 }
 
 .finder-list {
@@ -28,101 +56,105 @@
 
 .finder-section-row {
     background-color: transparent;
-    padding: 12px 6px 4px 6px;
+    padding: 14px 10px 6px 10px;
 }
 
 .finder-section-label {
-    color: #666666;
-    font-size: 12px;
+    color: #6f7380;
+    font-size: 11px;
     font-weight: 600;
+    letter-spacing: 0.6px;
 }
 
 .finder-app-row {
-    min-height: 44px;
-    border-radius: 10px;
-    margin: 1px 0;
-    padding: 2px 6px;
-    color: #e8e8e8;
+    min-height: 54px;
+    border-radius: 16px;
+    margin: 2px 0;
+    padding: 3px 8px;
+    color: #eceef4;
     background-color: transparent;
-    border: none;
+    border: 1px solid transparent;
+    transition: background-color 120ms ease, border-color 120ms ease;
 }
 
 .finder-app-row:hover {
-    background-color: #121212;
+    background-color: rgba(255, 255, 255, 0.06);
 }
 
 .finder-app-row:selected {
-    background-color: #f2f2f2;
-    color: #000000;
+    background-color: rgba(255, 255, 255, 0.12);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    color: #ffffff;
+}
+
+.finder-icon-tile {
+    min-width: 40px;
+    min-height: 40px;
+    border-radius: 12px;
+    background-color: rgba(255, 255, 255, 0.05);
+}
+
+.finder-app-row:selected .finder-icon-tile {
+    background-color: rgba(255, 255, 255, 0.09);
 }
 
 .finder-app-name {
-    font-size: 14px;
-    font-weight: 500;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: #f3f4f8;
 }
 
 .finder-app-sub {
-    color: #777777;
-    font-size: 12px;
+    color: #7c808c;
+    font-size: 11.5px;
+    font-weight: 500;
 }
 
 .finder-app-row:selected .finder-app-sub {
-    color: #3a3a3a;
+    color: #b4b8c4;
 }
 
 .finder-fav-btn {
     min-width: 28px;
     min-height: 28px;
     padding: 0;
-    border-radius: 8px;
+    border-radius: 14px;
     border: none;
     box-shadow: none;
     background-color: transparent;
-    color: #f2f2f2;
+    color: #f2f3f7;
     opacity: 0;
     transition: opacity 140ms ease, background-color 140ms ease;
 }
 
 .finder-app-row:hover .finder-fav-btn,
 .finder-app-row:selected .finder-fav-btn {
-    opacity: 0.32;
+    opacity: 0.36;
 }
 
 .finder-fav-btn:hover {
-    background-color: #1c1c1c;
-    opacity: 0.9;
+    background-color: rgba(255, 255, 255, 0.14);
+    opacity: 0.95;
 }
 
 .finder-fav-btn.is-fav,
-.finder-app-row:hover .finder-fav-btn.is-fav {
-    opacity: 0.95;
-    color: #f2f2f2;
-}
-
-.finder-app-row:selected .finder-fav-btn {
-    color: #000000;
-}
-
-.finder-app-row:selected .finder-fav-btn:hover {
-    background-color: #dcdcdc;
-    opacity: 0.9;
-}
-
+.finder-app-row:hover .finder-fav-btn.is-fav,
 .finder-app-row:selected .finder-fav-btn.is-fav {
-    opacity: 0.95;
-    color: #000000;
+    opacity: 0.92;
+    color: #f2f3f7;
 }
 
 .finder-empty {
-    color: #666666;
+    color: #6b6f7b;
     font-size: 13px;
-    padding: 28px 0;
+    font-weight: 500;
+    padding: 36px 0;
 }
 
 scrollbar slider {
-    background-color: #262626;
-    border-radius: 4px;
-    min-width: 4px;
+    background-color: rgba(255, 255, 255, 0.18);
+    border-radius: 3px;
+    min-width: 3px;
 }
 
 scrollbar trough {

@@ -20,10 +20,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 const FINDER_CSS: &str = include_str!("style.css");
-pub const WINDOW_WIDTH: i32 = 400;
-pub const WINDOW_HEIGHT: i32 = 540;
-const PANEL_WIDTH: i32 = 372;
-const PANEL_HEIGHT: i32 = 504;
+pub const WINDOW_WIDTH: i32 = 424;
+pub const WINDOW_HEIGHT: i32 = 568;
+const PANEL_WIDTH: i32 = 396;
+const PANEL_HEIGHT: i32 = 532;
 const DWELL_LEAVE_RETRACT_MS: u64 = 350;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,7 +172,7 @@ impl AppFinderSurface {
         let auto_retract_on_leave = Rc::new(Cell::new(false));
         let leave_generation = Rc::new(Cell::new(0u64));
 
-        let spec = FluidSpec::bottom_left(PANEL_WIDTH as f64, PANEL_HEIGHT as f64, 24.0);
+        let spec = FluidSpec::bottom_left(PANEL_WIDTH as f64, PANEL_HEIGHT as f64, 28.0);
         let window = ApplicationWindow::builder()
             .application(app)
             .title("Rivet · Application Finder")
@@ -207,14 +207,31 @@ impl AppFinderSurface {
         inner.set_valign(Align::End);
         inner.set_vexpand(false);
 
+        let search_wrap = gtk::Box::new(Orientation::Horizontal, 8);
+        search_wrap.add_css_class("finder-search-wrap");
+        search_wrap.set_hexpand(true);
+
+        let search_icon = Image::from_icon_name("system-search-symbolic");
+        search_icon.set_pixel_size(15);
+        search_icon.set_valign(Align::Center);
+        search_icon.add_css_class("finder-search-icon");
+        search_wrap.append(&search_icon);
+
         let search = Entry::builder()
-            .placeholder_text("Search")
+            .placeholder_text("Search apps…")
             .hexpand(true)
             .build();
         search.set_activates_default(false);
         search.add_css_class("finder-search");
         search.update_property(&[gtk::accessible::Property::Label("Search installed applications")]);
-        inner.append(&search);
+        search_wrap.append(&search);
+
+        let enter_hint = Label::new(Some("↵"));
+        enter_hint.set_valign(Align::Center);
+        enter_hint.add_css_class("finder-enter-hint");
+        search_wrap.append(&enter_hint);
+
+        inner.append(&search_wrap);
 
         let list = ListBox::new();
         list.set_selection_mode(gtk::SelectionMode::Single);
@@ -572,17 +589,27 @@ impl RefreshContext {
         row.add_css_class("finder-app-row");
 
         let hbox = gtk::Box::new(Orientation::Horizontal, 12);
-        hbox.set_margin_top(6);
-        hbox.set_margin_bottom(6);
-        hbox.set_margin_start(8);
-        hbox.set_margin_end(6);
+        hbox.set_margin_top(5);
+        hbox.set_margin_bottom(5);
+        hbox.set_margin_start(4);
+        hbox.set_margin_end(4);
+
+        let icon_tile = gtk::Box::new(Orientation::Horizontal, 0);
+        icon_tile.add_css_class("finder-icon-tile");
+        icon_tile.set_halign(Align::Center);
+        icon_tile.set_valign(Align::Center);
 
         let icon = match app.icon.as_deref() {
             Some(name) => Image::from_icon_name(name),
             None => Image::from_icon_name("application-x-executable"),
         };
-        icon.set_pixel_size(24);
-        hbox.append(&icon);
+        icon.set_pixel_size(28);
+        icon.set_halign(Align::Center);
+        icon.set_valign(Align::Center);
+        icon.set_hexpand(true);
+        icon.set_vexpand(true);
+        icon_tile.append(&icon);
+        hbox.append(&icon_tile);
 
         let text_col = gtk::Box::new(Orientation::Vertical, 1);
         text_col.set_hexpand(true);

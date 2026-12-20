@@ -21,8 +21,8 @@ pub fn install_accent_css(accent_rgb: Option<[u8; 3]>) {
     let css = format!(
         "
         @define-color rivet_accent rgb({r}, {g}, {b});
-        .finder-search:focus {{ border-color: rgba({r}, {g}, {b}, 0.72); }}
-        .finder-app-row:selected {{ background-color: rgba({r}, {g}, {b}, 0.22); border-left: 2px solid rgb({r}, {g}, {b}); }}
+        .finder-search-wrap:focus-within {{ border-color: rgba({r}, {g}, {b}, 0.52); }}
+        .finder-app-row:selected {{ background-color: rgba({r}, {g}, {b}, 0.20); border: 1px solid rgba({r}, {g}, {b}, 0.36); }}
         .wall-card-active {{ border: 2px solid rgb({r}, {g}, {b}); background-color: rgba({r}, {g}, {b}, 0.10); }}
         .wall-swatch-active {{ border: 2px solid #ffffff; }}
         "
