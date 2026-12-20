@@ -238,9 +238,11 @@ impl DesktopWidgetsSurface {
                         .and_then(|p| p.parent().map(|d| d.join("rivet-settings")))
                         .filter(|p| p.is_file())
                         .unwrap_or_else(|| std::path::PathBuf::from("rivet-settings"));
-                    let _ = std::process::Command::new(bin)
-                        .env("RIVET_SETTINGS_PAGE", "widgets")
-                        .spawn();
+                    std::thread::spawn(move || {
+                        let _ = std::process::Command::new(bin)
+                            .env("RIVET_SETTINGS_PAGE", "widgets")
+                            .status();
+                    });
                 }
                 WidgetHit::AddKind(kind) => {
                     let mut rt = rt_c.borrow_mut();

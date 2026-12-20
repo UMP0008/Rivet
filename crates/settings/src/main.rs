@@ -175,6 +175,11 @@ fn apply_dynamic_accent_css(provider: &CssProvider, hex: &str) {
 }
 
 fn build_ui(app: &Application) {
+    if let Some(existing) = app.active_window() {
+        existing.present();
+        return;
+    }
+
     let cfg = Rc::new(RefCell::new(RivetConfig::load()));
     let theme_state = ThemeState::load();
     let initial_accent = resolve_effective_accent(&cfg.borrow(), &theme_state);
@@ -283,6 +288,41 @@ fn build_ui(app: &Application) {
         ),
     ];
 
+    let loaded_pages: Rc<RefCell<std::collections::HashSet<String>>> =
+        Rc::new(RefCell::new(std::collections::HashSet::new()));
+    let ensure_page = {
+        let stack_p = stack.clone();
+        let ctx_p = ctx.clone();
+        let hypr_p = hypr_state.clone();
+        let loaded_p = loaded_pages.clone();
+        Rc::new(move |page_id: &str| {
+            if loaded_p.borrow().contains(page_id) {
+                return;
+            }
+            loaded_p.borrow_mut().insert(page_id.to_string());
+            let built = match page_id {
+                "appearance" => build_appearance_page(&ctx_p, &hypr_p),
+                "notch" => build_notch_page(&ctx_p),
+                "lock" => build_lock_page(&ctx_p),
+                "dock" => build_dock_page(&ctx_p),
+                "widgets" => build_widgets_page(&ctx_p),
+                "display" => build_display_page(&ctx_p, &hypr_p),
+                "sound" => build_sound_page(&ctx_p),
+                "network" => build_network_page(&ctx_p),
+                "input" => build_input_page(&ctx_p, &hypr_p),
+                "keyboard" => build_keyboard_page(&ctx_p, &hypr_p),
+                "power" => build_power_page(&ctx_p),
+                "datetime" => build_datetime_page(&ctx_p),
+                "apps" => build_default_apps_page(&ctx_p),
+                "storage" => build_storage_account_page(&ctx_p),
+                "shortcuts" => build_shortcuts_page(),
+                "system" => build_system_page(&ctx_p),
+                _ => return,
+            };
+            stack_p.add_named(&wrap_page(built), Some(page_id));
+        })
+    };
+
     let nav_buttons: Rc<RefCell<Vec<(String, Button)>>> = Rc::new(RefCell::new(Vec::new()));
     let nav_scroll = ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
@@ -290,7 +330,15 @@ fn build_ui(app: &Application) {
         .build();
     let nav_list = GtkBox::new(Orientation::Vertical, 2);
 
-    let mut first = true;
+    let initial_page = std::env::var("RIVET_SETTINGS_PAGE")
+        .ok()
+        .filter(|p| {
+            nav_groups
+                .iter()
+                .any(|(_, items)| items.iter().any(|(id, _)| *id == p.as_str()))
+        })
+        .unwrap_or_else(|| "appearance".to_string());
+
     for (group_name, items) in nav_groups {
         let gl = Label::new(Some(*group_name));
         gl.set_halign(Align::Start);
@@ -304,14 +352,15 @@ fn build_ui(app: &Application) {
                 child.set_halign(Align::Start);
                 child.set_xalign(0.0);
             }
-            if first {
+            if *id == initial_page {
                 btn.add_css_class("active");
-                first = false;
             }
             let stack_c = stack.clone();
             let id_owned = (*id).to_string();
             let nav_c = nav_buttons.clone();
+            let ensure_c = ensure_page.clone();
             btn.connect_clicked(move |_| {
+                ensure_c(&id_owned);
                 stack_c.set_visible_child_name(&id_owned);
                 for (k, b) in nav_c.borrow().iter() {
                     if k == &id_owned {
@@ -329,36 +378,9 @@ fn build_ui(app: &Application) {
     sidebar.append(&nav_scroll);
     sidebar.append(&status_lbl);
 
-    // ── RIGHT CONTENT PAGES (Centered Editorial Column) ───────────────────
-    stack.add_named(&wrap_page(build_appearance_page(&ctx, &hypr_state)), Some("appearance"));
-    stack.add_named(&wrap_page(build_notch_page(&ctx)), Some("notch"));
-    stack.add_named(&wrap_page(build_lock_page(&ctx)), Some("lock"));
-    stack.add_named(&wrap_page(build_dock_page(&ctx)), Some("dock"));
-    stack.add_named(&wrap_page(build_widgets_page(&ctx)), Some("widgets"));
-    stack.add_named(&wrap_page(build_display_page(&ctx, &hypr_state)), Some("display"));
-    stack.add_named(&wrap_page(build_sound_page(&ctx)), Some("sound"));
-    stack.add_named(&wrap_page(build_network_page(&ctx)), Some("network"));
-    stack.add_named(&wrap_page(build_input_page(&ctx, &hypr_state)), Some("input"));
-    stack.add_named(&wrap_page(build_keyboard_page(&ctx, &hypr_state)), Some("keyboard"));
-    stack.add_named(&wrap_page(build_power_page(&ctx)), Some("power"));
-    stack.add_named(&wrap_page(build_datetime_page(&ctx)), Some("datetime"));
-    stack.add_named(&wrap_page(build_default_apps_page(&ctx)), Some("apps"));
-    stack.add_named(&wrap_page(build_storage_account_page(&ctx)), Some("storage"));
-    stack.add_named(&wrap_page(build_shortcuts_page()), Some("shortcuts"));
-    stack.add_named(&wrap_page(build_system_page(&ctx)), Some("system"));
-
-    if let Ok(initial_page) = std::env::var("RIVET_SETTINGS_PAGE")
-        && stack.child_by_name(&initial_page).is_some()
-    {
-        stack.set_visible_child_name(&initial_page);
-        for (k, b) in nav_buttons.borrow().iter() {
-            if k == &initial_page {
-                b.add_css_class("active");
-            } else {
-                b.remove_css_class("active");
-            }
-        }
-    }
+    // ── RIGHT CONTENT PAGES (Built lazily on first visit for instant startup) ──
+    ensure_page(&initial_page);
+    stack.set_visible_child_name(&initial_page);
 
     root.append(&sidebar);
     root.append(&stack);
@@ -1524,9 +1546,7 @@ fn build_widgets_page(ctx: &AppCtx) -> GtkBox {
             let rb_c = rb_self.clone();
             b.connect_clicked(move |_| {
                 *sel_c.borrow_mut() = Some(wid);
-                if let Some(f) = rb_c.borrow().as_ref() {
-                    f();
-                }
+                schedule_widget_rebuild(&rb_c);
             });
             strip_rb.append(&b);
         }
@@ -1555,6 +1575,40 @@ fn build_widgets_page(ctx: &AppCtx) -> GtkBox {
 
 type WidgetRebuildSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 
+thread_local! {
+    static WIDGET_SYNC_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn schedule_widget_rebuild(slot: &WidgetRebuildSlot) {
+    let slot_c = slot.clone();
+    gtk::glib::idle_add_local_once(move || {
+        if let Some(f) = slot_c.borrow().as_ref() {
+            f();
+        }
+    });
+}
+
+fn schedule_widget_save(lay: &Rc<RefCell<DesktopWidgetsLayout>>, c: &AppCtx, msg: &str) {
+    let gen_id = WIDGET_SYNC_GEN.with(|g| {
+        let next = g.get().wrapping_add(1);
+        g.set(next);
+        next
+    });
+    let lay_c = lay.clone();
+    let ctx_c = c.clone();
+    let msg_s = msg.to_string();
+    gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(80), move || {
+        let current = WIDGET_SYNC_GEN.with(std::cell::Cell::get);
+        if current != gen_id {
+            return;
+        }
+        if lay_c.borrow().save().is_ok() {
+            run_rivetctl(&["reload"]);
+            ctx_c.set_status(&msg_s);
+        }
+    });
+}
+
 fn mutate_widget(
     lay: &Rc<RefCell<DesktopWidgetsLayout>>,
     wid: u64,
@@ -1562,14 +1616,13 @@ fn mutate_widget(
     msg: &str,
     f: impl FnOnce(&mut rivet_desktop_widgets::model::PlacedDesktopWidget),
 ) {
-    let mut guard = lay.borrow_mut();
-    if let Some(target) = guard.widgets.iter_mut().find(|item| item.id == wid) {
-        f(target);
+    {
+        let mut guard = lay.borrow_mut();
+        if let Some(target) = guard.widgets.iter_mut().find(|item| item.id == wid) {
+            f(target);
+        }
     }
-    if guard.save().is_ok() {
-        run_rivetctl(&["reload"]);
-        c.set_status(msg);
-    }
+    schedule_widget_save(lay, c, msg);
 }
 
 fn populate_widget_inspector(
@@ -1594,14 +1647,9 @@ fn populate_widget_inspector(
         let ctx_t = ctx.clone();
         title_entry.connect_changed(move |e| {
             let txt = e.text().to_string();
-            let mut guard = lay_t.borrow_mut();
-            if let Some(target) = guard.widgets.iter_mut().find(|item| item.id == wid) {
+            mutate_widget(&lay_t, wid, &ctx_t, "Widget title updated", |target| {
                 target.style.custom_title = txt;
-            }
-            if guard.save().is_ok() {
-                run_rivetctl(&["reload"]);
-                ctx_t.set_status("Widget title updated");
-            }
+            });
         });
         title_row.append(&title_entry);
         gc.append(&title_row);
@@ -1618,14 +1666,9 @@ fn populate_widget_inspector(
         let ctx_b = ctx.clone();
         body_entry.connect_changed(move |e| {
             let txt = e.text().to_string().replace("\\n", "\n");
-            let mut guard = lay_b.borrow_mut();
-            if let Some(target) = guard.widgets.iter_mut().find(|item| item.id == wid) {
+            mutate_widget(&lay_b, wid, &ctx_b, "Widget template updated", |target| {
                 target.style.custom_body = txt;
-            }
-            if guard.save().is_ok() {
-                run_rivetctl(&["reload"]);
-                ctx_b.set_status("Widget template updated");
-            }
+            });
         });
         body_row.append(&body_entry);
         gc.append(&body_row);
@@ -1679,12 +1722,8 @@ fn populate_widget_inspector(
         let lay_n = layout.clone();
         let ctx_n = ctx.clone();
         note_entry.connect_changed(move |e| {
-            let mut guard = lay_n.borrow_mut();
-            guard.note_text = e.text().to_string();
-            if guard.save().is_ok() {
-                run_rivetctl(&["reload"]);
-                ctx_n.set_status("Desktop note saved");
-            }
+            lay_n.borrow_mut().note_text = e.text().to_string();
+            schedule_widget_save(&lay_n, &ctx_n, "Desktop note saved");
         });
         note_row.append(&note_entry);
         gn.append(&note_row);
@@ -1789,9 +1828,7 @@ fn populate_widget_inspector(
                 t.style.custom_w = None;
                 t.style.custom_h = None;
             });
-            if let Some(f) = rb_c.borrow().as_ref() {
-                f();
-            }
+            schedule_widget_rebuild(&rb_c);
         });
     }
     rst_row.append(&rst_btn);
@@ -3558,7 +3595,10 @@ fn color_row(
 
 fn run_rivetctl(args: &[&str]) {
     let bin = find_rivetctl();
-    let _ = Command::new(bin).args(args).spawn();
+    let owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+    std::thread::spawn(move || {
+        let _ = Command::new(bin).args(&owned).status();
+    });
 }
 
 fn find_rivetctl() -> PathBuf {
