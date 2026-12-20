@@ -26,6 +26,7 @@ pub enum OsdKind {
     PowerProfile,
     Caffeine,
     DoNotDisturb,
+    HingeAngle,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

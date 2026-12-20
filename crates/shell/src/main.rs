@@ -24,10 +24,12 @@ use rivet_services::power::{PowerEvent, spawn_upower_watcher};
 use rivet_services::system_controls::{
     PowerAction, SystemControlCommand, spawn_system_controls_worker,
 };
+use rivet_services::tablet::{TabletEvent, spawn_tablet_monitor};
 use rivet_services::touch::{TouchGesture, TouchPhase, TouchSignal, spawn_touch_monitor};
 use rivet_services::weather::spawn_weather_monitor;
 use rivet_ui::edge_trigger::spawn_edge_triggers_all_monitors;
 use rivet_ui::fluid_surface::{BackdropCatcher, OpenTriggerSource};
+use rivet_ui::osk::OnScreenKeyboard;
 use rivet_ui::tokens::{install_accent_css, install_base_css};
 use rivet_ui::touch_ripple::TouchRippleOverlay;
 use std::cell::RefCell;
@@ -46,6 +48,7 @@ struct ShellState {
     wallpaper_switcher: WallpaperSwitcherSurface,
     lock_screen: LockScreenSurface,
     touch_ripple: TouchRippleOverlay,
+    osk: OnScreenKeyboard,
     overview_cmd_tx: tokio::sync::mpsc::Sender<OverviewAction>,
 }
 
@@ -380,9 +383,14 @@ fn start_background_services(
                                 SHELL.with(|cell| {
                                     if let Some(shell) = cell.borrow().as_ref() {
                                         match pt.phase {
-                                            TouchPhase::Down => shell
-                                                .touch_ripple
-                                                .on_touch_down(pt.slot, pt.x_norm, pt.y_norm),
+                                            TouchPhase::Down => {
+                                                shell
+                                                    .touch_ripple
+                                                    .on_touch_down(pt.slot, pt.x_norm, pt.y_norm);
+                                                if pt.y_norm < 0.72 {
+                                                    shell.osk.show_if_tablet_mode();
+                                                }
+                                            }
                                             TouchPhase::Move => shell
                                                 .touch_ripple
                                                 .on_touch_move(pt.slot, pt.x_norm, pt.y_norm),
@@ -855,6 +863,45 @@ fn start_background_services(
                         });
                     }
                 });
+
+                let (tab_tx, mut tab_rx) = tokio::sync::mpsc::unbounded_channel();
+                spawn_tablet_monitor(tab_tx);
+                tokio::spawn(async move {
+                    while let Some(ev) = tab_rx.recv().await {
+                        match ev {
+                            TabletEvent::AngleChanged {
+                                degrees,
+                                tablet_mode,
+                            } => {
+                                let pct = ((degrees as f64 / 360.0) * 100.0).round() as u8;
+                                let label = if tablet_mode {
+                                    format!("Tablet · {degrees}°")
+                                } else {
+                                    format!("{degrees}°")
+                                };
+                                glib::idle_add_once(move || {
+                                    with_island(|island| {
+                                        island.on_osd(OsdEvent {
+                                            kind: OsdKind::HingeAngle,
+                                            percent: pct,
+                                            muted: false,
+                                            label,
+                                        });
+                                    });
+                                });
+                            }
+                            TabletEvent::TabletModeChanged(active) => {
+                                glib::idle_add_once(move || {
+                                    SHELL.with(|cell| {
+                                        if let Some(shell) = cell.borrow().as_ref() {
+                                            shell.osk.set_tablet_mode(active);
+                                        }
+                                    });
+                                });
+                            }
+                        }
+                    }
+                });
                 tokio::spawn(async move {
                     while let Some(ev) = conn_rx.recv().await {
                         let ev_lock = ev.clone();
@@ -938,6 +985,7 @@ fn main() -> glib::ExitCode {
         let system_controls = SystemControlsSurface::mount(app, config.clone(), backdrop.clone());
         let lock_screen = LockScreenSurface::new(app);
         let touch_ripple = TouchRippleOverlay::mount(app);
+        let osk = OnScreenKeyboard::mount(app);
         dynamic_island.set_clock_style(theme_state.clock_style);
         if let Some(ref saved_wall) = theme_state.active_wallpaper {
             lock_screen.set_wallpaper(Some(std::path::PathBuf::from(saved_wall)));
@@ -1133,6 +1181,7 @@ fn main() -> glib::ExitCode {
                 wallpaper_switcher,
                 lock_screen,
                 touch_ripple,
+                osk,
                 overview_cmd_tx,
             });
         });

@@ -82,6 +82,8 @@ pub struct LockScreenConfig {
     pub show_account_pill: bool,
     pub show_brand_mark: bool,
     pub greeting: String,
+    pub aod_enabled: bool,
+    pub aod_timeout_secs: u64,
 }
 
 impl Default for LockScreenConfig {
@@ -99,6 +101,8 @@ impl Default for LockScreenConfig {
             show_account_pill: true,
             show_brand_mark: true,
             greeting: String::new(),
+            aod_enabled: true,
+            aod_timeout_secs: 20,
         }
     }
 }
@@ -218,6 +222,7 @@ impl RivetConfig {
             self.notch.notification_dot_timeout_secs.clamp(5, 300);
         self.lock_screen.clock_size = self.lock_screen.clock_size.clamp(64.0, 150.0);
         self.lock_screen.scrim_opacity = self.lock_screen.scrim_opacity.clamp(0.0, 0.85);
+        self.lock_screen.aod_timeout_secs = self.lock_screen.aod_timeout_secs.clamp(5, 180);
         self.dock.icon_size = self.dock.icon_size.clamp(32.0, 64.0);
         self.dock.active_scale = self.dock.active_scale.clamp(1.0, 1.45);
         self.app_finder.columns = self.app_finder.columns.clamp(3, 6);

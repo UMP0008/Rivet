@@ -2975,25 +2975,35 @@ fn draw_weather_icon(
         }
         WeatherKind::PartlyCloudy => {
             cr.set_source_rgba(1.0, 0.78, 0.34, alpha);
+            cr.new_sub_path();
             cr.arc(cx - r * 0.28, cy - r * 0.25, r * 0.42, 0.0, 2.0 * PI);
             let _ = cr.fill();
             cr.set_source_rgba(0.92, 0.94, 0.98, 0.95 * alpha);
+            cr.new_sub_path();
             cr.arc(cx + r * 0.05, cy + r * 0.14, r * 0.40, 0.0, 2.0 * PI);
+            cr.new_sub_path();
             cr.arc(cx + r * 0.46, cy + r * 0.24, r * 0.30, 0.0, 2.0 * PI);
+            cr.new_sub_path();
             cr.arc(cx - r * 0.32, cy + r * 0.24, r * 0.28, 0.0, 2.0 * PI);
             let _ = cr.fill();
         }
         WeatherKind::Cloudy | WeatherKind::Fog => {
             cr.set_source_rgba(0.86, 0.88, 0.94, 0.92 * alpha);
+            cr.new_sub_path();
             cr.arc(cx - r * 0.15, cy - r * 0.05, r * 0.44, 0.0, 2.0 * PI);
+            cr.new_sub_path();
             cr.arc(cx + r * 0.34, cy + r * 0.08, r * 0.34, 0.0, 2.0 * PI);
+            cr.new_sub_path();
             cr.arc(cx - r * 0.52, cy + r * 0.10, r * 0.30, 0.0, 2.0 * PI);
             let _ = cr.fill();
         }
         WeatherKind::Rain | WeatherKind::Storm => {
             cr.set_source_rgba(0.84, 0.88, 0.95, 0.92 * alpha);
+            cr.new_sub_path();
             cr.arc(cx - r * 0.12, cy - r * 0.24, r * 0.38, 0.0, 2.0 * PI);
+            cr.new_sub_path();
             cr.arc(cx + r * 0.32, cy - r * 0.14, r * 0.30, 0.0, 2.0 * PI);
+            cr.new_sub_path();
             cr.arc(cx - r * 0.46, cy - r * 0.12, r * 0.26, 0.0, 2.0 * PI);
             let _ = cr.fill();
             cr.set_source_rgba(0.45, 0.74, 1.0, alpha);
@@ -3269,10 +3279,11 @@ fn draw_osd_content(
         OsdKind::PowerProfile => draw_power_profile_osd_icon(cr, icon_cx, cy, !muted, alpha),
         OsdKind::Caffeine => draw_caffeine_osd_icon(cr, icon_cx, cy, !muted, alpha),
         OsdKind::DoNotDisturb => draw_dnd_osd_icon(cr, icon_cx, cy, !muted, alpha),
+        OsdKind::HingeAngle => draw_window_mode_osd_icon(cr, icon_cx, cy, !muted, alpha),
     }
 
     match kind {
-        OsdKind::Volume | OsdKind::Brightness | OsdKind::KeyboardBacklight => {
+        OsdKind::Volume | OsdKind::Brightness | OsdKind::KeyboardBacklight | OsdKind::HingeAngle => {
             let label_w = 46.0;
             let bar_x = x + 40.0;
             let bar_w = (w - 40.0 - label_w - 18.0).max(40.0);

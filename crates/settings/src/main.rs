@@ -1055,6 +1055,36 @@ fn build_lock_page(ctx: &AppCtx) -> GtkBox {
     ));
     g2.append(&row_sep());
 
+    let cur_aod = ctx.cfg.borrow().lock_screen.aod_enabled;
+    let ctx_aod = ctx.clone();
+    g2.append(&switch_row(
+        "Always-On Display (AOD)",
+        "Fade to pure AMOLED black with dim burn-in-safe clock when idle",
+        cur_aod,
+        move |v| {
+            ctx_aod.cfg.borrow_mut().lock_screen.aod_enabled = v;
+            ctx_aod.save_and_reload("AOD setting saved");
+        },
+    ));
+    g2.append(&row_sep());
+
+    let cur_aod_t = ctx.cfg.borrow().lock_screen.aod_timeout_secs as f64;
+    let ctx_aod_t = ctx.clone();
+    g2.append(&slider_row(
+        "AOD Inactivity Delay",
+        "Seconds of inactivity on lock screen before entering AOD",
+        5.0,
+        180.0,
+        5.0,
+        cur_aod_t,
+        "s",
+        move |v| {
+            ctx_aod_t.cfg.borrow_mut().lock_screen.aod_timeout_secs = v.round() as u64;
+            ctx_aod_t.save_and_reload("AOD delay saved");
+        },
+    ));
+    g2.append(&row_sep());
+
     let preview_row = setting_row(
         "Preview Lock Screen",
         "Lock your session immediately to inspect your layout",
