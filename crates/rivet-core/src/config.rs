@@ -14,6 +14,7 @@ pub enum AnimationMode {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ThemeConfig {
+    pub use_wallpaper_accent: bool,
     pub accent_color: String,
     pub font_family: String,
     pub corner_radius: f64,
@@ -23,6 +24,7 @@ pub struct ThemeConfig {
 impl Default for ThemeConfig {
     fn default() -> Self {
         Self {
+            use_wallpaper_accent: true,
             accent_color: "#d97745".to_string(),
             font_family: "Inter".to_string(),
             corner_radius: 16.0,

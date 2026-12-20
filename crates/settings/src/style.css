@@ -1,216 +1,347 @@
+/* Rivet Settings — Borderless Tonal OLED Design System
+ * Zero borders, zero neon glows, pure surface luminance hierarchy,
+ * dynamically tinted by @rivet_accent (wallpaper-derived or user-chosen).
+ */
+
 window.rivet-settings {
     background-color: #000000;
-    color: #f2f2f7;
+    color: #f4f4f7;
     font-family: "Inter", sans-serif;
 }
 
+/* ── Left Navigation Rail ──────────────────────────────────────────────── */
 .settings-sidebar {
-    background-color: #070709;
-    border-right: 1px solid rgba(255, 255, 255, 0.08);
-    padding: 18px 12px;
+    background-color: #07070a;
+    border: none;
+    padding: 22px 14px 18px 14px;
 }
 
 .sidebar-brand-title {
     font-size: 16px;
-    font-weight: 800;
-    color: #f5f5fa;
+    font-weight: 700;
+    color: #f6f6fa;
     letter-spacing: -0.02em;
 }
 
 .sidebar-brand-sub {
-    font-size: 11px;
+    font-size: 11.5px;
     font-weight: 500;
-    color: rgba(242, 242, 247, 0.48);
+    color: #6e6e7a;
+}
+
+.nav-group-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: #5c5c68;
+    margin-top: 14px;
+    margin-bottom: 4px;
+    margin-left: 10px;
 }
 
 .sidebar-nav-btn {
-    background: transparent;
-    border: 1px solid transparent;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
     border-radius: 10px;
     padding: 9px 12px;
-    color: rgba(242, 242, 247, 0.72);
+    color: #9e9ea9;
     font-size: 13px;
-    font-weight: 600;
+    font-weight: 500;
     transition: background-color 140ms ease, color 140ms ease;
 }
 
 .sidebar-nav-btn:hover {
-    background-color: rgba(255, 255, 255, 0.05);
-    color: #ffffff;
+    background-color: #121218;
+    color: #f4f4f7;
 }
 
 .sidebar-nav-btn.active {
-    background-color: rgba(217, 119, 69, 0.16);
-    border-color: rgba(217, 119, 69, 0.38);
-    color: #f4a472;
+    background-color: @rivet_accent_soft;
+    color: @rivet_accent;
+    font-weight: 600;
 }
 
-.settings-content {
+.sidebar-footer-status {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: #6e6e7a;
+    padding: 8px 10px 2px 10px;
+}
+
+/* ── Main Content Canvas ───────────────────────────────────────────────── */
+.settings-content-outer {
     background-color: #000000;
-    padding: 26px 32px;
+    padding: 30px 36px 40px 36px;
 }
 
 .page-title {
-    font-size: 24px;
-    font-weight: 800;
+    font-size: 26px;
+    font-weight: 700;
     color: #f7f7fa;
-    letter-spacing: -0.025em;
+    letter-spacing: -0.03em;
 }
 
 .page-subtitle {
-    font-size: 13px;
-    color: rgba(242, 242, 247, 0.56);
-    margin-bottom: 12px;
-}
-
-.settings-card {
-    background-color: #0d0d11;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 14px;
-    padding: 14px 18px;
+    font-size: 13.5px;
+    color: #848490;
+    margin-bottom: 14px;
 }
 
 .section-label {
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    color: rgba(242, 242, 247, 0.44);
-    margin-top: 8px;
-    margin-bottom: 4px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #7c7c88;
+    margin-top: 18px;
+    margin-bottom: 6px;
+    margin-left: 4px;
+}
+
+/* ── Borderless Tonal Surface Groups ───────────────────────────────────── */
+.settings-group {
+    background-color: #101015;
+    border: none;
+    box-shadow: none;
+    border-radius: 18px;
+    padding: 8px 20px;
+}
+
+.wallpaper-hero {
+    background-color: #101015;
+    border: none;
+    box-shadow: none;
+    border-radius: 20px;
+    padding: 18px 22px;
+    margin-bottom: 6px;
+}
+
+.accent-preview-dot {
+    min-width: 14px;
+    min-height: 14px;
+    border-radius: 999px;
+    background-color: @rivet_accent;
+}
+
+.accent-hero-swatch {
+    min-width: 42px;
+    min-height: 42px;
+    border-radius: 14px;
+    background-color: @rivet_accent;
+}
+
+.setting-row {
+    padding: 10px 0;
 }
 
 .row-title {
-    font-size: 13.5px;
-    font-weight: 600;
+    font-size: 14px;
+    font-weight: 500;
     color: #f2f2f7;
 }
 
 .row-desc {
-    font-size: 11.5px;
-    color: rgba(242, 242, 247, 0.50);
+    font-size: 12px;
+    color: #7e7e8a;
 }
 
 .row-sep {
-    background-color: rgba(255, 255, 255, 0.06);
+    background-color: rgba(255, 255, 255, 0.045);
     min-height: 1px;
-    margin: 4px 0;
+    margin: 0;
 }
 
-.pill-btn {
-    background-color: #17171d;
-    border: 1px solid rgba(255, 255, 255, 0.10);
-    border-radius: 9px;
-    padding: 6px 12px;
-    color: #f2f2f7;
+/* ── Segmented Control Trays (Zero Borders) ────────────────────────────── */
+.seg-tray {
+    background-color: #181820;
+    border: none;
+    border-radius: 11px;
+    padding: 3px;
+}
+
+.seg-btn {
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+    border-radius: 8px;
+    padding: 6px 13px;
+    color: #9e9ea9;
     font-size: 12.5px;
+    font-weight: 500;
+    transition: background-color 140ms ease, color 140ms ease;
+}
+
+.seg-btn:hover {
+    color: #f4f4f7;
+    background-color: rgba(255, 255, 255, 0.04);
+}
+
+.seg-btn.active {
+    background-color: @rivet_accent;
+    color: @rivet_accent_ink;
     font-weight: 600;
 }
 
-.pill-btn:hover {
-    background-color: #21212a;
-    border-color: rgba(255, 255, 255, 0.20);
+/* ── Clean Action Buttons (Zero Borders) ───────────────────────────────── */
+.action-btn {
+    background-color: #1b1b24;
+    border: none;
+    box-shadow: none;
+    border-radius: 10px;
+    padding: 8px 15px;
+    color: #f2f2f7;
+    font-size: 13px;
+    font-weight: 500;
+    transition: background-color 140ms ease;
 }
 
-.pill-btn.active {
-    background-color: #d97745;
-    border-color: #d97745;
-    color: #000000;
+.action-btn:hover {
+    background-color: #252532;
 }
 
-.pill-btn.danger {
-    background-color: rgba(235, 77, 75, 0.14);
-    border-color: rgba(235, 77, 75, 0.35);
-    color: #ff6b6b;
+.action-btn.primary {
+    background-color: @rivet_accent;
+    color: @rivet_accent_ink;
+    font-weight: 600;
 }
 
-.pill-btn.danger:hover {
-    background-color: rgba(235, 77, 75, 0.26);
+.action-btn.primary:hover {
+    opacity: 0.92;
 }
 
+.action-btn.danger {
+    background-color: rgba(229, 83, 83, 0.14);
+    color: #f07171;
+}
+
+.action-btn.danger:hover {
+    background-color: rgba(229, 83, 83, 0.24);
+}
+
+/* ── Inputs, Swatches & Dropdowns (Zero Borders) ───────────────────────── */
 .hex-entry {
-    background-color: #14141a;
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 8px;
+    background-color: #181820;
+    border: none;
+    box-shadow: none;
+    border-radius: 9px;
     color: #f2f2f7;
     font-family: "JetBrains Mono", monospace;
     font-size: 12px;
-    padding: 4px 8px;
-    min-width: 84px;
+    padding: 6px 10px;
+    min-width: 82px;
+}
+
+.hex-entry:focus {
+    background-color: #20202b;
 }
 
 .text-entry {
-    background-color: #14141a;
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 8px;
+    background-color: #181820;
+    border: none;
+    box-shadow: none;
+    border-radius: 10px;
     color: #f2f2f7;
     font-size: 13px;
-    padding: 6px 10px;
-    min-width: 200px;
+    padding: 7px 12px;
+    min-width: 210px;
+}
+
+.text-entry:focus {
+    background-color: #20202b;
 }
 
 .swatch-btn {
-    min-width: 24px;
-    min-height: 24px;
+    min-width: 22px;
+    min-height: 22px;
     padding: 0;
     border-radius: 999px;
-    border: 2px solid rgba(255, 255, 255, 0.20);
+    border: none;
+    box-shadow: none;
 }
 
 .swatch-btn:hover {
-    border-color: #ffffff;
+    opacity: 0.85;
 }
 
-.status-pill {
-    font-size: 11.5px;
+.value-readout {
+    font-size: 12.5px;
     font-weight: 600;
-    color: #d97745;
-    padding: 5px 10px;
-    border-radius: 8px;
-    background-color: rgba(217, 119, 69, 0.12);
+    color: #b4b4c0;
+    font-feature-settings: "tnum";
 }
 
-.kbd-badge {
-    background-color: #18181f;
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 6px;
-    padding: 3px 8px;
+.kbd-text {
     font-family: "JetBrains Mono", monospace;
-    font-size: 11.5px;
-    color: #f2f2f7;
+    font-size: 12px;
+    color: #a8a8b6;
+    background-color: #181820;
+    border: none;
+    border-radius: 7px;
+    padding: 4px 9px;
 }
 
+/* ── Sliders, Switches & Dropdowns ─────────────────────────────────────── */
 scale trough {
-    background-color: #202028;
+    background-color: #22222c;
+    border: none;
     min-height: 5px;
     border-radius: 999px;
 }
 
 scale highlight {
-    background-color: #d97745;
+    background-color: @rivet_accent;
+    border: none;
     border-radius: 999px;
 }
 
 scale slider {
-    background-color: #f5f5fa;
-    min-width: 15px;
-    min-height: 15px;
+    background-color: #f6f6fa;
+    border: none;
+    box-shadow: none;
+    min-width: 16px;
+    min-height: 16px;
     border-radius: 999px;
 }
 
 switch {
-    background-color: #22222b;
+    background-color: #24242f;
+    border: none;
+    box-shadow: none;
     border-radius: 999px;
+    min-width: 44px;
+    min-height: 24px;
 }
 
 switch:checked {
-    background-color: #d97745;
+    background-color: @rivet_accent;
+}
+
+switch slider {
+    background-color: #f6f6fa;
+    border: none;
+    box-shadow: none;
+    border-radius: 999px;
+    min-width: 18px;
+    min-height: 18px;
+    margin: 3px;
 }
 
 dropdown button {
-    background-color: #16161d;
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 8px;
+    background-color: #181820;
+    border: none;
+    box-shadow: none;
+    border-radius: 10px;
     color: #f2f2f7;
-    padding: 4px 10px;
-    font-size: 12.5px;
+    padding: 6px 12px;
+    font-size: 13px;
+}
+
+dropdown button:hover {
+    background-color: #22222d;
+}
+
+colorbutton button {
+    background-color: #181820;
+    border: none;
+    box-shadow: none;
+    border-radius: 9px;
+    padding: 3px;
 }

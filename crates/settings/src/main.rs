@@ -19,12 +19,12 @@ const STYLE_CSS: &str = include_str!("style.css");
 
 const PRESET_SWATCHES: &[(&str, &str)] = &[
     ("Copper", "#d97745"),
-    ("Ice", "#f2f2f7"),
-    ("Cobalt", "#5b9bf8"),
-    ("Mint", "#34d399"),
-    ("Amber", "#f59e0b"),
-    ("Rose", "#f43f5e"),
-    ("Violet", "#a78bfa"),
+    ("Sand", "#c8a986"),
+    ("Slate", "#7c96b8"),
+    ("Sage", "#6fa88d"),
+    ("Iris", "#9a89c9"),
+    ("Coral", "#d96b6b"),
+    ("Alabaster", "#e6e6ee"),
 ];
 
 fn main() {
@@ -38,6 +38,7 @@ struct AppCtx {
     cfg: Rc<RefCell<RivetConfig>>,
     status: Label,
     fonts: Rc<Vec<String>>,
+    accent_provider: CssProvider,
 }
 
 impl AppCtx {
@@ -46,11 +47,12 @@ impl AppCtx {
         cfg.clamp_values();
         match cfg.save() {
             Ok(()) => {
-                // Also mirror clock style into ThemeState for compatibility
                 let mut theme = ThemeState::load();
                 theme.clock_style = ClockStyle::from_str_id(&cfg.notch.clock_style);
                 let _ = theme.save();
+                let effective_hex = resolve_effective_accent(&cfg, &theme);
                 drop(cfg);
+                apply_dynamic_accent_css(&self.accent_provider, &effective_hex);
                 run_rivetctl(&["reload"]);
                 self.status.set_text(msg);
             }
@@ -63,58 +65,124 @@ impl AppCtx {
     }
 }
 
-fn build_ui(app: &Application) {
-    install_css();
+/// Resolves the live accent color: uses the active wallpaper's extracted RGB when
+/// `theme.use_wallpaper_accent` is enabled, otherwise falls back to `theme.accent_color`.
+fn resolve_effective_accent(cfg: &RivetConfig, theme: &ThemeState) -> String {
+    if cfg.theme.use_wallpaper_accent
+        && let Some([r, g, b]) = theme.accent_rgb
+    {
+        // Keep wallpaper accents refined and readable on pure OLED black (no muddy dark or harsh neon)
+        let (cr, cg, cb) = calibrate_wallpaper_accent(r, g, b);
+        return format!("#{cr:02x}{cg:02x}{cb:02x}");
+    }
+    cfg.theme.accent_color.clone()
+}
 
+fn calibrate_wallpaper_accent(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
+    let rf = r as f64 / 255.0;
+    let gf = g as f64 / 255.0;
+    let bf = b as f64 / 255.0;
+    let lum = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
+    // Lift overly dark wallpaper colors so they remain clearly legible on #101015
+    let lift = if lum < 0.28 {
+        (0.36 - lum) * 0.85
+    } else {
+        0.0
+    };
+    // Soften overly saturated neon primaries slightly toward refined tonal saturation
+    let mean = (rf + gf + bf) / 3.0;
+    let sat_damp = 0.86;
+    let nr = ((mean + (rf - mean) * sat_damp) + lift).clamp(0.0, 1.0);
+    let ng = ((mean + (gf - mean) * sat_damp) + lift).clamp(0.0, 1.0);
+    let nb = ((mean + (bf - mean) * sat_damp) + lift).clamp(0.0, 1.0);
+    (
+        (nr * 255.0).round() as u8,
+        (ng * 255.0).round() as u8,
+        (nb * 255.0).round() as u8,
+    )
+}
+
+fn apply_dynamic_accent_css(provider: &CssProvider, hex: &str) {
+    let (r, g, b) = parse_hex_rgb(hex, (0.85, 0.47, 0.27));
+    let ri = (r * 255.0).round() as u8;
+    let gi = (g * 255.0).round() as u8;
+    let bi = (b * 255.0).round() as u8;
+    let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let ink = if lum > 0.46 { "#08080a" } else { "#f7f7fa" };
+    let css = format!(
+        "@define-color rivet_accent #{ri:02x}{gi:02x}{bi:02x};\n\
+         @define-color rivet_accent_soft rgba({ri}, {gi}, {bi}, 0.14);\n\
+         @define-color rivet_accent_ink {ink};\n"
+    );
+    provider.load_from_data(&css);
+}
+
+fn build_ui(app: &Application) {
     let cfg = Rc::new(RefCell::new(RivetConfig::load()));
+    let theme_state = ThemeState::load();
+    let initial_accent = resolve_effective_accent(&cfg.borrow(), &theme_state);
+
+    let accent_provider = install_css(&initial_accent);
     let hypr_state = Rc::new(RefCell::new(hypr::load_hypr_state()));
     let fonts = Rc::new(hypr::list_system_fonts());
 
     let window = ApplicationWindow::builder()
         .application(app)
         .title("Rivet Settings")
-        .default_width(1060)
-        .default_height(740)
+        .default_width(1080)
+        .default_height(760)
         .build();
     window.add_css_class("rivet-settings");
 
     let root = GtkBox::new(Orientation::Horizontal, 0);
 
-    // ── LEFT SIDEBAR ──────────────────────────────────────────────────────
-    let sidebar = GtkBox::new(Orientation::Vertical, 6);
+    // ── LEFT NAVIGATION RAIL (Borderless Tonal Depth) ─────────────────────
+    let sidebar = GtkBox::new(Orientation::Vertical, 4);
     sidebar.add_css_class("settings-sidebar");
-    sidebar.set_width_request(238);
+    sidebar.set_width_request(242);
 
-    // Brand header
     let brand_row = GtkBox::new(Orientation::Horizontal, 10);
+    brand_row.set_valign(Align::Center);
+    brand_row.set_margin_start(6);
     brand_row.set_margin_bottom(10);
     if let Some(logo) = find_rivet_logo() {
         let img = Image::from_file(logo);
-        img.set_pixel_size(34);
+        img.set_pixel_size(30);
         brand_row.append(&img);
     }
     let brand_text = GtkBox::new(Orientation::Vertical, 1);
-    let brand_title = Label::new(Some("Rivet Settings"));
+    brand_text.set_hexpand(true);
+    let brand_title = Label::new(Some("Rivet"));
     brand_title.set_halign(Align::Start);
     brand_title.add_css_class("sidebar-brand-title");
-    let brand_sub = Label::new(Some("Full Shell & System Control"));
+    let brand_sub = Label::new(Some("Settings"));
     brand_sub.set_halign(Align::Start);
     brand_sub.add_css_class("sidebar-brand-sub");
     brand_text.append(&brand_title);
     brand_text.append(&brand_sub);
     brand_row.append(&brand_text);
+
+    // Live wallpaper/active accent indicator dot (marks real active accent color, zero glow)
+    let live_dot = GtkBox::new(Orientation::Horizontal, 0);
+    live_dot.add_css_class("accent-preview-dot");
+    live_dot.set_valign(Align::Center);
+    live_dot.set_tooltip_text(Some("Active Rivet Accent"));
+    brand_row.append(&live_dot);
     sidebar.append(&brand_row);
 
-    let status_lbl = Label::new(Some("Live sync active"));
+    let status_lbl = Label::new(Some(if cfg.borrow().theme.use_wallpaper_accent {
+        "Synced with wallpaper"
+    } else {
+        "Custom accent active"
+    }));
     status_lbl.set_halign(Align::Start);
-    status_lbl.add_css_class("status-pill");
-    status_lbl.set_margin_bottom(8);
-    sidebar.append(&status_lbl);
+    status_lbl.add_css_class("sidebar-footer-status");
 
     let ctx = AppCtx {
         cfg: cfg.clone(),
         status: status_lbl.clone(),
         fonts: fonts.clone(),
+        accent_provider,
     };
 
     let stack = Stack::new();
@@ -123,17 +191,32 @@ fn build_ui(app: &Application) {
     stack.set_hexpand(true);
     stack.set_vexpand(true);
 
-    let pages: &[(&str, &str)] = &[
-        ("appearance", "Appearance & Theme"),
-        ("notch", "Dynamic Island (Notch)"),
-        ("lock", "Lock Screen"),
-        ("dock", "Dock & App Finder"),
-        ("display", "Display & Wallpaper"),
-        ("input", "Mouse, Touch & Gestures"),
-        ("keyboard", "Keyboard"),
-        ("audio", "Audio & Connectivity"),
-        ("shortcuts", "Shortcuts & Gestures"),
-        ("system", "General & System Info"),
+    let nav_groups: &[(&str, &[(&str, &str)])] = &[
+        (
+            "Personalize",
+            &[
+                ("appearance", "Theme & Wallpaper"),
+                ("notch", "Dynamic Island"),
+                ("lock", "Lock Screen"),
+                ("dock", "Dock & Launcher"),
+            ],
+        ),
+        (
+            "Hardware",
+            &[
+                ("display", "Display"),
+                ("input", "Mouse & Touch"),
+                ("keyboard", "Keyboard"),
+                ("audio", "Audio & Wireless"),
+            ],
+        ),
+        (
+            "System",
+            &[
+                ("shortcuts", "Shortcuts"),
+                ("system", "About & Reset"),
+            ],
+        ),
     ];
 
     let nav_buttons: Rc<RefCell<Vec<(String, Button)>>> = Rc::new(RefCell::new(Vec::new()));
@@ -141,37 +224,48 @@ fn build_ui(app: &Application) {
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
         .build();
-    let nav_list = GtkBox::new(Orientation::Vertical, 3);
-    for (i, (id, label)) in pages.iter().enumerate() {
-        let btn = Button::builder().label(*label).build();
-        btn.add_css_class("sidebar-nav-btn");
-        if let Some(child) = btn.child().and_then(|c| c.downcast::<Label>().ok()) {
-            child.set_halign(Align::Start);
-            child.set_xalign(0.0);
-        }
-        if i == 0 {
-            btn.add_css_class("active");
-        }
-        let stack_c = stack.clone();
-        let id_owned = (*id).to_string();
-        let nav_c = nav_buttons.clone();
-        btn.connect_clicked(move |_| {
-            stack_c.set_visible_child_name(&id_owned);
-            for (k, b) in nav_c.borrow().iter() {
-                if k == &id_owned {
-                    b.add_css_class("active");
-                } else {
-                    b.remove_css_class("active");
-                }
+    let nav_list = GtkBox::new(Orientation::Vertical, 2);
+
+    let mut first = true;
+    for (group_name, items) in nav_groups {
+        let gl = Label::new(Some(*group_name));
+        gl.set_halign(Align::Start);
+        gl.add_css_class("nav-group-label");
+        nav_list.append(&gl);
+
+        for (id, label) in *items {
+            let btn = Button::builder().label(*label).build();
+            btn.add_css_class("sidebar-nav-btn");
+            if let Some(child) = btn.child().and_then(|c| c.downcast::<Label>().ok()) {
+                child.set_halign(Align::Start);
+                child.set_xalign(0.0);
             }
-        });
-        nav_buttons.borrow_mut().push(((*id).to_string(), btn.clone()));
-        nav_list.append(&btn);
+            if first {
+                btn.add_css_class("active");
+                first = false;
+            }
+            let stack_c = stack.clone();
+            let id_owned = (*id).to_string();
+            let nav_c = nav_buttons.clone();
+            btn.connect_clicked(move |_| {
+                stack_c.set_visible_child_name(&id_owned);
+                for (k, b) in nav_c.borrow().iter() {
+                    if k == &id_owned {
+                        b.add_css_class("active");
+                    } else {
+                        b.remove_css_class("active");
+                    }
+                }
+            });
+            nav_buttons.borrow_mut().push(((*id).to_string(), btn.clone()));
+            nav_list.append(&btn);
+        }
     }
     nav_scroll.set_child(Some(&nav_list));
     sidebar.append(&nav_scroll);
+    sidebar.append(&status_lbl);
 
-    // ── RIGHT CONTENT PAGES ───────────────────────────────────────────────
+    // ── RIGHT CONTENT PAGES (Centered Editorial Column) ───────────────────
     stack.add_named(&wrap_page(build_appearance_page(&ctx, &hypr_state)), Some("appearance"));
     stack.add_named(&wrap_page(build_notch_page(&ctx)), Some("notch"));
     stack.add_named(&wrap_page(build_lock_page(&ctx)), Some("lock"));
@@ -190,57 +284,148 @@ fn build_ui(app: &Application) {
 }
 
 fn wrap_page(content: GtkBox) -> ScrolledWindow {
-    content.add_css_class("settings-content");
+    content.set_halign(Align::Center);
+    content.set_width_request(700);
+    let outer = GtkBox::new(Orientation::Vertical, 0);
+    outer.add_css_class("settings-content-outer");
+    outer.append(&content);
     ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
         .hexpand(true)
-        .child(&content)
+        .child(&outer)
         .build()
 }
 
-// ── PAGE 1: APPEARANCE & THEME ────────────────────────────────────────────
+// ── PAGE 1: THEME & WALLPAPER ─────────────────────────────────────────────
 fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -> GtkBox {
     let page = page_shell(
-        "Appearance & Theme",
-        "Customize Rivet's global AMOLED palette, typography, fluid physics, and Hyprland window chrome.",
+        "Theme & Wallpaper",
+        "Adapt Rivet's accent palette from your active wallpaper or pick a custom tone.",
     );
 
-    // Theme & Typography Card
-    let c1 = card_box();
+    // Hero Wallpaper-Accent Strip
+    let theme_st = ThemeState::load();
+    let wp_name = theme_st
+        .active_wallpaper
+        .as_deref()
+        .and_then(|p| std::path::Path::new(p).file_name())
+        .and_then(|n| n.to_str())
+        .unwrap_or("Active Wallpaper");
+
+    let hero = GtkBox::new(Orientation::Horizontal, 16);
+    hero.add_css_class("wallpaper-hero");
+    hero.set_valign(Align::Center);
+
+    let swatch = GtkBox::new(Orientation::Horizontal, 0);
+    swatch.add_css_class("accent-hero-swatch");
+    swatch.set_valign(Align::Center);
+    hero.append(&swatch);
+
+    let hero_mid = GtkBox::new(Orientation::Vertical, 3);
+    hero_mid.set_hexpand(true);
+    let h_title = Label::new(Some("Accent Source"));
+    h_title.set_halign(Align::Start);
+    h_title.add_css_class("row-title");
+    let h_sub = Label::new(Some(&format!("Wallpaper: {wp_name}")));
+    h_sub.set_halign(Align::Start);
+    h_sub.add_css_class("row-desc");
+    hero_mid.append(&h_title);
+    hero_mid.append(&h_sub);
+    hero.append(&hero_mid);
+
+    let use_wp = ctx.cfg.borrow().theme.use_wallpaper_accent;
+    let custom_color_container = GtkBox::new(Orientation::Vertical, 0);
+    custom_color_container.set_visible(!use_wp);
+
+    let tray = GtkBox::new(Orientation::Horizontal, 2);
+    tray.add_css_class("seg-tray");
+    let b_wp = Button::with_label("Wallpaper");
+    let b_cu = Button::with_label("Custom");
+    b_wp.add_css_class("seg-btn");
+    b_cu.add_css_class("seg-btn");
+    if use_wp {
+        b_wp.add_css_class("active");
+    } else {
+        b_cu.add_css_class("active");
+    }
+    let b_wp1 = b_wp.clone();
+    let b_cu1 = b_cu.clone();
+    let cc1 = custom_color_container.clone();
+    let ctx_wp = ctx.clone();
+    b_wp.connect_clicked(move |_| {
+        ctx_wp.cfg.borrow_mut().theme.use_wallpaper_accent = true;
+        b_wp1.add_css_class("active");
+        b_cu1.remove_css_class("active");
+        cc1.set_visible(false);
+        ctx_wp.save_and_reload("Synced with wallpaper");
+    });
+    let b_wp2 = b_wp.clone();
+    let b_cu2 = b_cu.clone();
+    let cc2 = custom_color_container.clone();
+    let ctx_cu = ctx.clone();
+    b_cu.connect_clicked(move |_| {
+        ctx_cu.cfg.borrow_mut().theme.use_wallpaper_accent = false;
+        b_cu2.add_css_class("active");
+        b_wp2.remove_css_class("active");
+        cc2.set_visible(true);
+        ctx_cu.save_and_reload("Custom accent active");
+    });
+    tray.append(&b_wp);
+    tray.append(&b_cu);
+    hero.append(&tray);
+
+    let wp_open = Button::with_label("Wallpapers");
+    wp_open.add_css_class("action-btn");
+    wp_open.connect_clicked(|_| run_rivetctl(&["toggle", "wallpaper"]));
+    hero.append(&wp_open);
+
+    page.append(&hero);
+
+    // Custom Accent Color row (shown smoothly when Custom is selected)
     let cur_accent = ctx.cfg.borrow().theme.accent_color.clone();
     let ctx_a = ctx.clone();
-    c1.append(&color_row(
-        "Global Accent Color",
-        "Primary accent used across highlights, sliders, and active badges",
+    let custom_card = group_box();
+    custom_card.set_margin_top(8);
+    custom_card.append(&color_row(
+        "Custom Accent Color",
+        "Overrides the wallpaper-extracted accent across Settings and Rivet",
         &cur_accent,
         move |hex| {
-            ctx_a.cfg.borrow_mut().theme.accent_color = hex;
-            ctx_a.save_and_reload("Accent color updated");
+            let mut c = ctx_a.cfg.borrow_mut();
+            c.theme.use_wallpaper_accent = false;
+            c.theme.accent_color = hex;
+            drop(c);
+            ctx_a.save_and_reload("Custom accent applied");
         },
     ));
-    c1.append(&row_sep());
+    custom_color_container.append(&custom_card);
+    page.append(&custom_color_container);
+
+    // Surface & Typography
+    page.append(&section_title("Surfaces & Motion"));
+    let g1 = group_box();
 
     let cur_font = ctx.cfg.borrow().theme.font_family.clone();
     let ctx_f = ctx.clone();
-    c1.append(&font_row(
-        "Global UI Font",
+    g1.append(&font_row(
+        "Interface Font",
         "Default font family across Rivet surfaces",
         &ctx.fonts,
         &cur_font,
         move |fam| {
             ctx_f.cfg.borrow_mut().theme.font_family = fam;
-            ctx_f.save_and_reload("Global font updated");
+            ctx_f.save_and_reload("Interface font saved");
         },
     ));
-    c1.append(&row_sep());
+    g1.append(&row_sep());
 
-    // Fluid Motion
     let mode_row = setting_row(
         "Fluid Motion",
         "Physics-driven edge welding and spring animations",
     );
-    let mode_btns = GtkBox::new(Orientation::Horizontal, 6);
+    let mode_tray = GtkBox::new(Orientation::Horizontal, 2);
+    mode_tray.add_css_class("seg-tray");
     let modes = [
         ("Full", AnimationMode::Full),
         ("Reduced", AnimationMode::Reduced),
@@ -250,7 +435,7 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
     let cur_mode = ctx.cfg.borrow().animation_mode;
     for (label, m) in modes {
         let b = Button::with_label(label);
-        b.add_css_class("pill-btn");
+        b.add_css_class("seg-btn");
         if cur_mode == m {
             b.add_css_class("active");
         }
@@ -265,33 +450,20 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
                     btn.remove_css_class("active");
                 }
             }
-            ctx_c.save_and_reload("Motion mode updated");
+            ctx_c.save_and_reload("Motion mode saved");
         });
         mode_widgets.borrow_mut().push((m, b.clone()));
-        mode_btns.append(&b);
+        mode_tray.append(&b);
     }
-    mode_row.append(&mode_btns);
-    c1.append(&mode_row);
-    c1.append(&row_sep());
-
-    let cur_hc = ctx.cfg.borrow().high_contrast;
-    let ctx_hc = ctx.clone();
-    c1.append(&switch_row(
-        "High-Contrast Hairlines",
-        "Crisper 1px borders around AMOLED surfaces",
-        cur_hc,
-        move |v| {
-            ctx_hc.cfg.borrow_mut().high_contrast = v;
-            ctx_hc.save_and_reload("Contrast updated");
-        },
-    ));
-    c1.append(&row_sep());
+    mode_row.append(&mode_tray);
+    g1.append(&mode_row);
+    g1.append(&row_sep());
 
     let cur_r = ctx.cfg.borrow().theme.corner_radius;
     let ctx_r = ctx.clone();
-    c1.append(&slider_row(
+    g1.append(&slider_row(
         "Panel Corner Radius",
-        "Rounded corners for Rivet panels (px)",
+        "Rounding for Rivet shell panels",
         0.0,
         32.0,
         1.0,
@@ -299,16 +471,16 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
         "px",
         move |v| {
             ctx_r.cfg.borrow_mut().theme.corner_radius = v;
-            ctx_r.save_and_reload("Corner radius updated");
+            ctx_r.save_and_reload("Corner radius saved");
         },
     ));
-    c1.append(&row_sep());
+    g1.append(&row_sep());
 
     let cur_op = ctx.cfg.borrow().theme.panel_opacity * 100.0;
     let ctx_op = ctx.clone();
-    c1.append(&slider_row(
-        "Panel Opacity",
-        "AMOLED surface opacity (50%–100%)",
+    g1.append(&slider_row(
+        "Surface Opacity",
+        "AMOLED panel opacity",
         50.0,
         100.0,
         1.0,
@@ -316,19 +488,32 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
         "%",
         move |v| {
             ctx_op.cfg.borrow_mut().theme.panel_opacity = v / 100.0;
-            ctx_op.save_and_reload("Panel opacity updated");
+            ctx_op.save_and_reload("Opacity saved");
         },
     ));
-    page.append(&section_title("RIVET SURFACE STYLE"));
-    page.append(&c1);
+    g1.append(&row_sep());
 
-    // Hyprland Window Chrome Card
-    let c2 = card_box();
+    let cur_hc = ctx.cfg.borrow().high_contrast;
+    let ctx_hc = ctx.clone();
+    g1.append(&switch_row(
+        "High Contrast",
+        "Increase edge clarity for shell overlays",
+        cur_hc,
+        move |v| {
+            ctx_hc.cfg.borrow_mut().high_contrast = v;
+            ctx_hc.save_and_reload("Contrast saved");
+        },
+    ));
+    page.append(&g1);
+
+    // Hyprland Window Chrome
+    page.append(&section_title("Hyprland Windows"));
+    let g2 = group_box();
     let hs = hypr_st.borrow().clone();
     let ctx_g1 = ctx.clone();
-    c2.append(&slider_row(
-        "Window Gaps (Inner)",
-        "Spacing between adjacent windows (Hyprland)",
+    g2.append(&slider_row(
+        "Inner Gaps",
+        "Space between adjacent windows",
         0.0,
         32.0,
         1.0,
@@ -339,12 +524,12 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
             ctx_g1.set_status("Inner gaps applied");
         },
     ));
-    c2.append(&row_sep());
+    g2.append(&row_sep());
 
     let ctx_g2 = ctx.clone();
-    c2.append(&slider_row(
-        "Window Gaps (Outer)",
-        "Spacing between windows and screen edge",
+    g2.append(&slider_row(
+        "Outer Gaps",
+        "Margin around screen edges",
         0.0,
         48.0,
         1.0,
@@ -355,12 +540,12 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
             ctx_g2.set_status("Outer gaps applied");
         },
     ));
-    c2.append(&row_sep());
+    g2.append(&row_sep());
 
     let ctx_rd = ctx.clone();
-    c2.append(&slider_row(
-        "Window Corner Rounding",
-        "Hyprland window corner radius",
+    g2.append(&slider_row(
+        "Window Rounding",
+        "Corner radius on application windows",
         0.0,
         32.0,
         1.0,
@@ -368,92 +553,90 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
         "px",
         move |v| {
             hypr::apply_rounding(v.round() as i32);
-            ctx_rd.set_status("Window rounding applied");
+            ctx_rd.set_status("Rounding applied");
         },
     ));
-    c2.append(&row_sep());
+    g2.append(&row_sep());
 
     let ctx_bl = ctx.clone();
-    c2.append(&switch_row(
-        "Compositor Blur",
-        "Enable Hyprland background blur behind translucent windows",
+    g2.append(&switch_row(
+        "Background Blur",
+        "Compositor blur behind translucent windows",
         hs.blur_enabled,
         move |v| {
             hypr::apply_blur(v);
-            ctx_bl.set_status("Blur toggled");
+            ctx_bl.set_status("Blur updated");
         },
     ));
-    c2.append(&row_sep());
+    g2.append(&row_sep());
 
     let ctx_sh = ctx.clone();
-    c2.append(&switch_row(
-        "Window Drop Shadows",
-        "Soft ambient shadows around floating windows",
+    g2.append(&switch_row(
+        "Window Shadows",
+        "Soft elevation shadows for floating windows",
         hs.shadow_enabled,
         move |v| {
             hypr::apply_shadows(v);
-            ctx_sh.set_status("Shadows toggled");
+            ctx_sh.set_status("Shadows updated");
         },
     ));
-    c2.append(&row_sep());
+    g2.append(&row_sep());
 
     let ctx_an = ctx.clone();
-    c2.append(&switch_row(
-        "Hyprland Window Animations",
-        "Smooth pop-in, slide, and spring window animations",
+    g2.append(&switch_row(
+        "Window Animations",
+        "Smooth compositor transitions when opening and switching windows",
         hs.animations_enabled,
         move |v| {
             hypr::apply_hypr_animations(v);
-            ctx_an.set_status("Hyprland animations toggled");
+            ctx_an.set_status("Animations updated");
         },
     ));
-    page.append(&section_title("HYPRLAND WINDOW CHROME"));
-    page.append(&c2);
+    page.append(&g2);
     page
 }
 
-// ── PAGE 2: DYNAMIC ISLAND (NOTCH) ────────────────────────────────────────
+// ── PAGE 2: DYNAMIC ISLAND ────────────────────────────────────────────────
 fn build_notch_page(ctx: &AppCtx) -> GtkBox {
     let page = page_shell(
-        "Dynamic Island (Notch)",
-        "Customize every font, clock style, clock color, audio visualizer, and notification behavior in the top notch.",
+        "Dynamic Island",
+        "Customize notch typography, clock appearance, audio visualizer, and notification droplets.",
     );
 
-    let c1 = card_box();
+    page.append(&section_title("Clock & Typography"));
+    let g1 = group_box();
+
     let cur_nfont = ctx.cfg.borrow().notch.font_family.clone();
     let ctx_nf = ctx.clone();
-    c1.append(&font_row(
-        "Notch UI Font",
-        "Font used for notifications, media titles, OSDs, and Hub labels",
+    g1.append(&font_row(
+        "Notch Font",
+        "Typeface for notifications, media titles, and OSDs",
         &ctx.fonts,
         &cur_nfont,
         move |fam| {
             ctx_nf.cfg.borrow_mut().notch.font_family = fam;
-            ctx_nf.save_and_reload("Notch font updated");
+            ctx_nf.save_and_reload("Notch font saved");
         },
     ));
-    c1.append(&row_sep());
+    g1.append(&row_sep());
 
     let cur_cfont = ctx.cfg.borrow().notch.clock_font_family.clone();
     let ctx_cf = ctx.clone();
-    c1.append(&font_row(
-        "Notch Clock Font",
+    g1.append(&font_row(
+        "Clock Font",
         "Dedicated typeface for the idle notch clock",
         &ctx.fonts,
         &cur_cfont,
         move |fam| {
             ctx_cf.cfg.borrow_mut().notch.clock_font_family = fam;
-            ctx_cf.save_and_reload("Notch clock font updated");
+            ctx_cf.save_and_reload("Clock font saved");
         },
     ));
-    c1.append(&row_sep());
+    g1.append(&row_sep());
 
-    // Clock Style buttons
-    let style_row = setting_row(
-        "Idle Notch Clock Style",
-        "Choose the visual typography layout of the notch clock",
-    );
-    let style_box = GtkBox::new(Orientation::Horizontal, 6);
+    let style_row = setting_row("Clock Style", "Visual layout in the idle and expanded notch");
+    let style_tray = GtkBox::new(Orientation::Horizontal, 2);
+    style_tray.add_css_class("seg-tray");
     let styles = [
         ClockStyle::Modern,
         ClockStyle::DualTone,
@@ -464,7 +647,7 @@ fn build_notch_page(ctx: &AppCtx) -> GtkBox {
     let cur_style = ClockStyle::from_str_id(&ctx.cfg.borrow().notch.clock_style);
     for st in styles {
         let b = Button::with_label(st.label());
-        b.add_css_class("pill-btn");
+        b.add_css_class("seg-btn");
         if st == cur_style {
             b.add_css_class("active");
         }
@@ -479,33 +662,33 @@ fn build_notch_page(ctx: &AppCtx) -> GtkBox {
                     btn.remove_css_class("active");
                 }
             }
-            ctx_s.save_and_reload("Notch clock style updated");
+            ctx_s.save_and_reload("Clock style saved");
         });
         style_btns.borrow_mut().push((st, b.clone()));
-        style_box.append(&b);
+        style_tray.append(&b);
     }
-    style_row.append(&style_box);
-    c1.append(&style_row);
-    c1.append(&row_sep());
+    style_row.append(&style_tray);
+    g1.append(&style_row);
+    g1.append(&row_sep());
 
     let cur_cc = ctx.cfg.borrow().notch.clock_color.clone();
     let ctx_cc = ctx.clone();
-    c1.append(&color_row(
-        "Notch Clock Color",
-        "Primary color for the idle & expanded notch clock digits",
+    g1.append(&color_row(
+        "Clock Color",
+        "Color of the notch clock digits",
         &cur_cc,
         move |hex| {
             ctx_cc.cfg.borrow_mut().notch.clock_color = hex;
-            ctx_cc.save_and_reload("Notch clock color updated");
+            ctx_cc.save_and_reload("Notch clock color saved");
         },
     ));
-    c1.append(&row_sep());
+    g1.append(&row_sep());
 
     let cur_cs = ctx.cfg.borrow().notch.clock_size_scale * 100.0;
     let ctx_cs = ctx.clone();
-    c1.append(&slider_row(
-        "Notch Clock Size Scale",
-        "Scale the idle notch clock typography (75%–140%)",
+    g1.append(&slider_row(
+        "Clock Size",
+        "Scale idle notch clock typography",
         75.0,
         140.0,
         5.0,
@@ -513,32 +696,32 @@ fn build_notch_page(ctx: &AppCtx) -> GtkBox {
         "%",
         move |v| {
             ctx_cs.cfg.borrow_mut().notch.clock_size_scale = v / 100.0;
-            ctx_cs.save_and_reload("Clock scale updated");
+            ctx_cs.save_and_reload("Clock scale saved");
         },
     ));
-    page.append(&section_title("TYPOGRAPHY & CLOCK"));
-    page.append(&c1);
+    page.append(&g1);
 
-    // Visualizer & Notifications Card
-    let c2 = card_box();
+    page.append(&section_title("Audio Visualizer & Notifications"));
+    let g2 = group_box();
+
     let cur_vc = ctx.cfg.borrow().notch.visualizer_color.clone();
     let ctx_vc = ctx.clone();
-    c2.append(&color_row(
-        "Audio Visualizer Color",
-        "Color of the 5-band live music visualizer bars",
+    g2.append(&color_row(
+        "Visualizer Color",
+        "Bar color for live music playback",
         &cur_vc,
         move |hex| {
             ctx_vc.cfg.borrow_mut().notch.visualizer_color = hex;
-            ctx_vc.save_and_reload("Visualizer color updated");
+            ctx_vc.save_and_reload("Visualizer color saved");
         },
     ));
-    c2.append(&row_sep());
+    g2.append(&row_sep());
 
     let cur_vs = ctx.cfg.borrow().notch.visualizer_sensitivity * 100.0;
     let ctx_vs = ctx.clone();
-    c2.append(&slider_row(
+    g2.append(&slider_row(
         "Visualizer Sensitivity",
-        "Responsiveness of the 5-band audio bars (40%–250%)",
+        "Responsiveness of the 5-band audio bars",
         40.0,
         250.0,
         5.0,
@@ -546,16 +729,16 @@ fn build_notch_page(ctx: &AppCtx) -> GtkBox {
         "%",
         move |v| {
             ctx_vs.cfg.borrow_mut().notch.visualizer_sensitivity = v / 100.0;
-            ctx_vs.save_and_reload("Visualizer sensitivity updated");
+            ctx_vs.save_and_reload("Sensitivity saved");
         },
     ));
-    c2.append(&row_sep());
+    g2.append(&row_sep());
 
     let cur_dt = ctx.cfg.borrow().notch.notification_dot_timeout_secs as f64;
     let ctx_dt = ctx.clone();
-    c2.append(&slider_row(
+    g2.append(&slider_row(
         "Notification Dot Timeout",
-        "Auto-clear collected notification dots after this duration",
+        "Clear collected dots automatically after this time",
         5.0,
         300.0,
         5.0,
@@ -563,50 +746,49 @@ fn build_notch_page(ctx: &AppCtx) -> GtkBox {
         "s",
         move |v| {
             ctx_dt.cfg.borrow_mut().notch.notification_dot_timeout_secs = v.round() as u64;
-            ctx_dt.save_and_reload("Notification timeout updated");
+            ctx_dt.save_and_reload("Timeout saved");
         },
     ));
-    c2.append(&row_sep());
+    g2.append(&row_sep());
 
     let cur_res = ctx.cfg.borrow().notch.show_system_resources;
     let ctx_res = ctx.clone();
-    c2.append(&switch_row(
-        "Show System Resources in Hub",
-        "Display live CPU, RAM, and temperature telemetry in expanded idle notch",
+    g2.append(&switch_row(
+        "Hub System Telemetry",
+        "Show live CPU, RAM, and temperature in expanded idle notch",
         cur_res,
         move |v| {
             ctx_res.cfg.borrow_mut().notch.show_system_resources = v;
-            ctx_res.save_and_reload("Hub telemetry updated");
+            ctx_res.save_and_reload("Telemetry updated");
         },
     ));
-    c2.append(&row_sep());
+    g2.append(&row_sep());
 
     let cur_conn = ctx.cfg.borrow().notch.show_connectivity_icons;
     let ctx_conn = ctx.clone();
-    c2.append(&switch_row(
-        "Show Wi-Fi & Bluetooth Indicators",
-        "Display live connectivity status badges in the notch",
+    g2.append(&switch_row(
+        "Connectivity Badges",
+        "Show Wi-Fi and Bluetooth state in the notch",
         cur_conn,
         move |v| {
             ctx_conn.cfg.borrow_mut().notch.show_connectivity_icons = v;
-            ctx_conn.save_and_reload("Connectivity indicators updated");
+            ctx_conn.save_and_reload("Connectivity badges updated");
         },
     ));
-    c2.append(&row_sep());
+    g2.append(&row_sep());
 
     let cur_lyr = ctx.cfg.borrow().notch.show_lyrics_on_hover;
     let ctx_lyr = ctx.clone();
-    c2.append(&switch_row(
-        "Show Synced Lyrics on Hover",
-        "Reveal live LRCLIB lyrics when hovering the music notch",
+    g2.append(&switch_row(
+        "Hover Lyrics",
+        "Show synced LRCLIB lyrics when hovering active music",
         cur_lyr,
         move |v| {
             ctx_lyr.cfg.borrow_mut().notch.show_lyrics_on_hover = v;
-            ctx_lyr.save_and_reload("Notch lyrics setting updated");
+            ctx_lyr.save_and_reload("Hover lyrics updated");
         },
     ));
-    page.append(&section_title("VISUALIZER, HUB & NOTIFICATIONS"));
-    page.append(&c2);
+    page.append(&g2);
     page
 }
 
@@ -614,43 +796,45 @@ fn build_notch_page(ctx: &AppCtx) -> GtkBox {
 fn build_lock_page(ctx: &AppCtx) -> GtkBox {
     let page = page_shell(
         "Lock Screen",
-        "Customize lock screen fonts, giant clock size & color, wallpaper scrim, greeting, media player, and identity pill.",
+        "Customize clock typeface, scale, color hierarchy, wallpaper dim scrim, and lock screen widgets.",
     );
 
-    let c1 = card_box();
+    page.append(&section_title("Typography & Colors"));
+    let g1 = group_box();
+
     let cur_lf = ctx.cfg.borrow().lock_screen.font_family.clone();
     let ctx_lf = ctx.clone();
-    c1.append(&font_row(
-        "Lock Screen UI Font",
+    g1.append(&font_row(
+        "Interface Font",
         "Font for date, greeting, lyrics, and account pill",
         &ctx.fonts,
         &cur_lf,
         move |fam| {
             ctx_lf.cfg.borrow_mut().lock_screen.font_family = fam;
-            ctx_lf.save_and_reload("Lock Screen UI font updated");
+            ctx_lf.save_and_reload("Lock UI font saved");
         },
     ));
-    c1.append(&row_sep());
+    g1.append(&row_sep());
 
     let cur_lcf = ctx.cfg.borrow().lock_screen.clock_font_family.clone();
     let ctx_lcf = ctx.clone();
-    c1.append(&font_row(
-        "Lock Screen Clock Font",
-        "Display typeface for the monumental lock screen clock",
+    g1.append(&font_row(
+        "Clock Font",
+        "Display typeface for the lock screen clock",
         &ctx.fonts,
         &cur_lcf,
         move |fam| {
             ctx_lcf.cfg.borrow_mut().lock_screen.clock_font_family = fam;
-            ctx_lcf.save_and_reload("Lock clock font updated");
+            ctx_lcf.save_and_reload("Lock clock font saved");
         },
     ));
-    c1.append(&row_sep());
+    g1.append(&row_sep());
 
     let cur_sz = ctx.cfg.borrow().lock_screen.clock_size;
     let ctx_sz = ctx.clone();
-    c1.append(&slider_row(
-        "Lock Clock Font Size",
-        "Monumental clock height in points (64–150 pt)",
+    g1.append(&slider_row(
+        "Clock Size",
+        "Height of the lock screen time digits",
         64.0,
         150.0,
         2.0,
@@ -658,58 +842,58 @@ fn build_lock_page(ctx: &AppCtx) -> GtkBox {
         "pt",
         move |v| {
             ctx_sz.cfg.borrow_mut().lock_screen.clock_size = v;
-            ctx_sz.save_and_reload("Lock clock size updated");
+            ctx_sz.save_and_reload("Lock clock size saved");
         },
     ));
-    c1.append(&row_sep());
+    g1.append(&row_sep());
 
     let cur_cc = ctx.cfg.borrow().lock_screen.clock_color.clone();
     let ctx_cc = ctx.clone();
-    c1.append(&color_row(
-        "Lock Clock Color",
-        "Color of the giant lock screen time digits",
+    g1.append(&color_row(
+        "Clock Color",
+        "Primary color for lock screen digits",
         &cur_cc,
         move |hex| {
             ctx_cc.cfg.borrow_mut().lock_screen.clock_color = hex;
-            ctx_cc.save_and_reload("Lock clock color updated");
+            ctx_cc.save_and_reload("Lock clock color saved");
         },
     ));
-    c1.append(&row_sep());
+    g1.append(&row_sep());
 
     let cur_dc = ctx.cfg.borrow().lock_screen.date_color.clone();
     let ctx_dc = ctx.clone();
-    c1.append(&color_row(
+    g1.append(&color_row(
         "Date & Greeting Color",
-        "Color of the date line and custom lock screen greeting",
+        "Color for the date line and optional personal greeting",
         &cur_dc,
         move |hex| {
             ctx_dc.cfg.borrow_mut().lock_screen.date_color = hex;
-            ctx_dc.save_and_reload("Lock date color updated");
+            ctx_dc.save_and_reload("Lock date color saved");
         },
     ));
-    c1.append(&row_sep());
+    g1.append(&row_sep());
 
     let cur_ac = ctx.cfg.borrow().lock_screen.accent_color.clone();
     let ctx_ac = ctx.clone();
-    c1.append(&color_row(
-        "Capsule & Ring Accent",
-        "Accent color for password capsule verifying pulse and avatar ring",
+    g1.append(&color_row(
+        "Password Capsule Accent",
+        "Color for verifying pulse and account ring",
         &cur_ac,
         move |hex| {
             ctx_ac.cfg.borrow_mut().lock_screen.accent_color = hex;
-            ctx_ac.save_and_reload("Lock accent color updated");
+            ctx_ac.save_and_reload("Lock accent saved");
         },
     ));
-    page.append(&section_title("LOCK SCREEN TYPOGRAPHY & COLORS"));
-    page.append(&c1);
+    page.append(&g1);
 
-    // Elements & Scrim Card
-    let c2 = card_box();
+    page.append(&section_title("Elements & Atmosphere"));
+    let g2 = group_box();
+
     let cur_scrim = ctx.cfg.borrow().lock_screen.scrim_opacity * 100.0;
     let ctx_sc = ctx.clone();
-    c2.append(&slider_row(
+    g2.append(&slider_row(
         "Wallpaper Dim Scrim",
-        "Darkening gradient over your wallpaper for readability",
+        "Subtle darkening over wallpaper for crisp legibility",
         0.0,
         85.0,
         1.0,
@@ -717,110 +901,106 @@ fn build_lock_page(ctx: &AppCtx) -> GtkBox {
         "%",
         move |v| {
             ctx_sc.cfg.borrow_mut().lock_screen.scrim_opacity = v / 100.0;
-            ctx_sc.save_and_reload("Lock scrim opacity updated");
+            ctx_sc.save_and_reload("Scrim saved");
         },
     ));
-    c2.append(&row_sep());
+    g2.append(&row_sep());
 
-    // Custom Greeting Entry
-    let greet_row = setting_row(
-        "Custom Greeting",
-        "Optional personal message shown beneath the date (leave blank to hide)",
-    );
+    let greet_row = setting_row("Greeting Line", "Optional text shown under the date");
     let greet_entry = Entry::new();
     greet_entry.add_css_class("text-entry");
-    greet_entry.set_placeholder_text(Some("e.g. Stay focused."));
+    greet_entry.set_placeholder_text(Some("Leave empty to hide"));
     greet_entry.set_text(&ctx.cfg.borrow().lock_screen.greeting);
     let ctx_gr = ctx.clone();
     greet_entry.connect_changed(move |e| {
         ctx_gr.cfg.borrow_mut().lock_screen.greeting = e.text().to_string();
-        ctx_gr.save_and_reload("Lock greeting updated");
+        ctx_gr.save_and_reload("Greeting saved");
     });
     greet_row.append(&greet_entry);
-    c2.append(&greet_row);
-    c2.append(&row_sep());
+    g2.append(&greet_row);
+    g2.append(&row_sep());
 
     let cur_mp = ctx.cfg.borrow().lock_screen.show_media_player;
     let ctx_mp = ctx.clone();
-    c2.append(&switch_row(
-        "Show Media Player Card",
-        "Display album artwork and playback controls while music plays",
+    g2.append(&switch_row(
+        "Media Player",
+        "Show album art and playback controls while audio plays",
         cur_mp,
         move |v| {
             ctx_mp.cfg.borrow_mut().lock_screen.show_media_player = v;
-            ctx_mp.save_and_reload("Lock media player updated");
+            ctx_mp.save_and_reload("Lock media updated");
         },
     ));
-    c2.append(&row_sep());
+    g2.append(&row_sep());
 
     let cur_ly = ctx.cfg.borrow().lock_screen.show_lyrics;
     let ctx_ly = ctx.clone();
-    c2.append(&switch_row(
-        "Show Live Synced Lyrics",
-        "Display synchronized lyrics on the lock screen",
+    g2.append(&switch_row(
+        "Synced Lyrics",
+        "Display live synchronized lyrics above the media card",
         cur_ly,
         move |v| {
             ctx_ly.cfg.borrow_mut().lock_screen.show_lyrics = v;
             ctx_ly.save_and_reload("Lock lyrics updated");
         },
     ));
-    c2.append(&row_sep());
+    g2.append(&row_sep());
 
     let cur_ap = ctx.cfg.borrow().lock_screen.show_account_pill;
     let ctx_ap = ctx.clone();
-    c2.append(&switch_row(
-        "Show Account Avatar Pill",
-        "Display ~/.face avatar, display name, and user@host pill",
+    g2.append(&switch_row(
+        "Account Avatar Pill",
+        "Show ~/.face avatar and user identity",
         cur_ap,
         move |v| {
             ctx_ap.cfg.borrow_mut().lock_screen.show_account_pill = v;
-            ctx_ap.save_and_reload("Lock account pill updated");
+            ctx_ap.save_and_reload("Account pill updated");
         },
     ));
-    c2.append(&row_sep());
+    g2.append(&row_sep());
 
     let cur_bm = ctx.cfg.borrow().lock_screen.show_brand_mark;
     let ctx_bm = ctx.clone();
-    c2.append(&switch_row(
-        "Show Rivet Brand Mark",
-        "Subtle top-left Rivet emblem on the lock screen",
+    g2.append(&switch_row(
+        "Rivet Emblem",
+        "Subtle top-left brand mark on the lock screen",
         cur_bm,
         move |v| {
             ctx_bm.cfg.borrow_mut().lock_screen.show_brand_mark = v;
-            ctx_bm.save_and_reload("Lock brand mark updated");
+            ctx_bm.save_and_reload("Brand mark updated");
         },
     ));
-    c2.append(&row_sep());
+    g2.append(&row_sep());
 
     let preview_row = setting_row(
-        "Test Lock Screen Now",
-        "Lock your session immediately to preview your new fonts and colors",
+        "Preview Lock Screen",
+        "Lock your session immediately to inspect your layout",
     );
-    let preview_btn = Button::with_label("Lock & Preview");
-    preview_btn.add_css_class("pill-btn");
-    preview_btn.add_css_class("active");
+    let preview_btn = Button::with_label("Lock Now");
+    preview_btn.add_css_class("action-btn");
+    preview_btn.add_css_class("primary");
     preview_btn.connect_clicked(|_| run_rivetctl(&["lock"]));
     preview_row.append(&preview_btn);
-    c2.append(&preview_row);
-
-    page.append(&section_title("COMPONENTS & PREVIEW"));
-    page.append(&c2);
+    g2.append(&preview_row);
+    page.append(&g2);
     page
 }
 
-// ── PAGE 4: DOCK & APP FINDER ─────────────────────────────────────────────
+// ── PAGE 4: DOCK & LAUNCHER ───────────────────────────────────────────────
 fn build_dock_page(ctx: &AppCtx) -> GtkBox {
     let page = page_shell(
-        "Dock & App Finder",
-        "Tune edge-dwell responsiveness, dock icon sizing, and the spatial OLED Application Finder.",
+        "Dock & Launcher",
+        "Adjust edge-trigger timing, dock icon proportions, and the Application Finder grid.",
     );
 
-    let c1 = card_box();
+    page.append(&section_title("Dock"));
+    let g1 = group_box();
+
     let cur_dwell = ctx.cfg.borrow().edge_dwell_ms as f64;
     let ctx_dw = ctx.clone();
-    c1.append(&slider_row(
-        "Edge Dwell Trigger Delay",
-        "Hover time at screen edge before revealing Dock or Panels",
+    g1.append(&slider_row(
+        "Edge Dwell Delay",
+        "Hover duration before revealing Dock or edge panels",
         40.0,
         400.0,
         10.0,
@@ -828,16 +1008,16 @@ fn build_dock_page(ctx: &AppCtx) -> GtkBox {
         "ms",
         move |v| {
             ctx_dw.cfg.borrow_mut().edge_dwell_ms = v.round() as u32;
-            ctx_dw.save_and_reload("Edge dwell updated");
+            ctx_dw.save_and_reload("Edge dwell saved");
         },
     ));
-    c1.append(&row_sep());
+    g1.append(&row_sep());
 
     let cur_di = ctx.cfg.borrow().dock.icon_size;
     let ctx_di = ctx.clone();
-    c1.append(&slider_row(
-        "Dock Icon Size",
-        "Base size of application icons in the bottom dock",
+    g1.append(&slider_row(
+        "Icon Size",
+        "Base icon size in the bottom dock",
         32.0,
         64.0,
         2.0,
@@ -845,16 +1025,16 @@ fn build_dock_page(ctx: &AppCtx) -> GtkBox {
         "px",
         move |v| {
             ctx_di.cfg.borrow_mut().dock.icon_size = v;
-            ctx_di.save_and_reload("Dock icon size updated");
+            ctx_di.save_and_reload("Dock icon size saved");
         },
     ));
-    c1.append(&row_sep());
+    g1.append(&row_sep());
 
     let cur_ds = ctx.cfg.borrow().dock.active_scale * 100.0;
     let ctx_ds = ctx.clone();
-    c1.append(&slider_row(
+    g1.append(&slider_row(
         "Active App Magnification",
-        "Scale factor for the focused center app in the dock",
+        "Scale factor for the centered active app",
         100.0,
         145.0,
         2.0,
@@ -862,58 +1042,59 @@ fn build_dock_page(ctx: &AppCtx) -> GtkBox {
         "%",
         move |v| {
             ctx_ds.cfg.borrow_mut().dock.active_scale = v / 100.0;
-            ctx_ds.save_and_reload("Active magnification updated");
+            ctx_ds.save_and_reload("Magnification saved");
         },
     ));
-    c1.append(&row_sep());
+    g1.append(&row_sep());
 
     let cur_ah = ctx.cfg.borrow().dock.auto_hide;
     let ctx_ah = ctx.clone();
-    c1.append(&switch_row(
+    g1.append(&switch_row(
         "Auto-Hide Dock",
-        "Hide the dock automatically until bottom-center edge hover",
+        "Keep dock tucked away until bottom-edge hover",
         cur_ah,
         move |v| {
             ctx_ah.cfg.borrow_mut().dock.auto_hide = v;
-            ctx_ah.save_and_reload("Dock auto-hide updated");
+            ctx_ah.save_and_reload("Auto-hide updated");
         },
     ));
-    c1.append(&row_sep());
+    g1.append(&row_sep());
 
     let cur_rd = ctx.cfg.borrow().dock.show_running_dots;
     let ctx_rd = ctx.clone();
-    c1.append(&switch_row(
-        "Running Window Indicators",
-        "Show colored dots below active and running applications",
+    g1.append(&switch_row(
+        "Running Indicators",
+        "Show subtle status dots beneath open apps",
         cur_rd,
         move |v| {
             ctx_rd.cfg.borrow_mut().dock.show_running_dots = v;
             ctx_rd.save_and_reload("Running dots updated");
         },
     ));
-    page.append(&section_title("CONTEXT-AWARE DOCK"));
-    page.append(&c1);
+    page.append(&g1);
 
-    let c2 = card_box();
+    page.append(&section_title("Application Finder"));
+    let g2 = group_box();
+
     let cur_af = ctx.cfg.borrow().app_finder.font_family.clone();
     let ctx_af = ctx.clone();
-    c2.append(&font_row(
-        "App Finder Font",
-        "Font used inside the bottom-left Application Finder",
+    g2.append(&font_row(
+        "Launcher Font",
+        "Typeface used inside the bottom-left Application Finder",
         &ctx.fonts,
         &cur_af,
         move |fam| {
             ctx_af.cfg.borrow_mut().app_finder.font_family = fam;
-            ctx_af.save_and_reload("App Finder font updated");
+            ctx_af.save_and_reload("Launcher font saved");
         },
     ));
-    c2.append(&row_sep());
+    g2.append(&row_sep());
 
     let cur_cols = ctx.cfg.borrow().app_finder.columns as f64;
     let ctx_cols = ctx.clone();
-    c2.append(&slider_row(
-        "App Finder Grid Columns",
-        "Number of icon columns in the visual grid (3–6)",
+    g2.append(&slider_row(
+        "Grid Columns",
+        "Number of icon columns in the launcher",
         3.0,
         6.0,
         1.0,
@@ -921,41 +1102,40 @@ fn build_dock_page(ctx: &AppCtx) -> GtkBox {
         " cols",
         move |v| {
             ctx_cols.cfg.borrow_mut().app_finder.columns = v.round() as u32;
-            ctx_cols.save_and_reload("App Finder columns updated");
+            ctx_cols.save_and_reload("Launcher columns saved");
         },
     ));
-    c2.append(&row_sep());
+    g2.append(&row_sep());
 
     let cur_ag = ctx.cfg.borrow().app_finder.accent_glow;
     let ctx_ag = ctx.clone();
-    c2.append(&switch_row(
-        "Per-App Accent Highlight",
-        "Tint selected tiles with each app icon's dominant color",
+    g2.append(&switch_row(
+        "Per-App Accent Tint",
+        "Tint selected tiles with each icon's dominant color",
         cur_ag,
         move |v| {
             ctx_ag.cfg.borrow_mut().app_finder.accent_glow = v;
-            ctx_ag.save_and_reload("App accent glow updated");
+            ctx_ag.save_and_reload("App tint updated");
         },
     ));
-    page.append(&section_title("APPLICATION FINDER"));
-    page.append(&c2);
+    page.append(&g2);
     page
 }
 
-// ── PAGE 5: DISPLAY & WALLPAPER ───────────────────────────────────────────
+// ── PAGE 5: DISPLAY ───────────────────────────────────────────────────────
 fn build_display_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -> GtkBox {
     let page = page_shell(
-        "Display & Wallpaper",
-        "Configure live monitor resolution, scaling, brightness, Night Light color temperature, and wallpapers.",
+        "Display",
+        "Configure resolution, scaling, backlight brightness, and Night Light warmth.",
     );
 
     let hs = hypr_st.borrow().clone();
-    let c1 = card_box();
+    page.append(&section_title("Monitor"));
+    let g1 = group_box();
 
-    // Resolution & Refresh Rate dropdown
     let mode_row = setting_row(
-        &format!("Resolution & Refresh ({})", hs.monitor_output),
-        "Applies live via Hyprland and persists to hyprland.lua",
+        &format!("Resolution ({})", hs.monitor_output),
+        "Applies live and persists to hyprland.lua",
     );
     let mode_refs: Vec<&str> = hs.available_modes.iter().map(String::as_str).collect();
     let mode_list = StringList::new(&mode_refs);
@@ -972,24 +1152,21 @@ fn build_display_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -> G
             let mut st = hypr_m.borrow_mut();
             st.monitor_mode = mode.clone();
             hypr::apply_monitor(&st.monitor_output, &st.monitor_mode, st.monitor_scale);
-            ctx_m.set_status(&format!("Display mode set to {mode}"));
+            ctx_m.set_status(&format!("Mode: {mode}"));
         }
     });
     mode_row.append(&mode_dd);
-    c1.append(&mode_row);
-    c1.append(&row_sep());
+    g1.append(&mode_row);
+    g1.append(&row_sep());
 
-    // Scale selector
-    let scale_row = setting_row(
-        "Display Scale",
-        "UI scaling factor for your monitor (1.00 = 100%)",
-    );
-    let scale_box = GtkBox::new(Orientation::Horizontal, 6);
+    let scale_row = setting_row("Scale", "Monitor scaling factor");
+    let scale_tray = GtkBox::new(Orientation::Horizontal, 2);
+    scale_tray.add_css_class("seg-tray");
     let scales = [1.0, 1.25, 1.5, 1.75, 2.0];
     let scale_btns: Rc<RefCell<Vec<(f64, Button)>>> = Rc::new(RefCell::new(Vec::new()));
     for sc in scales {
         let b = Button::with_label(&format!("{:.0}%", sc * 100.0));
-        b.add_css_class("pill-btn");
+        b.add_css_class("seg-btn");
         if (hs.monitor_scale - sc).abs() < 0.05 {
             b.add_css_class("active");
         }
@@ -1007,21 +1184,20 @@ fn build_display_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -> G
                     btn.remove_css_class("active");
                 }
             }
-            ctx_s.set_status(&format!("Display scale set to {:.0}%", sc * 100.0));
+            ctx_s.set_status(&format!("Scale {:.0}%", sc * 100.0));
         });
         scale_btns.borrow_mut().push((sc, b.clone()));
-        scale_box.append(&b);
+        scale_tray.append(&b);
     }
-    scale_row.append(&scale_box);
-    c1.append(&scale_row);
-    c1.append(&row_sep());
+    scale_row.append(&scale_tray);
+    g1.append(&scale_row);
+    g1.append(&row_sep());
 
-    // Brightness slider
     let br = hypr::get_brightness_pct();
     let ctx_br = ctx.clone();
-    c1.append(&slider_row(
-        "Display Brightness",
-        "Live backlight brightness via brightnessctl",
+    g1.append(&slider_row(
+        "Brightness",
+        "Display backlight level",
         1.0,
         100.0,
         1.0,
@@ -1032,38 +1208,37 @@ fn build_display_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -> G
             ctx_br.set_status(&format!("Brightness {}%", v.round() as i32));
         },
     ));
-    page.append(&section_title("MONITOR & BRIGHTNESS"));
-    page.append(&c1);
+    page.append(&g1);
 
-    // Night Light & Wallpaper Card
-    let c2 = card_box();
+    page.append(&section_title("Night Light"));
+    let g2 = group_box();
     let nl_kelvin = Rc::new(RefCell::new(4200u32));
     let nl_on = Rc::new(RefCell::new(false));
     let nl_k1 = nl_kelvin.clone();
     let nl_o1 = nl_on.clone();
     let ctx_nl1 = ctx.clone();
-    c2.append(&switch_row(
-        "Night Light (Warm Color Filter)",
-        "Reduce blue light at night using hyprsunset",
+    g2.append(&switch_row(
+        "Warm Color Filter",
+        "Reduce blue light at night with hyprsunset",
         false,
         move |v| {
             *nl_o1.borrow_mut() = v;
             hypr::set_night_light(v, *nl_k1.borrow());
             ctx_nl1.set_status(if v {
-                "Night Light enabled"
+                "Night Light on"
             } else {
-                "Night Light disabled"
+                "Night Light off"
             });
         },
     ));
-    c2.append(&row_sep());
+    g2.append(&row_sep());
 
     let nl_k2 = nl_kelvin.clone();
     let nl_o2 = nl_on.clone();
     let ctx_nl2 = ctx.clone();
-    c2.append(&slider_row(
-        "Night Light Color Temperature",
-        "Warmer amber (2200K) to crisp daylight (6000K)",
+    g2.append(&slider_row(
+        "Color Temperature",
+        "Warm amber (2200K) to neutral daylight (6000K)",
         2200.0,
         6000.0,
         100.0,
@@ -1078,37 +1253,25 @@ fn build_display_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -> G
             ctx_nl2.set_status(&format!("Night Light {k}K"));
         },
     ));
-    c2.append(&row_sep());
-
-    let wp_row = setting_row(
-        "Wallpaper & Color Sync",
-        "Open the Notch Wallpaper Switcher or right-click any image in Dolphin/Nautilus",
-    );
-    let wp_btn = Button::with_label("Open Wallpaper Switcher");
-    wp_btn.add_css_class("pill-btn");
-    wp_btn.add_css_class("active");
-    wp_btn.connect_clicked(|_| run_rivetctl(&["toggle", "wallpaper"]));
-    wp_row.append(&wp_btn);
-    c2.append(&wp_row);
-
-    page.append(&section_title("NIGHT LIGHT & WALLPAPER"));
-    page.append(&c2);
+    page.append(&g2);
     page
 }
 
-// ── PAGE 6: MOUSE, TOUCHPAD & GESTURES ────────────────────────────────────
+// ── PAGE 6: MOUSE & TOUCH ─────────────────────────────────────────────────
 fn build_input_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -> GtkBox {
     let page = page_shell(
-        "Mouse, Touchpad & Gestures",
-        "Fine-tune pointer speed, touchpad feel, touchscreen ripples, and multi-finger gestures.",
+        "Mouse & Touch",
+        "Tune pointer speed, trackpad feel, touchscreen ripples, and multi-finger gestures.",
     );
 
     let hs = hypr_st.borrow().clone();
-    let c1 = card_box();
+    page.append(&section_title("Pointer & Trackpad"));
+    let g1 = group_box();
+
     let ctx_ms = ctx.clone();
-    c1.append(&slider_row(
+    g1.append(&slider_row(
         "Pointer Sensitivity",
-        "Mouse & touchpad speed (-1.0 slow to +1.0 fast)",
+        "Tracking speed from slow (-1.0) to fast (+1.0)",
         -1.0,
         1.0,
         0.05,
@@ -1119,17 +1282,15 @@ fn build_input_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -> Gtk
             ctx_ms.set_status(&format!("Sensitivity {v:+.2}"));
         },
     ));
-    c1.append(&row_sep());
+    g1.append(&row_sep());
 
-    let fm_row = setting_row(
-        "Window Focus Policy",
-        "Click-to-focus keeps stacked floating windows rock solid",
-    );
-    let fm_box = GtkBox::new(Orientation::Horizontal, 6);
-    let b_click = Button::with_label("Click to Focus");
-    let b_hover = Button::with_label("Follow Hover");
-    b_click.add_css_class("pill-btn");
-    b_hover.add_css_class("pill-btn");
+    let fm_row = setting_row("Window Focus", "Click-to-focus keeps stacked windows predictable");
+    let fm_tray = GtkBox::new(Orientation::Horizontal, 2);
+    fm_tray.add_css_class("seg-tray");
+    let b_click = Button::with_label("Click");
+    let b_hover = Button::with_label("Hover");
+    b_click.add_css_class("seg-btn");
+    b_hover.add_css_class("seg-btn");
     if hs.follow_mouse == 2 {
         b_click.add_css_class("active");
     } else {
@@ -1142,7 +1303,7 @@ fn build_input_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -> Gtk
         hypr::apply_follow_mouse(2);
         bc1.add_css_class("active");
         bh1.remove_css_class("active");
-        ctx_fm1.set_status("Focus: Click to Focus");
+        ctx_fm1.set_status("Focus: Click");
     });
     let bc2 = b_click.clone();
     let bh2 = b_hover.clone();
@@ -1151,93 +1312,92 @@ fn build_input_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -> Gtk
         hypr::apply_follow_mouse(1);
         bh2.add_css_class("active");
         bc2.remove_css_class("active");
-        ctx_fm2.set_status("Focus: Follow Hover");
+        ctx_fm2.set_status("Focus: Hover");
     });
-    fm_box.append(&b_click);
-    fm_box.append(&b_hover);
-    fm_row.append(&fm_box);
-    c1.append(&fm_row);
-    c1.append(&row_sep());
+    fm_tray.append(&b_click);
+    fm_tray.append(&b_hover);
+    fm_row.append(&fm_tray);
+    g1.append(&fm_row);
+    g1.append(&row_sep());
 
     let ctx_ns = ctx.clone();
-    c1.append(&switch_row(
-        "Touchpad Natural Scroll",
-        "Scroll content in the direction your fingers move",
+    g1.append(&switch_row(
+        "Natural Scroll",
+        "Content follows finger direction on trackpad",
         hs.natural_scroll,
         move |v| {
             hypr::apply_natural_scroll(v);
-            ctx_ns.set_status("Natural scroll updated");
+            ctx_ns.set_status("Natural scroll saved");
         },
     ));
-    c1.append(&row_sep());
+    g1.append(&row_sep());
 
     let ctx_tc = ctx.clone();
-    c1.append(&switch_row(
+    g1.append(&switch_row(
         "Tap-to-Click",
-        "Single tap on the trackpad acts as a left click",
+        "Single tap acts as left click",
         hs.tap_to_click,
         move |v| {
             hypr::apply_tap_to_click(v);
-            ctx_tc.set_status("Tap-to-click updated");
+            ctx_tc.set_status("Tap-to-click saved");
         },
     ));
-    page.append(&section_title("MOUSE & TOUCHPAD"));
-    page.append(&c1);
+    page.append(&g1);
 
-    // Touchscreen & Gestures Card
-    let c2 = card_box();
+    page.append(&section_title("Touchscreen & Gestures"));
+    let g2 = group_box();
+
     let cur_tr = ctx.cfg.borrow().input.touch_ripple_enabled;
     let ctx_tr = ctx.clone();
-    c2.append(&switch_row(
-        "Touchscreen Ripple Feedback",
-        "Show an expanding click-through ripple where you touch the screen",
+    g2.append(&switch_row(
+        "Touch Ripple Feedback",
+        "Expanding ring where your finger meets the screen",
         cur_tr,
         move |v| {
             ctx_tr.cfg.borrow_mut().input.touch_ripple_enabled = v;
-            ctx_tr.save_and_reload("Touch ripple updated");
+            ctx_tr.save_and_reload("Touch ripple saved");
         },
     ));
-    c2.append(&row_sep());
+    g2.append(&row_sep());
 
     let cur_trc = ctx.cfg.borrow().input.touch_ripple_color.clone();
     let ctx_trc = ctx.clone();
-    c2.append(&color_row(
-        "Touch Ripple Color",
-        "Ring color of the touchscreen contact ripple",
+    g2.append(&color_row(
+        "Ripple Ring Color",
+        "Color of the touchscreen contact ripple",
         &cur_trc,
         move |hex| {
             ctx_trc.cfg.borrow_mut().input.touch_ripple_color = hex;
-            ctx_trc.save_and_reload("Touch ripple color updated");
+            ctx_trc.save_and_reload("Ripple color saved");
         },
     ));
-    c2.append(&row_sep());
+    g2.append(&row_sep());
 
     let cur_ge = ctx.cfg.borrow().input.gestures_enabled;
     let ctx_ge = ctx.clone();
-    c2.append(&switch_row(
-        "Multi-Finger Trackpad & Touch Gestures",
-        "Enable 3-finger overview/workspaces and 4-finger app finder/controls",
+    g2.append(&switch_row(
+        "Multi-Finger Gestures",
+        "3-finger overview and workspaces, 4-finger launcher and controls",
         cur_ge,
         move |v| {
             ctx_ge.cfg.borrow_mut().input.gestures_enabled = v;
-            ctx_ge.save_and_reload("Gestures setting updated");
+            ctx_ge.save_and_reload("Gestures saved");
         },
     ));
-    c2.append(&row_sep());
+    g2.append(&row_sep());
 
     let cur_2b = ctx.cfg.borrow().input.two_finger_back;
     let ctx_2b = ctx.clone();
-    c2.append(&switch_row(
-        "2-Finger Swipe Right → Go Back",
-        "Swipe right with two fingers to navigate back in browsers & file managers",
+    g2.append(&switch_row(
+        "Two-Finger Swipe Back",
+        "Swipe right with two fingers to go back in browsers and files",
         cur_2b,
         move |v| {
             ctx_2b.cfg.borrow_mut().input.two_finger_back = v;
-            ctx_2b.save_and_reload("2-finger back gesture updated");
+            ctx_2b.save_and_reload("Back gesture saved");
         },
     ));
-    page.append(&section_title("TOUCHSCREEN & GESTURES"));
-    page.append(&c2);
+    page.append(&g2);
     page
 }
 
@@ -1245,14 +1405,15 @@ fn build_input_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -> Gtk
 fn build_keyboard_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -> GtkBox {
     let page = page_shell(
         "Keyboard",
-        "Configure keyboard layout, Caps Lock remapping, and key repeat speed (persists to hyprland.lua).",
+        "Configure layout, Caps Lock mapping, and key repeat timing.",
     );
 
     let hs = hypr_st.borrow().clone();
-    let c1 = card_box();
+    page.append(&section_title("Layout & Repeat"));
+    let g1 = group_box();
 
     let layouts = ["us", "gb", "de", "fr", "es", "it", "pt", "pk", "in", "jp", "ru"];
-    let lay_row = setting_row("Keyboard Layout", "Active XKB layout applied live to Hyprland");
+    let lay_row = setting_row("Keyboard Layout", "Active XKB layout in Hyprland");
     let lay_list = StringList::new(&layouts);
     let lay_dd = DropDown::new(Some(lay_list), gtk::Expression::NONE);
     if let Some(pos) = layouts.iter().position(|l| *l == hs.kb_layout) {
@@ -1263,19 +1424,16 @@ fn build_keyboard_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -> 
         let idx = dd.selected() as usize;
         if let Some(lay) = layouts.get(idx) {
             hypr::apply_kb_layout(lay);
-            ctx_l.set_status(&format!("Keyboard layout: {lay}"));
+            ctx_l.set_status(&format!("Layout: {lay}"));
         }
     });
     lay_row.append(&lay_dd);
-    c1.append(&lay_row);
-    c1.append(&row_sep());
+    g1.append(&lay_row);
+    g1.append(&row_sep());
 
-    // Caps Lock Remap
-    let caps_row = setting_row(
-        "Caps Lock Behavior",
-        "Remap Caps Lock for faster coding or terminal ergonomics",
-    );
-    let caps_box = GtkBox::new(Orientation::Horizontal, 6);
+    let caps_row = setting_row("Caps Lock", "Optional remap for faster editing");
+    let caps_tray = GtkBox::new(Orientation::Horizontal, 2);
+    caps_tray.add_css_class("seg-tray");
     let caps_opts = [
         ("Default", ""),
         ("Ctrl", "ctrl:nocaps"),
@@ -1285,7 +1443,7 @@ fn build_keyboard_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -> 
     let caps_btns: Rc<RefCell<Vec<(&'static str, Button)>>> = Rc::new(RefCell::new(Vec::new()));
     for (label, opt) in caps_opts {
         let b = Button::with_label(label);
-        b.add_css_class("pill-btn");
+        b.add_css_class("seg-btn");
         if hs.kb_options == opt {
             b.add_css_class("active");
         }
@@ -1303,20 +1461,20 @@ fn build_keyboard_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -> 
             ctx_c.set_status(&format!("Caps Lock: {label}"));
         });
         caps_btns.borrow_mut().push((opt, b.clone()));
-        caps_box.append(&b);
+        caps_tray.append(&b);
     }
-    caps_row.append(&caps_box);
-    c1.append(&caps_row);
-    c1.append(&row_sep());
+    caps_row.append(&caps_tray);
+    g1.append(&caps_row);
+    g1.append(&row_sep());
 
     let rate = Rc::new(RefCell::new(35i32));
     let delay = Rc::new(RefCell::new(300i32));
     let r1 = rate.clone();
     let d1 = delay.clone();
     let ctx_kr = ctx.clone();
-    c1.append(&slider_row(
-        "Key Repeat Rate",
-        "Characters repeated per second when holding a key",
+    g1.append(&slider_row(
+        "Repeat Rate",
+        "Characters per second while holding a key",
         15.0,
         65.0,
         5.0,
@@ -1325,17 +1483,17 @@ fn build_keyboard_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -> 
         move |v| {
             *r1.borrow_mut() = v.round() as i32;
             hypr::apply_kb_repeat(*r1.borrow(), *d1.borrow());
-            ctx_kr.set_status("Repeat rate updated");
+            ctx_kr.set_status("Repeat rate applied");
         },
     ));
-    c1.append(&row_sep());
+    g1.append(&row_sep());
 
     let r2 = rate.clone();
     let d2 = delay.clone();
     let ctx_kd = ctx.clone();
-    c1.append(&slider_row(
-        "Key Repeat Delay",
-        "Milliseconds before a held key starts repeating",
+    g1.append(&slider_row(
+        "Repeat Delay",
+        "Delay before held key begins repeating",
         150.0,
         800.0,
         25.0,
@@ -1344,27 +1502,28 @@ fn build_keyboard_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -> 
         move |v| {
             *d2.borrow_mut() = v.round() as i32;
             hypr::apply_kb_repeat(*r2.borrow(), *d2.borrow());
-            ctx_kd.set_status("Repeat delay updated");
+            ctx_kd.set_status("Repeat delay applied");
         },
     ));
-    page.append(&section_title("LAYOUT & TYPING"));
-    page.append(&c1);
+    page.append(&g1);
     page
 }
 
-// ── PAGE 8: AUDIO & CONNECTIVITY ──────────────────────────────────────────
+// ── PAGE 8: AUDIO & WIRELESS ──────────────────────────────────────────────
 fn build_audio_net_page(ctx: &AppCtx) -> GtkBox {
     let page = page_shell(
-        "Audio & Connectivity",
-        "Live PipeWire volume, microphone gain, Wi-Fi, Bluetooth, and CPU power profile controls.",
+        "Audio & Wireless",
+        "Live PipeWire levels, Wi-Fi, Bluetooth, and system power profiles.",
     );
 
-    let c1 = card_box();
+    page.append(&section_title("Audio"));
+    let g1 = group_box();
+
     let (spk_vol, _) = hypr::get_wpctl_volume("@DEFAULT_AUDIO_SINK@");
     let ctx_v = ctx.clone();
-    c1.append(&slider_row(
-        "Output Volume (Speakers / Headphones)",
-        "Master PipeWire audio sink volume (0%–150%)",
+    g1.append(&slider_row(
+        "Output Volume",
+        "Master speaker or headphone level",
         0.0,
         150.0,
         1.0,
@@ -1375,13 +1534,13 @@ fn build_audio_net_page(ctx: &AppCtx) -> GtkBox {
             ctx_v.set_status(&format!("Volume {}%", v.round() as i32));
         },
     ));
-    c1.append(&row_sep());
+    g1.append(&row_sep());
 
     let (mic_vol, _) = hypr::get_wpctl_volume("@DEFAULT_AUDIO_SOURCE@");
     let ctx_mv = ctx.clone();
-    c1.append(&slider_row(
-        "Input Volume (Microphone)",
-        "Default PipeWire microphone gain",
+    g1.append(&slider_row(
+        "Microphone Gain",
+        "Default input source level",
         0.0,
         120.0,
         1.0,
@@ -1392,67 +1551,65 @@ fn build_audio_net_page(ctx: &AppCtx) -> GtkBox {
             ctx_mv.set_status(&format!("Mic {}%", v.round() as i32));
         },
     ));
-    c1.append(&row_sep());
+    g1.append(&row_sep());
 
-    let mute_row = setting_row("Quick Mute Controls", "Toggle output or microphone mute");
-    let mute_box = GtkBox::new(Orientation::Horizontal, 6);
-    let b_ms = Button::with_label("Toggle Speaker Mute");
-    b_ms.add_css_class("pill-btn");
+    let mute_row = setting_row("Mute", "Toggle default output or microphone");
+    let mute_box = GtkBox::new(Orientation::Horizontal, 8);
+    let b_ms = Button::with_label("Mute Output");
+    b_ms.add_css_class("action-btn");
     b_ms.connect_clicked(|_| hypr::toggle_wpctl_mute("@DEFAULT_AUDIO_SINK@"));
-    let b_mm = Button::with_label("Toggle Mic Mute");
-    b_mm.add_css_class("pill-btn");
+    let b_mm = Button::with_label("Mute Mic");
+    b_mm.add_css_class("action-btn");
     b_mm.connect_clicked(|_| hypr::toggle_wpctl_mute("@DEFAULT_AUDIO_SOURCE@"));
     mute_box.append(&b_ms);
     mute_box.append(&b_mm);
     mute_row.append(&mute_box);
-    c1.append(&mute_row);
-    page.append(&section_title("PIPEWIRE AUDIO"));
-    page.append(&c1);
+    g1.append(&mute_row);
+    page.append(&g1);
 
-    // Network, Bluetooth & Power Profile Card
-    let c2 = card_box();
+    page.append(&section_title("Wireless & Power"));
+    let g2 = group_box();
+
     let ctx_wf = ctx.clone();
-    c2.append(&switch_row(
-        "Wi-Fi Radio",
-        "Enable or disable wireless networking (NetworkManager)",
+    g2.append(&switch_row(
+        "Wi-Fi",
+        "Wireless network radio",
         hypr::get_wifi_enabled(),
         move |v| {
             hypr::set_wifi_enabled(v);
-            ctx_wf.set_status(if v { "Wi-Fi enabled" } else { "Wi-Fi disabled" });
+            ctx_wf.set_status(if v { "Wi-Fi on" } else { "Wi-Fi off" });
         },
     ));
-    c2.append(&row_sep());
+    g2.append(&row_sep());
 
     let ctx_bt = ctx.clone();
-    c2.append(&switch_row(
-        "Bluetooth Radio",
-        "Power Bluetooth adapter on or off (BlueZ)",
+    g2.append(&switch_row(
+        "Bluetooth",
+        "Bluetooth adapter power",
         hypr::get_bluetooth_enabled(),
         move |v| {
             hypr::set_bluetooth_enabled(v);
             ctx_bt.set_status(if v {
-                "Bluetooth enabled"
+                "Bluetooth on"
             } else {
-                "Bluetooth disabled"
+                "Bluetooth off"
             });
         },
     ));
-    c2.append(&row_sep());
+    g2.append(&row_sep());
 
-    let pp_row = setting_row(
-        "Power Profile",
-        "Balance battery life and CPU performance",
-    );
-    let pp_box = GtkBox::new(Orientation::Horizontal, 6);
+    let pp_row = setting_row("Power Profile", "Balance battery life and performance");
+    let pp_tray = GtkBox::new(Orientation::Horizontal, 2);
+    pp_tray.add_css_class("seg-tray");
     let cur_pp = hypr::get_power_profile();
     let pp_btns: Rc<RefCell<Vec<(&'static str, Button)>>> = Rc::new(RefCell::new(Vec::new()));
     for (label, id) in [
-        ("Power Saver", "power-saver"),
+        ("Saver", "power-saver"),
         ("Balanced", "balanced"),
         ("Performance", "performance"),
     ] {
         let b = Button::with_label(label);
-        b.add_css_class("pill-btn");
+        b.add_css_class("seg-btn");
         if cur_pp == id {
             b.add_css_class("active");
         }
@@ -1467,101 +1624,97 @@ fn build_audio_net_page(ctx: &AppCtx) -> GtkBox {
                     btn.remove_css_class("active");
                 }
             }
-            ctx_p.set_status(&format!("Power profile: {label}"));
+            ctx_p.set_status(&format!("Profile: {label}"));
         });
         pp_btns.borrow_mut().push((id, b.clone()));
-        pp_box.append(&b);
+        pp_tray.append(&b);
     }
-    pp_row.append(&pp_box);
-    c2.append(&pp_row);
-
-    page.append(&section_title("WIRELESS & POWER"));
-    page.append(&c2);
+    pp_row.append(&pp_tray);
+    g2.append(&pp_row);
+    page.append(&g2);
     page
 }
 
-// ── PAGE 9: SHORTCUTS & GESTURES ──────────────────────────────────────────
+// ── PAGE 9: SHORTCUTS ─────────────────────────────────────────────────────
 fn build_shortcuts_page() -> GtkBox {
     let page = page_shell(
-        "Shortcuts & Gestures",
-        "Every Rivet desktop keybinding, window management hotkey, and trackpad/touch gesture.",
+        "Shortcuts",
+        "Keyboard bindings and multi-finger trackpad and touch gestures.",
     );
 
-    let c1 = card_box();
+    let g1 = group_box();
     let items = [
-        ("Super (tap)", "Toggle Spatial Application Finder"),
-        ("Super + Tab", "Toggle Workspace Overview & Minimized Row"),
-        ("Super + Alt + W", "Toggle Notch Wallpaper Switcher"),
+        ("Super (tap)", "Toggle Application Finder"),
+        ("Super + Tab", "Toggle Workspace Overview"),
+        ("Super + Alt + W", "Toggle Wallpaper Switcher"),
         ("Super + Alt + C", "Toggle System Controls"),
-        ("Super + L", "Lock Screen (ext-session-lock-v1)"),
-        ("Super + H / Super + Alt + M", "Minimize Active Window"),
-        ("Super + F / Super + Shift + F", "Maximize / Fullscreen Window"),
+        ("Super + L", "Lock Screen"),
+        ("Super + H", "Minimize Active Window"),
+        ("Super + F / Shift + F", "Maximize / Fullscreen"),
         ("Super + Alt + G", "Toggle Stacked Window Group"),
-        ("Alt + Tab", "Cycle & Raise Windows on Active Workspace"),
-        ("2-Finger Swipe Right", "Go Back (Browser / File Manager)"),
-        ("3-Finger Swipe Up / Down", "Open Workspace Overview / Minimize"),
-        ("3-Finger Swipe Left / Right", "Switch Workspace Prev / Next"),
-        ("4-Finger Swipe Up / Down", "Toggle App Finder / System Controls"),
+        ("Alt + Tab", "Cycle Windows on Workspace"),
+        ("2-Finger Swipe Right", "Go Back"),
+        ("3-Finger Swipe Up / Down", "Overview / Minimize"),
+        ("3-Finger Swipe Left / Right", "Switch Workspace"),
+        ("4-Finger Swipe Up / Down", "App Finder / Controls"),
     ];
     for (i, (k, desc)) in items.iter().enumerate() {
         let r = setting_row(desc, "");
         let badge = Label::new(Some(k));
-        badge.add_css_class("kbd-badge");
+        badge.add_css_class("kbd-text");
         r.append(&badge);
-        c1.append(&r);
+        g1.append(&r);
         if i + 1 < items.len() {
-            c1.append(&row_sep());
+            g1.append(&row_sep());
         }
     }
-    page.append(&c1);
+    page.append(&g1);
     page
 }
 
-// ── PAGE 10: GENERAL & SYSTEM INFO ────────────────────────────────────────
+// ── PAGE 10: ABOUT & RESET ────────────────────────────────────────────────
 fn build_system_page(ctx: &AppCtx) -> GtkBox {
     let page = page_shell(
-        "General & System Info",
-        "Hardware overview, Rivet daemon health, quick surface triggers, and configuration reset.",
+        "About & Reset",
+        "Hardware details, shell actions, and configuration recovery.",
     );
 
     let info = hypr::read_system_info();
-    let c1 = card_box();
+    page.append(&section_title("This Device"));
+    let g1 = group_box();
     let rows = [
-        ("Device Hostname", info.hostname),
+        ("Hostname", info.hostname),
         ("Operating System", info.os_name),
-        ("Linux Kernel", info.kernel),
+        ("Kernel", info.kernel),
         ("Processor", info.cpu),
-        ("Memory Usage", info.memory),
-        ("System Uptime", info.uptime),
-        ("Desktop Shell", "Rivet AMOLED Shell v0.1.0 (Hyprland)".to_string()),
+        ("Memory", info.memory),
+        ("Uptime", info.uptime),
+        ("Shell", "Rivet AMOLED Shell v0.1.0".to_string()),
     ];
     for (i, (k, v)) in rows.iter().enumerate() {
         let r = setting_row(k, "");
         let val = Label::new(Some(v));
         val.add_css_class("row-desc");
         r.append(&val);
-        c1.append(&r);
+        g1.append(&r);
         if i + 1 < rows.len() {
-            c1.append(&row_sep());
+            g1.append(&row_sep());
         }
     }
-    page.append(&section_title("ABOUT THIS PC"));
-    page.append(&c1);
+    page.append(&g1);
 
-    let c2 = card_box();
-    let actions = setting_row(
-        "Rivet Shell Actions",
-        "Reload live configuration or jump straight into any Rivet surface",
-    );
-    let act_box = GtkBox::new(Orientation::Horizontal, 6);
+    page.append(&section_title("Shell & Recovery"));
+    let g2 = group_box();
+
+    let actions = setting_row("Quick Surfaces", "Reload config or open Rivet overlays");
+    let act_box = GtkBox::new(Orientation::Horizontal, 8);
     for (label, args) in [
-        ("Reload Shell", vec!["reload"]),
+        ("Reload", vec!["reload"]),
         ("Overview", vec!["toggle", "overview"]),
         ("Controls", vec!["toggle", "controls"]),
-        ("Wallpapers", vec!["toggle", "wallpaper"]),
     ] {
         let b = Button::with_label(label);
-        b.add_css_class("pill-btn");
+        b.add_css_class("action-btn");
         let ctx_a = ctx.clone();
         b.connect_clicked(move |_| {
             run_rivetctl(&args);
@@ -1570,32 +1723,30 @@ fn build_system_page(ctx: &AppCtx) -> GtkBox {
         act_box.append(&b);
     }
     actions.append(&act_box);
-    c2.append(&actions);
-    c2.append(&row_sep());
+    g2.append(&actions);
+    g2.append(&row_sep());
 
     let reset_row = setting_row(
-        "Reset All Rivet Customizations",
-        "Restore default AMOLED fonts, colors, sizes, and notch settings",
+        "Reset Rivet Settings",
+        "Restore default fonts, colors, sizes, and wallpaper accent sync",
     );
-    let reset_btn = Button::with_label("Reset to Defaults");
-    reset_btn.add_css_class("pill-btn");
+    let reset_btn = Button::with_label("Reset Defaults");
+    reset_btn.add_css_class("action-btn");
     reset_btn.add_css_class("danger");
     let ctx_r = ctx.clone();
     reset_btn.connect_clicked(move |_| {
         *ctx_r.cfg.borrow_mut() = RivetConfig::default();
-        ctx_r.save_and_reload("Restored defaults (reopen Settings to refresh sliders)");
+        ctx_r.save_and_reload("Defaults restored");
     });
     reset_row.append(&reset_btn);
-    c2.append(&reset_row);
-
-    page.append(&section_title("MAINTENANCE"));
-    page.append(&c2);
+    g2.append(&reset_row);
+    page.append(&g2);
     page
 }
 
-// ── REUSABLE SETTING ROW BUILDERS ─────────────────────────────────────────
+// ── REUSABLE BUILDERS ─────────────────────────────────────────────────────
 fn page_shell(title: &str, subtitle: &str) -> GtkBox {
-    let b = GtkBox::new(Orientation::Vertical, 10);
+    let b = GtkBox::new(Orientation::Vertical, 6);
     let t = Label::new(Some(title));
     t.set_halign(Align::Start);
     t.add_css_class("page-title");
@@ -1615,9 +1766,9 @@ fn section_title(text: &str) -> Label {
     l
 }
 
-fn card_box() -> GtkBox {
-    let b = GtkBox::new(Orientation::Vertical, 8);
-    b.add_css_class("settings-card");
+fn group_box() -> GtkBox {
+    let b = GtkBox::new(Orientation::Vertical, 0);
+    b.add_css_class("settings-group");
     b
 }
 
@@ -1628,7 +1779,8 @@ fn row_sep() -> Separator {
 }
 
 fn setting_row(title: &str, desc: &str) -> GtkBox {
-    let row = GtkBox::new(Orientation::Horizontal, 14);
+    let row = GtkBox::new(Orientation::Horizontal, 16);
+    row.add_css_class("setting-row");
     row.set_valign(Align::Center);
     let left = GtkBox::new(Orientation::Vertical, 2);
     left.set_hexpand(true);
@@ -1677,17 +1829,18 @@ fn slider_row(
     on_change: impl Fn(f64) + 'static,
 ) -> GtkBox {
     let row = setting_row(title, desc);
-    let right = GtkBox::new(Orientation::Horizontal, 8);
+    let right = GtkBox::new(Orientation::Horizontal, 10);
     right.set_valign(Align::Center);
 
     let val_lbl = Label::new(Some(&format_slider_val(initial, step, unit)));
-    val_lbl.add_css_class("kbd-badge");
-    val_lbl.set_width_request(62);
+    val_lbl.add_css_class("value-readout");
+    val_lbl.set_width_request(54);
+    val_lbl.set_xalign(1.0);
 
     let scale = Scale::with_range(Orientation::Horizontal, min, max, step);
     scale.set_value(initial.clamp(min, max));
     scale.set_draw_value(false);
-    scale.set_width_request(180);
+    scale.set_width_request(186);
 
     let vl = val_lbl.clone();
     scale.connect_value_changed(move |s| {
@@ -1761,7 +1914,6 @@ fn color_row(
     let color_btn = ColorButton::with_rgba(&gdk::RGBA::new(r as f32, g as f32, b as f32, 1.0));
     color_btn.set_use_alpha(false);
 
-    // Quick preset swatches
     for (_, hex) in PRESET_SWATCHES {
         let sw = Button::new();
         sw.add_css_class("swatch-btn");
@@ -1782,7 +1934,6 @@ fn color_row(
         controls.append(&sw);
     }
 
-    // Native GTK4 ColorButton
     let e_cb = entry.clone();
     let oc_cb = on_change.clone();
     color_btn.connect_color_set(move |btn| {
@@ -1799,7 +1950,6 @@ fn color_row(
         }
     });
 
-    // Direct Hex entry
     let cb_e = color_btn.clone();
     let oc_e = on_change.clone();
     entry.connect_activate(move |e| {
@@ -1851,14 +2001,24 @@ fn find_rivet_logo() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
-fn install_css() {
-    let provider = CssProvider::new();
-    provider.load_from_data(STYLE_CSS);
+fn install_css(initial_accent: &str) -> CssProvider {
+    let accent_provider = CssProvider::new();
+    apply_dynamic_accent_css(&accent_provider, initial_accent);
+
+    let base_provider = CssProvider::new();
+    base_provider.load_from_data(STYLE_CSS);
+
     if let Some(display) = gdk::Display::default() {
         gtk::style_context_add_provider_for_display(
             &display,
-            &provider,
+            &accent_provider,
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &base_provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+        );
     }
+    accent_provider
 }
