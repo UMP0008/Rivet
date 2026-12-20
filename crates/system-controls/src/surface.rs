@@ -64,6 +64,7 @@ enum HitTarget {
     BrightnessTrack(SliderOrientation),
     NightLightTrack(SliderOrientation),
     EditToggle,
+    OpenSettings,
     PowerToggle,
     PowerAction(PowerAction),
     PowerCancel,
@@ -646,6 +647,10 @@ impl SystemControlsSurface {
                                     format!("Night Light · {temp_k}K"),
                                 );
                             }
+                        }
+                        HitTarget::OpenSettings => {
+                            rt.emit(SystemControlCommand::OpenSettings);
+                            should_close = true;
                         }
                         HitTarget::PowerToggle => {
                             rt.emit(SystemControlCommand::OpenPowerMenu);
@@ -1387,8 +1392,27 @@ fn draw_system_controls(
             w: btn_sz,
             h: btn_sz,
         };
+        let settings_rect = RectF {
+            x: edit_rect.x - btn_sz - 8.0,
+            y: cur_y + 1.0,
+            w: btn_sz,
+            h: btn_sz,
+        };
+        hits.targets.push((HitTarget::OpenSettings, settings_rect));
         hits.targets.push((HitTarget::EditToggle, edit_rect));
         hits.targets.push((HitTarget::PowerToggle, pwr_rect));
+
+        let set_hov = pointer_xy.is_some_and(|(mx, my)| settings_rect.contains(mx, my));
+        let sbg = if set_hov { item_hover } else { card_bg };
+        rounded_rect_path(cr, settings_rect.x, settings_rect.y, settings_rect.w, settings_rect.h, 17.0);
+        cr.set_source_rgba(sbg.0, sbg.1, sbg.2, alpha);
+        let _ = cr.fill();
+        draw_settings_icon(
+            cr,
+            settings_rect.x + 17.0,
+            settings_rect.y + 17.0,
+            (0.90, 0.90, 0.95, alpha),
+        );
 
         let edit_hov = pointer_xy.is_some_and(|(mx, my)| edit_rect.contains(mx, my));
         let ebg = if edit_hov { item_hover } else { card_bg };
@@ -2294,6 +2318,28 @@ fn draw_power_icon(cr: &cairo::Context, cx: f64, cy: f64, rgba: (f64, f64, f64, 
     cr.move_to(cx, cy - 6.6);
     cr.line_to(cx, cy - 1.0);
     let _ = cr.stroke();
+    cr.restore().ok();
+}
+
+fn draw_settings_icon(cr: &cairo::Context, cx: f64, cy: f64, rgba: (f64, f64, f64, f64)) {
+    cr.save().ok();
+    cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
+    cr.set_line_width(1.65);
+    cr.set_line_cap(cairo::LineCap::Round);
+    // Outer ring
+    cr.arc(cx, cy, 4.4, 0.0, std::f64::consts::TAU);
+    let _ = cr.stroke();
+    // 6 clean radial gear teeth
+    for i in 0..6 {
+        let ang = (i as f64) * (std::f64::consts::TAU / 6.0);
+        let x1 = cx + ang.cos() * 5.0;
+        let y1 = cy + ang.sin() * 5.0;
+        let x2 = cx + ang.cos() * 7.1;
+        let y2 = cy + ang.sin() * 7.1;
+        cr.move_to(x1, y1);
+        cr.line_to(x2, y2);
+        let _ = cr.stroke();
+    }
     cr.restore().ok();
 }
 

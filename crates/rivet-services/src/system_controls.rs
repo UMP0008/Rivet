@@ -65,6 +65,7 @@ pub enum SystemControlCommand {
     TakeScreenshot,
     OpenWallpapers,
     OpenPowerMenu,
+    OpenSettings,
     SetBrightness(u8),
     Power(PowerAction),
 }
@@ -167,7 +168,9 @@ async fn execute_single_cmd(
         SystemControlCommand::TakeScreenshot => {
             spawn_screenshot();
         }
-        SystemControlCommand::OpenWallpapers | SystemControlCommand::OpenPowerMenu => {}
+        SystemControlCommand::OpenWallpapers
+        | SystemControlCommand::OpenPowerMenu
+        | SystemControlCommand::OpenSettings => {}
         SystemControlCommand::SetBrightness(pct) => {
             execute_hub_command(HubCommand::SetBrightness(pct)).await;
         }

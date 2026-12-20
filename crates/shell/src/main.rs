@@ -1020,6 +1020,15 @@ fn main() -> glib::ExitCode {
                 island_for_power.open_power_menu();
                 return;
             }
+            if matches!(cmd, SystemControlCommand::OpenSettings) {
+                let settings_bin = std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(|d| d.join("rivet-settings")))
+                    .filter(|p| p.is_file())
+                    .unwrap_or_else(|| std::path::PathBuf::from("rivet-settings"));
+                let _ = std::process::Command::new(settings_bin).spawn();
+                return;
+            }
             if matches!(cmd, SystemControlCommand::Power(PowerAction::Lock)) {
                 lock_for_ctrl.lock();
                 return;

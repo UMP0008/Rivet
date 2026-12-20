@@ -79,26 +79,81 @@ fn resolve_effective_accent(cfg: &RivetConfig, theme: &ThemeState) -> String {
 }
 
 fn calibrate_wallpaper_accent(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
+    // Exact same HSL hue-preserving accent calibration as `rivet-system-controls`
+    // so deep wallpaper hues (e.g. crimson red [132, 12, 11]) stay true to hue without washing out.
     let rf = r as f64 / 255.0;
     let gf = g as f64 / 255.0;
     let bf = b as f64 / 255.0;
-    let lum = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
-    // Lift overly dark wallpaper colors so they remain clearly legible on #101015
-    let lift = if lum < 0.28 {
-        (0.36 - lum) * 0.85
+
+    let max = rf.max(gf).max(bf);
+    let min = rf.min(gf).min(bf);
+    let delta = max - min;
+    let l = (max + min) * 0.5;
+
+    let (h, s) = if delta < 1e-4 {
+        (0.0, 0.0)
     } else {
-        0.0
+        let s = delta / (1.0 - (2.0 * l - 1.0).abs());
+        let h = if (max - rf).abs() < 1e-5 {
+            ((gf - bf) / delta).rem_euclid(6.0) / 6.0
+        } else if (max - gf).abs() < 1e-5 {
+            ((bf - rf) / delta + 2.0) / 6.0
+        } else {
+            ((rf - gf) / delta + 4.0) / 6.0
+        };
+        (h, s)
     };
-    // Soften overly saturated neon primaries slightly toward refined tonal saturation
-    let mean = (rf + gf + bf) / 3.0;
-    let sat_damp = 0.86;
-    let nr = ((mean + (rf - mean) * sat_damp) + lift).clamp(0.0, 1.0);
-    let ng = ((mean + (gf - mean) * sat_damp) + lift).clamp(0.0, 1.0);
-    let nb = ((mean + (bf - mean) * sat_damp) + lift).clamp(0.0, 1.0);
+
+    let target_s = if s < 0.08 {
+        0.0
+    } else {
+        (s * 1.35).clamp(0.54, 0.84)
+    };
+    let target_l = if s < 0.08 {
+        0.86
+    } else {
+        l.clamp(0.46, 0.62)
+    };
+
+    let (fr, fg, fb) = hsl_to_rgb(h, target_s, target_l);
     (
-        (nr * 255.0).round() as u8,
-        (ng * 255.0).round() as u8,
-        (nb * 255.0).round() as u8,
+        (fr * 255.0).round().clamp(0.0, 255.0) as u8,
+        (fg * 255.0).round().clamp(0.0, 255.0) as u8,
+        (fb * 255.0).round().clamp(0.0, 255.0) as u8,
+    )
+}
+
+fn hsl_to_rgb(h: f64, s: f64, l: f64) -> (f64, f64, f64) {
+    if s <= 1e-5 {
+        return (l, l, l);
+    }
+    let q = if l < 0.5 {
+        l * (1.0 + s)
+    } else {
+        l + s - l * s
+    };
+    let p = 2.0 * l - q;
+    let hue_to_rgb = |mut t: f64| -> f64 {
+        if t < 0.0 {
+            t += 1.0;
+        }
+        if t > 1.0 {
+            t -= 1.0;
+        }
+        if t < 1.0 / 6.0 {
+            p + (q - p) * 6.0 * t
+        } else if t < 0.5 {
+            q
+        } else if t < 2.0 / 3.0 {
+            p + (q - p) * (2.0 / 3.0 - t) * 6.0
+        } else {
+            p
+        }
+    };
+    (
+        hue_to_rgb(h + 1.0 / 3.0),
+        hue_to_rgb(h),
+        hue_to_rgb(h - 1.0 / 3.0),
     )
 }
 
@@ -281,6 +336,24 @@ fn build_ui(app: &Application) {
     root.append(&stack);
     window.set_child(Some(&root));
     window.present();
+
+    // Live wallpaper-accent watcher: if user switches wallpaper while Settings is open,
+    // immediately update the accent CSS when `use_wallpaper_accent` is enabled.
+    let last_accent = Rc::new(RefCell::new(initial_accent));
+    let ctx_watch = ctx.clone();
+    gtk::glib::timeout_add_local(std::time::Duration::from_secs(2), move || {
+        let cfg = ctx_watch.cfg.borrow();
+        if cfg.theme.use_wallpaper_accent {
+            let theme = ThemeState::load();
+            let next = resolve_effective_accent(&cfg, &theme);
+            let mut prev = last_accent.borrow_mut();
+            if *prev != next {
+                *prev = next.clone();
+                apply_dynamic_accent_css(&ctx_watch.accent_provider, &next);
+            }
+        }
+        gtk::glib::ControlFlow::Continue
+    });
 }
 
 fn wrap_page(content: GtkBox) -> ScrolledWindow {
