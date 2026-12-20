@@ -1,0 +1,14 @@
+[package]
+name = "rivet-desktop-widgets"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+gtk.workspace = true
+gtk4-layer-shell = "0.7"
+pangocairo.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rivet-core.workspace = true
+rivet-services.workspace = true

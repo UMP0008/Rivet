@@ -12,6 +12,7 @@ fn parse_region(name: &str) -> Result<RegionId, String> {
         "dock" => Ok(RegionId::Dock),
         "system-controls" | "controls" => Ok(RegionId::SystemControls),
         "overview" => Ok(RegionId::Overview),
+        "widgets" | "desktop-widgets" => Ok(RegionId::DesktopWidgets),
         other => Err(format!("unknown region '{other}'")),
     }
 }
