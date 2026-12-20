@@ -3284,7 +3284,11 @@ fn draw_osd_content(
 
     match kind {
         OsdKind::Volume | OsdKind::Brightness | OsdKind::KeyboardBacklight | OsdKind::HingeAngle => {
-            let label_w = 46.0;
+            let label_w = if kind == OsdKind::HingeAngle {
+                86.0
+            } else {
+                46.0
+            };
             let bar_x = x + 40.0;
             let bar_w = (w - 40.0 - label_w - 18.0).max(40.0);
             let bar_h = 5.0;
