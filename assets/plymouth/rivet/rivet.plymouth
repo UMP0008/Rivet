@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Rivet
+Description=Pure AMOLED black boot splash with Polished Copper Rivet emblem
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/rivet
+ScriptFile=/usr/share/plymouth/themes/rivet/rivet.script

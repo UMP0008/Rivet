@@ -90,7 +90,7 @@ impl IconAccentCache {
             .unwrap_or_else(|| fallback_palette_rgb(app_name));
 
         let resolved = ResolvedAppIcon { accent_rgb, pixbuf };
-        if self.cache.len() >= 32 {
+        if self.cache.len() >= 256 {
             self.cache.clear();
         }
         self.cache.insert(key, resolved.clone());
@@ -151,6 +151,40 @@ fn load_app_icon_pixbuf(app_icon: &str, app_name: &str, size: i32) -> Option<Pix
             {
                 return Some(pb);
             }
+        }
+        // Fallback across installed icon themes (Papirus, WhiteSur, hicolor, pixmaps)
+        // when the active GTK theme doesn't ship an icon for the app (e.g. Antigravity).
+        if let Some(pb) = load_fallback_theme_icon(&cand, size) {
+            return Some(pb);
+        }
+    }
+    None
+}
+
+fn load_fallback_theme_icon(name: &str, size: i32) -> Option<Pixbuf> {
+    if name.contains('/') || name.is_empty() {
+        return None;
+    }
+    let home = std::env::var("HOME").ok();
+    let mut paths = Vec::with_capacity(10);
+    if let Some(ref h) = home {
+        paths.push(format!("{h}/.local/share/icons/hicolor/256x256/apps/{name}.png"));
+        paths.push(format!("{h}/.local/share/icons/WhiteSur/apps/scalable/{name}.svg"));
+        paths.push(format!("{h}/.local/share/icons/hicolor/scalable/apps/{name}.svg"));
+    }
+    paths.push(format!("/usr/share/icons/Papirus/64x64/apps/{name}.svg"));
+    paths.push(format!("/usr/share/icons/WhiteSur/apps/scalable/{name}.svg"));
+    paths.push(format!("/usr/share/icons/hicolor/scalable/apps/{name}.svg"));
+    paths.push(format!("/usr/share/icons/hicolor/128x128/apps/{name}.png"));
+    paths.push(format!("/usr/share/icons/hicolor/64x64/apps/{name}.png"));
+    paths.push(format!("/usr/share/pixmaps/{name}.svg"));
+    paths.push(format!("/usr/share/pixmaps/{name}.png"));
+
+    for p in paths {
+        if Path::new(&p).is_file()
+            && let Ok(pb) = Pixbuf::from_file_at_scale(&p, size, size, true)
+        {
+            return Some(pb);
         }
     }
     None

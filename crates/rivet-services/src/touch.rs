@@ -80,6 +80,7 @@ pub struct TouchPointEvent {
 /// Recognized multi-finger or edge gestures (from touchscreen or trackpad).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TouchGesture {
+    TwoFingerRight,
     ThreeFingerUp,
     ThreeFingerDown,
     ThreeFingerLeft,
@@ -122,6 +123,7 @@ pub struct TouchTracker {
     last_slot_pos: HashMap<i32, (f64, f64)>,
     peak_fingers: usize,
     gesture_fired: bool,
+    two_start_centroid: Option<(f64, f64)>,
     multi_start_centroid: Option<(f64, f64)>,
     multi_finger_count: usize,
     last_gesture_at: Option<Instant>,
@@ -142,6 +144,7 @@ impl TouchTracker {
             last_slot_pos: HashMap::new(),
             peak_fingers: 0,
             gesture_fired: false,
+            two_start_centroid: None,
             multi_start_centroid: None,
             multi_finger_count: 0,
             last_gesture_at: None,
@@ -265,6 +268,7 @@ impl TouchTracker {
         if active_count == 0 {
             self.peak_fingers = 0;
             self.gesture_fired = false;
+            self.two_start_centroid = None;
             self.multi_start_centroid = None;
             self.multi_finger_count = 0;
             return out;
@@ -309,6 +313,27 @@ impl TouchTracker {
                                 self.last_gesture_at = Some(Instant::now());
                                 out.push(TouchSignal::Gesture(g));
                             }
+                        }
+                    }
+                }
+            } else if active_count == 2 && self.peak_fingers == 2 {
+                let (cx, cy) = self.centroid();
+                match self.two_start_centroid {
+                    None => {
+                        self.two_start_centroid = Some((cx, cy));
+                    }
+                    Some((sx, sy)) => {
+                        let dx = cx - sx;
+                        let dy = (cy - sy).abs();
+                        let thresh = match self.kind {
+                            InputKind::Touchpad => 0.24,
+                            InputKind::Touchscreen => 0.16,
+                        };
+                        // Strictly horizontal right swipe so vertical 2-finger scrolling never fires.
+                        if dx >= thresh && dx > dy * 2.2 {
+                            self.gesture_fired = true;
+                            self.last_gesture_at = Some(Instant::now());
+                            out.push(TouchSignal::Gesture(TouchGesture::TwoFingerRight));
                         }
                     }
                 }
@@ -596,6 +621,34 @@ mod tests {
                 y_norm: 0.82,
             })]
         );
+    }
+
+    #[test]
+    fn recognizes_two_finger_swipe_right_and_ignores_vertical_scroll() {
+        let mut t = TouchTracker::new(InputKind::Touchpad);
+        push_finger(&mut t, 0, 1, 300, 500);
+        push_finger(&mut t, 1, 2, 350, 500);
+        let _ = t.flush_syn();
+
+        // Vertical scroll must NOT trigger TwoFingerRight
+        move_finger(&mut t, 0, 320, 200);
+        move_finger(&mut t, 1, 370, 200);
+        let s_scroll = t.flush_syn();
+        assert!(!s_scroll.contains(&TouchSignal::Gesture(TouchGesture::TwoFingerRight)));
+
+        // Lift & deliberate horizontal right swipe MUST trigger TwoFingerRight
+        push_finger(&mut t, 0, -1, 0, 0);
+        push_finger(&mut t, 1, -1, 0, 0);
+        let _ = t.flush_syn();
+
+        push_finger(&mut t, 0, 3, 200, 500);
+        push_finger(&mut t, 1, 4, 250, 500);
+        let _ = t.flush_syn();
+
+        move_finger(&mut t, 0, 480, 510);
+        move_finger(&mut t, 1, 530, 510);
+        let s_back = t.flush_syn();
+        assert!(s_back.contains(&TouchSignal::Gesture(TouchGesture::TwoFingerRight)));
     }
 
     #[test]

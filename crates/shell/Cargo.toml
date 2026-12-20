@@ -32,6 +32,7 @@ rivet-dock.workspace = true
 rivet-overview.workspace = true
 rivet-system-controls.workspace = true
 rivet-wallpaper-switcher.workspace = true
+rivet-lock-screen.workspace = true
 rivet-services.workspace = true
 rivet-ui.workspace = true
 gtk.workspace = true

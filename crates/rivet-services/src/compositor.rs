@@ -310,6 +310,13 @@ impl HyprlandBackend {
         let _ = self.send_cmd(&cmd).await;
     }
 
+    /// Sends a universal "Go Back" (`Alt + Left`) shortcut to the active window.
+    pub async fn send_back_shortcut(&self) {
+        let _ = self
+            .send_cmd(r#"dispatch hl.dsp.send_shortcut({ mods = "ALT", key = "Left" })"#)
+            .await;
+    }
+
     /// Toggles tiling across all mapped windows on the active workspace:
     /// if any window is floating, tiles all floating windows; otherwise floats all tiled windows.
     pub async fn toggle_workspace_tiling(&self) -> bool {

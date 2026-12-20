@@ -1,0 +1,11 @@
+[package]
+name = "rivet-lock-screen"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+gtk.workspace = true
+pangocairo.workspace = true
+rivet-core.workspace = true
+rivet-services.workspace = true

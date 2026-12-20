@@ -1,4 +1,5 @@
 pub mod audio_viz;
+pub mod auth;
 pub mod compositor;
 pub mod connectivity;
 pub mod desktop;
