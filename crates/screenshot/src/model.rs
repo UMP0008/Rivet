@@ -168,6 +168,7 @@ pub struct ScreenshotModel {
     pub hovered_window: Option<WindowRect>,
     pub annotations: Vec<Annotation>,
     pub active_annotation: Option<Annotation>,
+    pub show_annotations_bar: bool,
 }
 
 impl ScreenshotModel {
@@ -180,11 +181,23 @@ impl ScreenshotModel {
             color_index: 0,
             stroke_size: StrokeSize::Medium,
             delay_secs: 0,
-            selection: None,
+            selection: Some(Self::default_center_selection(screen_w, screen_h)),
             windows: Vec::new(),
             hovered_window: None,
             annotations: Vec::new(),
             active_annotation: None,
+            show_annotations_bar: false,
+        }
+    }
+
+    pub fn default_center_selection(screen_w: f64, screen_h: f64) -> Rect {
+        let w = (screen_w * 0.52).clamp(260.0, screen_w - 80.0);
+        let h = (screen_h * 0.48).clamp(180.0, screen_h - 240.0);
+        Rect {
+            x: ((screen_w - w) * 0.5).max(0.0),
+            y: ((screen_h - h) * 0.42).max(24.0),
+            w,
+            h,
         }
     }
 
@@ -193,11 +206,12 @@ impl ScreenshotModel {
         self.screen_h = screen_h;
         self.mode = CaptureMode::Region;
         self.tool = AnnotationTool::Select;
-        self.selection = None;
+        self.selection = Some(Self::default_center_selection(screen_w, screen_h));
         self.windows = windows;
         self.hovered_window = None;
         self.annotations.clear();
         self.active_annotation = None;
+        self.show_annotations_bar = false;
     }
 
     pub fn cycle_delay(&mut self) {
@@ -226,6 +240,13 @@ impl ScreenshotModel {
             }
             CaptureMode::Region => {
                 self.hovered_window = None;
+                if self.selection.is_none()
+                    || self
+                        .selection
+                        .is_some_and(|s| s.w >= self.screen_w - 2.0 && s.h >= self.screen_h - 2.0)
+                {
+                    self.selection = Some(Self::default_center_selection(self.screen_w, self.screen_h));
+                }
             }
         }
     }

@@ -370,18 +370,13 @@ impl ScreenshotOverlay {
             let ov_k = overlay.clone();
             key.connect_key_pressed(move |_, keyval, _, mods| {
                 let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
-                let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
                 match keyval {
                     gdk::Key::Escape => {
                         ov_k.close();
                         glib::Propagation::Stop
                     }
-                    gdk::Key::Return | gdk::Key::KP_Enter => {
-                        if shift {
-                            ov_k.finish_capture(true, true);
-                        } else {
-                            ov_k.finish_capture(true, false);
-                        }
+                    gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::space => {
+                        ov_k.finish_capture(true, true);
                         glib::Propagation::Stop
                     }
                     gdk::Key::c | gdk::Key::C if ctrl => {
@@ -508,9 +503,15 @@ impl ScreenshotOverlay {
                     self.open_after_delay((secs as u64) * 1000, prev_sel);
                 }
             }
-            ToolbarHit::Copy => self.finish_capture(true, false),
-            ToolbarHit::Save => self.finish_capture(false, true),
-            ToolbarHit::CopyAndSave => self.finish_capture(true, true),
+            ToolbarHit::ToggleAnnotate => {
+                let mut r = self.rt.borrow_mut();
+                r.model.show_annotations_bar = !r.model.show_annotations_bar;
+                if !r.model.show_annotations_bar {
+                    r.model.tool = AnnotationTool::Select;
+                }
+                r.canvas.queue_draw();
+            }
+            ToolbarHit::Shutter => self.finish_capture(true, true),
             ToolbarHit::Cancel => self.close(),
             ToolbarHit::Tool(tool) => {
                 let mut r = self.rt.borrow_mut();

@@ -71,9 +71,8 @@ fn draw_text(
 pub enum ToolbarHit {
     Mode(CaptureMode),
     CycleDelay,
-    Copy,
-    Save,
-    CopyAndSave,
+    ToggleAnnotate,
+    Shutter,
     Cancel,
     Tool(AnnotationTool),
     Color(usize),
@@ -88,195 +87,167 @@ pub struct ToolbarButton {
     pub hit: ToolbarHit,
     pub label: String,
     pub active: bool,
-    pub primary: bool,
-    pub danger: bool,
 }
 
 pub struct ToolbarLayout {
     pub panel_rect: Rect,
+    pub annotate_rect: Option<Rect>,
+    pub shutter_center: (f64, f64),
+    pub shutter_radius: f64,
     pub buttons: Vec<ToolbarButton>,
 }
 
 pub fn layout_toolbar(screen_w: f64, screen_h: f64, model: &ScreenshotModel) -> ToolbarLayout {
-    let has_sel = model.selection.is_some();
-    let row_h = 34.0;
-    let pad_x = 12.0;
-    let pad_y = 9.0;
-    let row_gap = 8.0;
-    let btn_gap = 6.0;
+    let mut buttons = Vec::new();
 
-    // Row 1 items: Mode pills + Delay + (Actions if selection) + Cancel
-    let mut row1_specs: Vec<(f64, ToolbarHit, String, bool, bool, bool)> = vec![
-        (
-            58.0,
-            ToolbarHit::Mode(CaptureMode::Region),
-            "Area".into(),
-            model.mode == CaptureMode::Region,
-            false,
-            false,
-        ),
-        (
-            70.0,
-            ToolbarHit::Mode(CaptureMode::Window),
-            "Window".into(),
-            model.mode == CaptureMode::Window,
-            false,
-            false,
-        ),
-        (
-            92.0,
-            ToolbarHit::Mode(CaptureMode::Screen),
-            "Full Screen".into(),
-            model.mode == CaptureMode::Screen,
-            false,
-            false,
-        ),
-        (
-            48.0,
-            ToolbarHit::CycleDelay,
-            if model.delay_secs == 0 {
-                "0s".into()
-            } else {
-                format!("{}s", model.delay_secs)
-            },
-            model.delay_secs > 0,
-            false,
-            false,
-        ),
+    // GNOME-style centered bottom floating card
+    let card_w = 388.0;
+    let card_h = 132.0;
+    let card_x = ((screen_w - card_w) * 0.5).max(12.0);
+    let card_y = (screen_h - card_h - 28.0).max(12.0);
+
+    // Top mode selector segmented bar: Selection | Screen | Window
+    let seg_pad = 14.0;
+    let seg_y = card_y + 14.0;
+    let seg_h = 38.0;
+    let seg_gap = 8.0;
+    let seg_w = (card_w - seg_pad * 2.0 - seg_gap * 2.0) / 3.0;
+
+    let modes = [
+        (CaptureMode::Region, "Selection"),
+        (CaptureMode::Screen, "Screen"),
+        (CaptureMode::Window, "Window"),
     ];
-
-    if has_sel {
-        row1_specs.push((64.0, ToolbarHit::Copy, "Copy".into(), false, true, false));
-        row1_specs.push((58.0, ToolbarHit::Save, "Save".into(), false, false, false));
-        row1_specs.push((
-            84.0,
-            ToolbarHit::CopyAndSave,
-            "Copy+Save".into(),
-            false,
-            false,
-            false,
-        ));
-    }
-    row1_specs.push((34.0, ToolbarHit::Cancel, "✕".into(), false, false, true));
-
-    let row1_w: f64 = row1_specs.iter().map(|s| s.0).sum::<f64>()
-        + btn_gap * (row1_specs.len().saturating_sub(1) as f64);
-
-    // Row 2 items (when selection exists): Annotation tools + swatches + stroke + undo/clear
-    let mut row2_specs: Vec<(f64, ToolbarHit, String, bool, bool, bool)> = Vec::new();
-    if has_sel {
-        let tools = [
-            (AnnotationTool::Select, "Adjust", 58.0),
-            (AnnotationTool::Pen, "Pen", 46.0),
-            (AnnotationTool::Highlighter, "Mark", 50.0),
-            (AnnotationTool::Arrow, "Arrow", 54.0),
-            (AnnotationTool::Rect, "Box", 44.0),
-            (AnnotationTool::Redact, "Blur", 48.0),
-        ];
-        for (tool, label, w) in tools {
-            row2_specs.push((
-                w,
-                ToolbarHit::Tool(tool),
-                label.into(),
-                model.tool == tool,
-                false,
-                false,
-            ));
-        }
-        for i in 0..SWATCH_COUNT {
-            row2_specs.push((
-                24.0,
-                ToolbarHit::Color(i),
-                String::new(),
-                model.color_index == i,
-                false,
-                false,
-            ));
-        }
-        row2_specs.push((
-            32.0,
-            ToolbarHit::CycleStroke,
-            model.stroke_size.label().into(),
-            false,
-            false,
-            false,
-        ));
-        row2_specs.push((50.0, ToolbarHit::Undo, "Undo".into(), false, false, false));
-        row2_specs.push((
-            50.0,
-            ToolbarHit::ClearAnnotations,
-            "Clear".into(),
-            false,
-            false,
-            false,
-        ));
-    }
-
-    let row2_w: f64 = if row2_specs.is_empty() {
-        0.0
-    } else {
-        row2_specs.iter().map(|s| s.0).sum::<f64>()
-            + btn_gap * (row2_specs.len().saturating_sub(1) as f64)
-    };
-
-    let panel_w = row1_w.max(row2_w) + pad_x * 2.0;
-    let panel_h = if has_sel {
-        pad_y * 2.0 + row_h * 2.0 + row_gap
-    } else {
-        pad_y * 2.0 + row_h
-    };
-    let panel_x = ((screen_w - panel_w) * 0.5).max(12.0);
-    let panel_y = (screen_h - panel_h - 24.0).max(12.0);
-
-    let mut buttons = Vec::with_capacity(row1_specs.len() + row2_specs.len());
-
-    let mut x = panel_x + (panel_w - row1_w) * 0.5;
-    let y1 = panel_y + pad_y;
-    for (w, hit, label, active, primary, danger) in row1_specs {
+    for (i, (mode, label)) in modes.into_iter().enumerate() {
         buttons.push(ToolbarButton {
             rect: Rect {
-                x,
-                y: y1,
-                w,
-                h: row_h,
+                x: card_x + seg_pad + (seg_w + seg_gap) * (i as f64),
+                y: seg_y,
+                w: seg_w,
+                h: seg_h,
             },
-            hit,
-            label,
-            active,
-            primary,
-            danger,
+            hit: ToolbarHit::Mode(mode),
+            label: label.into(),
+            active: model.mode == mode,
         });
-        x += w + btn_gap;
     }
 
-    if !row2_specs.is_empty() {
-        let mut x2 = panel_x + (panel_w - row2_w) * 0.5;
-        let y2 = y1 + row_h + row_gap;
-        for (w, hit, label, active, primary, danger) in row2_specs {
+    // Bottom row: [Delay] [Annotate]   ( SHUTTER )   [Cancel]
+    let bottom_cy = card_y + 92.0;
+    let shutter_r = 25.0;
+    let shutter_cx = card_x + card_w * 0.5;
+    buttons.push(ToolbarButton {
+        rect: Rect {
+            x: shutter_cx - shutter_r - 4.0,
+            y: bottom_cy - shutter_r - 4.0,
+            w: (shutter_r + 4.0) * 2.0,
+            h: (shutter_r + 4.0) * 2.0,
+        },
+        hit: ToolbarHit::Shutter,
+        label: String::new(),
+        active: false,
+    });
+
+    // Left controls (Delay + Annotate)
+    buttons.push(ToolbarButton {
+        rect: Rect {
+            x: card_x + 14.0,
+            y: bottom_cy - 16.0,
+            w: 44.0,
+            h: 32.0,
+        },
+        hit: ToolbarHit::CycleDelay,
+        label: if model.delay_secs == 0 {
+            "0s".into()
+        } else {
+            format!("{}s", model.delay_secs)
+        },
+        active: model.delay_secs > 0,
+    });
+    buttons.push(ToolbarButton {
+        rect: Rect {
+            x: card_x + 64.0,
+            y: bottom_cy - 16.0,
+            w: 76.0,
+            h: 32.0,
+        },
+        hit: ToolbarHit::ToggleAnnotate,
+        label: "Annotate".into(),
+        active: model.show_annotations_bar,
+    });
+
+    // Right control (Cancel)
+    buttons.push(ToolbarButton {
+        rect: Rect {
+            x: card_x + card_w - 86.0,
+            y: bottom_cy - 16.0,
+            w: 72.0,
+            h: 32.0,
+        },
+        hit: ToolbarHit::Cancel,
+        label: "Cancel".into(),
+        active: false,
+    });
+
+    // Optional Annotation Studio pill floating cleanly above the GNOME card
+    let annotate_rect = if model.show_annotations_bar {
+        let mut specs: Vec<(f64, ToolbarHit, String, bool)> = vec![
+            (54.0, ToolbarHit::Tool(AnnotationTool::Select), "Adjust".into(), model.tool == AnnotationTool::Select),
+            (44.0, ToolbarHit::Tool(AnnotationTool::Pen), "Pen".into(), model.tool == AnnotationTool::Pen),
+            (48.0, ToolbarHit::Tool(AnnotationTool::Highlighter), "Mark".into(), model.tool == AnnotationTool::Highlighter),
+            (52.0, ToolbarHit::Tool(AnnotationTool::Arrow), "Arrow".into(), model.tool == AnnotationTool::Arrow),
+            (42.0, ToolbarHit::Tool(AnnotationTool::Rect), "Box".into(), model.tool == AnnotationTool::Rect),
+            (46.0, ToolbarHit::Tool(AnnotationTool::Redact), "Blur".into(), model.tool == AnnotationTool::Redact),
+        ];
+        for i in 0..SWATCH_COUNT {
+            specs.push((22.0, ToolbarHit::Color(i), String::new(), model.color_index == i));
+        }
+        specs.push((30.0, ToolbarHit::CycleStroke, model.stroke_size.label().into(), false));
+        specs.push((48.0, ToolbarHit::Undo, "Undo".into(), false));
+        specs.push((48.0, ToolbarHit::ClearAnnotations, "Clear".into(), false));
+
+        let gap = 5.0;
+        let inner_w: f64 = specs.iter().map(|s| s.0).sum::<f64>()
+            + gap * (specs.len().saturating_sub(1) as f64);
+        let aw = inner_w + 20.0;
+        let ah = 44.0;
+        let ax = ((screen_w - aw) * 0.5).max(12.0);
+        let ay = (card_y - ah - 10.0).max(12.0);
+        let mut cx = ax + 10.0;
+        for (w, hit, label, active) in specs {
             buttons.push(ToolbarButton {
                 rect: Rect {
-                    x: x2,
-                    y: y2,
+                    x: cx,
+                    y: ay + 6.0,
                     w,
-                    h: row_h,
+                    h: 32.0,
                 },
                 hit,
                 label,
                 active,
-                primary,
-                danger,
             });
-            x2 += w + btn_gap;
+            cx += w + gap;
         }
-    }
+        Some(Rect {
+            x: ax,
+            y: ay,
+            w: aw,
+            h: ah,
+        })
+    } else {
+        None
+    };
 
     ToolbarLayout {
         panel_rect: Rect {
-            x: panel_x,
-            y: panel_y,
-            w: panel_w,
-            h: panel_h,
+            x: card_x,
+            y: card_y,
+            w: card_w,
+            h: card_h,
         },
+        annotate_rect,
+        shutter_center: (shutter_cx, bottom_cy),
+        shutter_radius: shutter_r,
         buttons,
     }
 }
@@ -732,14 +703,57 @@ pub fn draw_overlay(
         );
     }
 
-    // 5. Floating AMOLED Bottom Control Dock
+    // 5. GNOME-Style Floating AMOLED Screenshot Card
     let layout = layout_toolbar(width, height, model);
+    if let Some(ar_rect) = layout.annotate_rect {
+        fill_rounded_rect(
+            cr,
+            ar_rect.x,
+            ar_rect.y,
+            ar_rect.w,
+            ar_rect.h,
+            14.0,
+            (0.05, 0.05, 0.07, 0.94),
+        );
+        stroke_rounded_rect(
+            cr,
+            ar_rect.x,
+            ar_rect.y,
+            ar_rect.w,
+            ar_rect.h,
+            14.0,
+            1.0,
+            (1.0, 1.0, 1.0, 0.14),
+        );
+    }
+
     let pr = layout.panel_rect;
-    fill_rounded_rect(cr, pr.x, pr.y, pr.w, pr.h, 16.0, (0.03, 0.03, 0.05, 0.94));
-    stroke_rounded_rect(cr, pr.x, pr.y, pr.w, pr.h, 16.0, 1.0, (1.0, 1.0, 1.0, 0.13));
+    fill_rounded_rect(cr, pr.x, pr.y, pr.w, pr.h, 22.0, (0.04, 0.04, 0.06, 0.95));
+    stroke_rounded_rect(cr, pr.x, pr.y, pr.w, pr.h, 22.0, 1.0, (1.0, 1.0, 1.0, 0.14));
 
     for btn in &layout.buttons {
         let is_hovered = hovered_btn == Some(btn.hit);
+
+        if btn.hit == ToolbarHit::Shutter {
+            let (cx, cy) = layout.shutter_center;
+            let r = layout.shutter_radius;
+            // Outer white ring (iconic GNOME shutter button)
+            cr.set_source_rgba(1.0, 1.0, 1.0, if is_hovered { 1.0 } else { 0.88 });
+            cr.set_line_width(3.0);
+            cr.arc(cx, cy, r, 0.0, std::f64::consts::TAU);
+            let _ = cr.stroke();
+            // Inner solid circle
+            cr.set_source_rgba(
+                if is_hovered { ar } else { 0.96 },
+                if is_hovered { ag } else { 0.96 },
+                if is_hovered { ab } else { 0.98 },
+                1.0,
+            );
+            cr.arc(cx, cy, r - 5.5, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+            continue;
+        }
+
         if let ToolbarHit::Color(idx) = btn.hit {
             let (sr, sg, sb) = swatch_color(idx, accent);
             let cx = btn.rect.x + btn.rect.w * 0.5;
@@ -747,70 +761,59 @@ pub fn draw_overlay(
             if btn.active {
                 cr.set_source_rgba(1.0, 1.0, 1.0, 0.95);
                 cr.set_line_width(2.0);
-                cr.arc(cx, cy, 10.5, 0.0, std::f64::consts::TAU);
+                cr.arc(cx, cy, 9.5, 0.0, std::f64::consts::TAU);
                 let _ = cr.stroke();
             } else if is_hovered {
                 cr.set_source_rgba(1.0, 1.0, 1.0, 0.45);
                 cr.set_line_width(1.5);
-                cr.arc(cx, cy, 10.0, 0.0, std::f64::consts::TAU);
+                cr.arc(cx, cy, 9.0, 0.0, std::f64::consts::TAU);
                 let _ = cr.stroke();
             }
             cr.set_source_rgb(sr, sg, sb);
-            cr.arc(cx, cy, 7.6, 0.0, std::f64::consts::TAU);
+            cr.arc(cx, cy, 7.0, 0.0, std::f64::consts::TAU);
             let _ = cr.fill();
             continue;
         }
 
-        let bg = if btn.primary {
-            if is_hovered {
-                (ar, ag, ab, 1.0)
-            } else {
-                (ar, ag, ab, 0.88)
-            }
-        } else if btn.active {
-            (ar, ag, ab, 0.28)
-        } else if btn.danger {
-            if is_hovered {
-                (0.92, 0.26, 0.30, 0.42)
-            } else {
-                (1.0, 1.0, 1.0, 0.07)
-            }
+        let is_cancel = btn.hit == ToolbarHit::Cancel;
+        let bg = if btn.active {
+            (ar, ag, ab, 0.30)
+        } else if is_cancel && is_hovered {
+            (0.92, 0.26, 0.30, 0.36)
         } else if is_hovered {
             (1.0, 1.0, 1.0, 0.14)
         } else {
-            (1.0, 1.0, 1.0, 0.06)
+            (1.0, 1.0, 1.0, 0.07)
         };
 
-        fill_rounded_rect(cr, btn.rect.x, btn.rect.y, btn.rect.w, btn.rect.h, 10.0, bg);
-        if btn.active && !btn.primary {
+        let radius = if matches!(btn.hit, ToolbarHit::Mode(_)) {
+            12.0
+        } else {
+            10.0
+        };
+        fill_rounded_rect(cr, btn.rect.x, btn.rect.y, btn.rect.w, btn.rect.h, radius, bg);
+        if btn.active {
             stroke_rounded_rect(
                 cr,
                 btn.rect.x,
                 btn.rect.y,
                 btn.rect.w,
                 btn.rect.h,
-                10.0,
+                radius,
                 1.0,
-                (ar, ag, ab, 0.72),
+                (ar, ag, ab, 0.78),
             );
         }
 
-        let fg = if btn.primary {
-            let luma = 0.2126 * ar + 0.7152 * ag + 0.0722 * ab;
-            if luma > 0.56 {
-                (0.04, 0.04, 0.06, 1.0)
-            } else {
-                (0.98, 0.98, 1.0, 1.0)
-            }
-        } else if btn.active {
-            (0.98, 0.98, 1.0, 1.0)
+        let fg = if btn.active {
+            (0.99, 0.99, 1.0, 1.0)
         } else {
-            (0.88, 0.88, 0.92, 0.92)
+            (0.90, 0.90, 0.94, 0.92)
         };
 
-        let text_w = (btn.label.len() as f64 * 6.8).min(btn.rect.w - 8.0);
+        let text_w = (btn.label.len() as f64 * 6.9).min(btn.rect.w - 8.0);
         let tx = btn.rect.x + ((btn.rect.w - text_w) * 0.5).max(4.0);
-        let ty = btn.rect.y + 9.0;
-        draw_text(cr, &btn.label, tx, ty, btn.rect.w - 8.0, 12.0, fg, btn.primary || btn.active);
+        let ty = btn.rect.y + (btn.rect.h - 15.0) * 0.5;
+        draw_text(cr, &btn.label, tx, ty, btn.rect.w - 8.0, 12.2, fg, btn.active);
     }
 }
