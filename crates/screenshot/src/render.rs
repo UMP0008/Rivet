@@ -108,15 +108,15 @@ pub fn layout_toolbar(screen_w: f64, screen_h: f64, model: &ScreenshotModel) -> 
     // Row 1 items: Mode pills + Delay + (Actions if selection) + Cancel
     let mut row1_specs: Vec<(f64, ToolbarHit, String, bool, bool, bool)> = vec![
         (
-            64.0,
+            58.0,
             ToolbarHit::Mode(CaptureMode::Region),
-            "Region".into(),
+            "Area".into(),
             model.mode == CaptureMode::Region,
             false,
             false,
         ),
         (
-            68.0,
+            70.0,
             ToolbarHit::Mode(CaptureMode::Window),
             "Window".into(),
             model.mode == CaptureMode::Window,
@@ -124,9 +124,9 @@ pub fn layout_toolbar(screen_w: f64, screen_h: f64, model: &ScreenshotModel) -> 
             false,
         ),
         (
-            62.0,
+            92.0,
             ToolbarHit::Mode(CaptureMode::Screen),
-            "Screen".into(),
+            "Full Screen".into(),
             model.mode == CaptureMode::Screen,
             false,
             false,
@@ -565,6 +565,7 @@ pub fn draw_overlay(
     model: &ScreenshotModel,
     accent: (u8, u8, u8),
     hovered_btn: Option<ToolbarHit>,
+    pointer: Option<(f64, f64)>,
 ) {
     let scale_x = source.width() as f64 / width.max(1.0);
     let scale_y = source.height() as f64 / height.max(1.0);
@@ -688,26 +689,45 @@ pub fn draw_overlay(
             true,
         );
     } else {
+        // Live crosshair alignment guides when in Area mode before dragging
+        if model.mode == CaptureMode::Region
+            && hovered_btn.is_none()
+            && let Some((px, py)) = pointer
+        {
+            let _ = cr.save();
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.28);
+            cr.set_line_width(1.0);
+            cr.move_to(0.0, py.floor() + 0.5);
+            cr.line_to(width, py.floor() + 0.5);
+            cr.move_to(px.floor() + 0.5, 0.0);
+            cr.line_to(px.floor() + 0.5, height);
+            let _ = cr.stroke();
+            cr.set_source_rgba(ar, ag, ab, 0.95);
+            cr.arc(px, py, 3.0, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+            let _ = cr.restore();
+        }
+
         // Subtle top hint pill before user drags
         let hint = match model.mode {
-            CaptureMode::Region => "Drag to select region · Enter to copy · Esc to cancel",
+            CaptureMode::Region => "Drag anywhere to select an area · Click Full Screen below · Esc to cancel",
             CaptureMode::Window => "Hover and click any window to capture · Esc to cancel",
             CaptureMode::Screen => "Full screen selected · Enter to copy · Esc to cancel",
         };
-        let hw = 370.0;
-        let hh = 30.0;
+        let hw = 460.0;
+        let hh = 32.0;
         let hx = (width - hw) * 0.5;
         let hy = 28.0;
-        fill_rounded_rect(cr, hx, hy, hw, hh, 15.0, (0.04, 0.04, 0.06, 0.90));
-        stroke_rounded_rect(cr, hx, hy, hw, hh, 15.0, 1.0, (1.0, 1.0, 1.0, 0.12));
+        fill_rounded_rect(cr, hx, hy, hw, hh, 16.0, (0.04, 0.04, 0.06, 0.92));
+        stroke_rounded_rect(cr, hx, hy, hw, hh, 16.0, 1.0, (1.0, 1.0, 1.0, 0.14));
         draw_text(
             cr,
             hint,
             hx + 16.0,
-            hy + 7.5,
+            hy + 8.0,
             hw - 32.0,
             12.0,
-            (0.94, 0.94, 0.97, 0.92),
+            (0.95, 0.95, 0.98, 0.94),
             false,
         );
     }

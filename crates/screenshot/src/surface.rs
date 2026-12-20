@@ -39,6 +39,7 @@ struct Runtime {
     source: Option<ImageSurface>,
     temp_path: Option<PathBuf>,
     hovered_btn: Option<ToolbarHit>,
+    pointer: Option<(f64, f64)>,
     drag: Option<DragAction>,
     on_event: Rc<dyn Fn(ScreenshotEvent)>,
 }
@@ -81,6 +82,7 @@ impl ScreenshotOverlay {
         let canvas = gtk::DrawingArea::new();
         canvas.set_hexpand(true);
         canvas.set_vexpand(true);
+        canvas.set_cursor_from_name(Some("crosshair"));
         window.set_child(Some(&canvas));
 
         let on_event: Rc<dyn Fn(ScreenshotEvent)> = Rc::new(on_event);
@@ -92,6 +94,7 @@ impl ScreenshotOverlay {
             source: None,
             temp_path: None,
             hovered_btn: None,
+            pointer: None,
             drag: None,
             on_event,
         }));
@@ -113,23 +116,25 @@ impl ScreenshotOverlay {
                 r.model.screen_h = hf;
                 let accent = r.accent;
                 let hovered = r.hovered_btn;
+                let pointer = r.pointer;
                 let Runtime {
                     ref mut source,
                     ref model,
                     ..
                 } = *r;
                 if let Some(surf) = source.as_mut() {
-                    draw_overlay(cr, wf, hf, surf, model, accent, hovered);
+                    draw_overlay(cr, wf, hf, surf, model, accent, hovered, pointer);
                 }
             });
         }
 
-        // Pointer motion (hover buttons + window snap)
+        // Pointer motion (hover buttons + crosshair guides + window snap + cursor feedback)
         {
             let motion = gtk::EventControllerMotion::new();
             let rt_m = rt.clone();
             motion.connect_motion(move |_, x, y| {
                 let mut r = rt_m.borrow_mut();
+                r.pointer = Some((x, y));
                 if r.drag.is_some() {
                     return;
                 }
@@ -139,8 +144,20 @@ impl ScreenshotOverlay {
                     .iter()
                     .find(|b| b.rect.contains(x, y))
                     .map(|b| b.hit);
-                let mut dirty = hit != r.hovered_btn;
+                let mut dirty = hit != r.hovered_btn
+                    || (r.model.mode == CaptureMode::Region && r.model.selection.is_none());
                 r.hovered_btn = hit;
+
+                let cursor_name = if hit.is_some() {
+                    "pointer"
+                } else if r.model.tool == AnnotationTool::Select
+                    && r.model.hit_test_selection_handle(x, y) == Some(ResizeHandle::Move)
+                {
+                    "move"
+                } else {
+                    "crosshair"
+                };
+                r.canvas.set_cursor_from_name(Some(cursor_name));
 
                 if hit.is_none() && r.model.mode == CaptureMode::Window && r.model.selection.is_none() {
                     let prev = r.model.hovered_window.as_ref().map(|w| w.address.clone());
@@ -416,7 +433,7 @@ impl ScreenshotOverlay {
     }
 
     pub fn open(&self) {
-        self.open_after_delay(120, None);
+        self.open_after_delay(220, None);
     }
 
     fn open_after_delay(&self, delay_ms: u64, preserve_selection: Option<Rect>) {
