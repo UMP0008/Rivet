@@ -1,0 +1,16 @@
+[SddmGreeterTheme]
+Name=Rivet
+Description=Expressive AMOLED & wallpaper-driven SDDM theme matching Rivet Lock Screen
+Author=UMP0008
+Copyright=(c) 2026 UMP0008
+License=MIT
+Type=sddm-theme
+Version=1.0
+Website=https://github.com/UMP0008/Rivet
+Screenshot=
+MainScript=Main.qml
+ConfigFile=theme.conf
+TranslationsDirectory=translations
+Theme-Id=rivet
+Theme-API=2.0
+QtVersion=6

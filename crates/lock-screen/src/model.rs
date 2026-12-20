@@ -27,6 +27,9 @@ pub struct LockScreenModel {
     pub error_message: Option<String>,
     pub error_started_at: Option<Instant>,
     pub username: String,
+    pub display_name: String,
+    pub hostname: String,
+    pub avatar_path: Option<PathBuf>,
 
     pub wallpaper_path: Option<PathBuf>,
     pub accent_rgb: (f64, f64, f64),
@@ -47,13 +50,20 @@ pub struct LockScreenModel {
 
 impl Default for LockScreenModel {
     fn default() -> Self {
+        let username = rivet_services::auth::current_username();
+        let display_name = resolve_display_name(&username);
+        let hostname = resolve_hostname();
+        let avatar_path = resolve_avatar_path(&username);
         Self {
             locked: false,
             auth_phase: AuthPhase::Ambient,
             password: String::new(),
             error_message: None,
             error_started_at: None,
-            username: rivet_services::auth::current_username(),
+            username,
+            display_name,
+            hostname,
+            avatar_path,
             wallpaper_path: None,
             accent_rgb: (0.45, 0.65, 0.96),
             wifi_connected: false,
@@ -66,6 +76,56 @@ impl Default for LockScreenModel {
             lyrics: Vec::new(),
         }
     }
+}
+
+fn resolve_display_name(username: &str) -> String {
+    if let Ok(passwd) = std::fs::read_to_string("/etc/passwd") {
+        let prefix = format!("{username}:");
+        for line in passwd.lines() {
+            if let Some(rest) = line.strip_prefix(&prefix) {
+                let fields: Vec<&str> = rest.split(':').collect();
+                if let Some(gecos) = fields.get(3) {
+                    let full = gecos.split(',').next().unwrap_or("").trim();
+                    if !full.is_empty() {
+                        return full.to_string();
+                    }
+                }
+            }
+        }
+    }
+    username
+        .split(['_', '-', '.'])
+        .filter(|s| !s.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn resolve_hostname() -> String {
+    std::fs::read_to_string("/etc/hostname")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "linux".to_string())
+}
+
+fn resolve_avatar_path(username: &str) -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(home) = std::env::var("HOME") {
+        let h = PathBuf::from(home);
+        candidates.push(h.join(".face"));
+        candidates.push(h.join(".face.icon"));
+    }
+    candidates.push(PathBuf::from(format!(
+        "/var/lib/AccountsService/icons/{username}"
+    )));
+    candidates.into_iter().find(|p| p.is_file())
 }
 
 impl LockScreenModel {

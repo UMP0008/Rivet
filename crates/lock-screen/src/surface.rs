@@ -38,6 +38,7 @@ impl RectF {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LockHit {
     UnlockPrompt,
+    SubmitPassword,
     MediaPrev,
     MediaPlayPause,
     MediaNext,
@@ -199,6 +200,8 @@ struct LockRuntime {
     loaded_wallpaper_path: Option<PathBuf>,
     /// Pre-scaled monitor-resolution wallpaper + scrim surface for instant `< 0.5 ms` blits!
     cached_bg: Option<(i32, i32, cairo::ImageSurface)>,
+    avatar_pixbuf: Option<Pixbuf>,
+    avatar_loaded: bool,
     art_pixbuf: Option<Pixbuf>,
     loaded_art_url: Option<String>,
     hits: Vec<(LockHit, RectF)>,
@@ -290,6 +293,18 @@ impl LockRuntime {
         self.cached_bg = Some((w, h, surface));
     }
 
+    fn ensure_avatar_loaded(&mut self) {
+        if self.avatar_loaded {
+            return;
+        }
+        self.avatar_loaded = true;
+        self.avatar_pixbuf = self
+            .model
+            .avatar_path
+            .as_deref()
+            .and_then(|p| Pixbuf::from_file_at_scale(p, 96, 96, true).ok());
+    }
+
     fn ensure_art_loaded(&mut self) {
         let wanted = self.model.media.as_ref().and_then(|m| m.art_path.clone());
         if self.loaded_art_url == wanted {
@@ -318,6 +333,8 @@ impl LockScreenSurface {
                 wallpaper_pixbuf: None,
                 loaded_wallpaper_path: None,
                 cached_bg: None,
+                avatar_pixbuf: None,
+                avatar_loaded: false,
                 art_pixbuf: None,
                 loaded_art_url: None,
                 hits: Vec::new(),
@@ -498,6 +515,7 @@ impl LockScreenSurface {
             rt.model.clear_notifications();
             rt.anim.reset_for_lock();
             rt.ensure_wallpaper_loaded();
+            rt.ensure_avatar_loaded();
             rt.ensure_art_loaded();
         }
 
@@ -534,6 +552,7 @@ impl LockScreenSurface {
                     &rt.model,
                     &rt.anim,
                     bg_ref,
+                    rt.avatar_pixbuf.as_ref(),
                     rt.art_pixbuf.as_ref(),
                     is_primary,
                     &mut hits,
@@ -609,6 +628,9 @@ impl LockScreenSurface {
                                 }
                             }
                             this_click.ensure_animating();
+                        }
+                        Some(LockHit::SubmitPassword) => {
+                            this_click.submit_or_reveal_password();
                         }
                         Some(LockHit::MediaPrev) => {
                             if let Some(ref cb) = this_click.runtime.borrow().on_media {
@@ -759,6 +781,7 @@ fn draw_lock_screen(
     model: &LockScreenModel,
     anim: &LockAnim,
     cached_bg: Option<&cairo::ImageSurface>,
+    avatar: Option<&Pixbuf>,
     art: Option<&Pixbuf>,
     is_primary: bool,
     hits: &mut Vec<(LockHit, RectF)>,
@@ -934,7 +957,7 @@ fn draw_lock_screen(
         let card_w = 420.0_f64.min(w - 64.0);
         let card_h = 96.0;
         let card_x = ((w - card_w) * 0.5).round();
-        let card_y = (h - 230.0).max(lyrics_y + 104.0) + glide_y * 0.5;
+        let card_y = (h - 294.0).max(lyrics_y + 100.0) + glide_y * 0.5;
         draw_media_card(
             cr,
             card_x,
@@ -949,16 +972,43 @@ fn draw_lock_screen(
         );
     }
 
-    // 6. Spring-Morphed Bottom Authentication Capsule
+    // 6. Account Identity Pill (Avatar + Display Name + user@host)
     let auth_t = anim.auth_t.clamp(0.0, 1.05);
-    let cap_w = 248.0 + (332.0 - 248.0) * auth_t;
+    let cap_w = 248.0 + (340.0 - 248.0) * auth_t;
     let cap_h = 38.0 + (54.0 - 38.0) * auth_t;
     let shake_x = model.error_shake_offset_px(Instant::now());
     let cap_x = ((w - cap_w) * 0.5 + shake_x).round();
-    let cap_cy = h - 82.0 + glide_y * 0.6;
+    let cap_cy = h - 76.0 + glide_y * 0.6;
     let cap_y = (cap_cy - cap_h * 0.5).round();
     let cap_r = cap_h * 0.5;
 
+    let acct_w = 248.0;
+    let acct_h = 54.0;
+    let acct_x = ((w - acct_w) * 0.5).round();
+    let acct_y = (cap_y - acct_h - 14.0 - auth_t * 4.0).round();
+    draw_account_pill(
+        cr,
+        acct_x,
+        acct_y,
+        acct_w,
+        acct_h,
+        model,
+        avatar,
+        (tr, tg, tb),
+        master_alpha,
+    );
+
+    // 7. Spring-Morphed Bottom Authentication Capsule
+    // Submit arrow hit target on the right end of the password capsule when typing
+    if auth_t > 0.5 && !anim.dots.is_empty() && model.auth_phase != AuthPhase::Verifying {
+        let sub_r = RectF {
+            x: cap_x + cap_w - 42.0,
+            y: cap_cy - 18.0,
+            w: 36.0,
+            h: 36.0,
+        };
+        hits.push((LockHit::SubmitPassword, sub_r));
+    }
     hits.push((
         LockHit::UnlockPrompt,
         RectF {
@@ -971,7 +1021,7 @@ fn draw_lock_screen(
 
     // Capsule body smoothly transitions from subtle ambient pill to solid AMOLED black
     rounded_rect_path(cr, cap_x, cap_y, cap_w, cap_h, cap_r);
-    let bg_alpha = (0.56 + 0.34 * auth_t.min(1.0)) * master_alpha;
+    let bg_alpha = (0.58 + 0.34 * auth_t.min(1.0)) * master_alpha;
     cr.set_source_rgba(0.0, 0.0, 0.0, bg_alpha);
     let _ = cr.fill();
 
@@ -988,7 +1038,7 @@ fn draw_lock_screen(
             cr.set_line_width(1.8);
         }
         _ => {
-            let rim_a = (0.14 + 0.14 * auth_t.min(1.0)) * master_alpha;
+            let rim_a = (0.15 + 0.14 * auth_t.min(1.0)) * master_alpha;
             cr.set_source_rgba(1.0, 1.0, 1.0, rim_a);
             cr.set_line_width(1.2);
         }
@@ -1014,7 +1064,6 @@ fn draw_lock_screen(
     if auth_t > 0.15 {
         let enter_a = ((auth_t - 0.15) / 0.85).clamp(0.0, 1.0) * master_alpha;
         if model.auth_phase == AuthPhase::Verifying {
-            // Smooth 3-dot wave spinner while PAM verifies
             let step = 14.0;
             let sx = cap_x + cap_w * 0.5 - step;
             for i in 0..3 {
@@ -1027,7 +1076,7 @@ fn draw_lock_screen(
         } else if anim.dots.is_empty() {
             draw_pango_text(
                 cr,
-                &format!("Password for {}", model.username),
+                "Enter password",
                 cap_x,
                 cap_cy - 9.0,
                 cap_w,
@@ -1036,17 +1085,34 @@ fn draw_lock_screen(
                 (0.62, 0.65, 0.72, 0.88 * enter_a),
             );
         } else {
-            let step = 12.5;
+            let step = 12.0;
             let visible_count = anim.dots.len();
             let total_w = (visible_count as f64 - 1.0).max(0.0) * step;
-            let start_x = cap_x + (cap_w - total_w) * 0.5;
+            let dots_area_w = cap_w - 44.0;
+            let start_x = cap_x + 12.0 + (dots_area_w - total_w) * 0.5;
             for (i, dot) in anim.dots.iter().enumerate() {
-                let rad = (3.9 * dot.scale).max(0.1);
+                let rad = (3.8 * dot.scale).max(0.1);
                 let alpha = dot.scale.clamp(0.0, 1.0) * 0.96 * enter_a;
                 cr.set_source_rgba(0.98, 0.98, 1.0, alpha);
                 cr.arc(start_x + i as f64 * step, cap_cy, rad, 0.0, std::f64::consts::TAU);
                 let _ = cr.fill();
             }
+
+            // Crisp circular submit arrow button on the right end of the capsule
+            let bx = cap_x + cap_w - 24.0;
+            cr.set_source_rgba(tr, tg, tb, 0.24 * enter_a);
+            cr.arc(bx, cap_cy, 15.0, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+            draw_pango_text(
+                cr,
+                "→",
+                bx - 12.0,
+                cap_cy - 9.5,
+                24.0,
+                "Inter Bold 11",
+                pango::Alignment::Center,
+                (0.98, 0.98, 1.0, 0.96 * enter_a),
+            );
         }
     }
 
@@ -1062,6 +1128,98 @@ fn draw_lock_screen(
             (1.0, 0.40, 0.36, 0.96 * master_alpha),
         );
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_account_pill(
+    cr: &cairo::Context,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    model: &LockScreenModel,
+    avatar: Option<&Pixbuf>,
+    accent: (f64, f64, f64),
+    alpha: f64,
+) {
+    rounded_rect_path(cr, x, y, w, h, h * 0.5);
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.68 * alpha);
+    let _ = cr.fill();
+    rounded_rect_path(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, h * 0.5 - 0.5);
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.12 * alpha);
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+
+    // Circular Avatar (scaled ~/.face or clean accent monogram)
+    let av_r = 19.0;
+    let acx = x + 28.0;
+    let acy = y + h * 0.5;
+    cr.save().ok();
+    cr.arc(acx, acy, av_r, 0.0, std::f64::consts::TAU);
+    cr.clip();
+    if let Some(pb) = avatar {
+        let pw = pb.width().max(1) as f64;
+        let ph = pb.height().max(1) as f64;
+        let scale = (av_r * 2.0 / pw).max(av_r * 2.0 / ph);
+        let dw = pw * scale;
+        let dh = ph * scale;
+        cr.translate(acx - dw * 0.5, acy - dh * 0.5);
+        cr.scale(scale, scale);
+        cr.set_source_pixbuf(pb, 0.0, 0.0);
+        let _ = cr.paint_with_alpha(alpha);
+    } else {
+        cr.set_source_rgba(accent.0, accent.1, accent.2, 0.34 * alpha);
+        cr.rectangle(acx - av_r, acy - av_r, av_r * 2.0, av_r * 2.0);
+        let _ = cr.fill();
+        let initial: String = model
+            .display_name
+            .chars()
+            .next()
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_else(|| "U".to_string());
+        draw_pango_text(
+            cr,
+            &initial,
+            acx - av_r,
+            acy - 10.5,
+            av_r * 2.0,
+            "Inter Bold 13",
+            pango::Alignment::Center,
+            (0.98, 0.98, 1.0, 0.95 * alpha),
+        );
+    }
+    cr.restore().ok();
+
+    // Crisp subtle accent rim around avatar
+    cr.set_source_rgba(accent.0, accent.1, accent.2, 0.65 * alpha);
+    cr.set_line_width(1.4);
+    cr.arc(acx, acy, av_r + 0.5, 0.0, std::f64::consts::TAU);
+    let _ = cr.stroke();
+
+    // Full display name + user@hostname
+    let tx = x + 58.0;
+    let tw = w - 72.0;
+    draw_pango_text(
+        cr,
+        &model.display_name,
+        tx,
+        y + 9.5,
+        tw,
+        "Inter SemiBold 10.2",
+        pango::Alignment::Left,
+        (0.97, 0.97, 1.0, 0.96 * alpha),
+    );
+    let sub = format!("{}@{}", model.username, model.hostname);
+    draw_pango_text(
+        cr,
+        &sub,
+        tx,
+        y + 28.5,
+        tw,
+        "Inter Medium 8.2",
+        pango::Alignment::Left,
+        (0.68, 0.70, 0.76, 0.88 * alpha),
+    );
 }
 
 fn draw_status_strip(cr: &cairo::Context, w: f64, model: &LockScreenModel, alpha: f64) {
