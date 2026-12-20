@@ -361,13 +361,8 @@ impl TouchTracker {
                 (false, false) => TouchGesture::ThreeFingerDown,
             });
         }
-        // Horizontal 3-finger workspace swipe on touchscreen only (trackpad horizontal is
-        // handled natively by Hyprland's 1:1 `action = "workspace"` gesture).
-        if self.kind == InputKind::Touchscreen
-            && fingers == 3
-            && dx.abs() > dy.abs() * 1.15
-            && dx.abs() >= threshold
-        {
+        // Horizontal 3-finger workspace swipe on both trackpad and touchscreen.
+        if fingers == 3 && dx.abs() > dy.abs() * 1.15 && dx.abs() >= threshold {
             return Some(if dx < 0.0 {
                 TouchGesture::ThreeFingerLeft
             } else {

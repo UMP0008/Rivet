@@ -182,31 +182,36 @@ impl HyprlandBackend {
     }
 
     pub async fn focus_window(&self, address: &str) {
-        let cmd = format!("dispatch focuswindow address:{address}");
+        let cmd = format!(r#"dispatch hl.dsp.focus({{ window = "address:{address}" }})"#);
         let _ = self.send_cmd(&cmd).await;
     }
 
     /// Moves a window cleanly to `special:minimized` without switching the active workspace.
     pub async fn minimize_window(&self, address: &str) {
-        let cmd = format!("dispatch movetoworkspacesilent special:minimized,address:{address}");
+        let cmd = format!(
+            r#"dispatch hl.dsp.window.move({{ workspace = "special:minimized", window = "address:{address}", silent = true }})"#
+        );
         let _ = self.send_cmd(&cmd).await;
     }
 
     /// Silently minimizes the currently focused window to `special:minimized`.
     pub async fn minimize_active_window(&self) {
         let _ = self
-            .send_cmd("dispatch movetoworkspacesilent special:minimized")
+            .send_cmd(
+                r#"dispatch hl.dsp.window.move({ workspace = "special:minimized", silent = true })"#,
+            )
             .await;
     }
 
-    /// Switches workspace relatively (e.g. `+1` for next, `-1` for previous).
+    /// Switches workspace relatively (e.g. `+1` for next, `-1` for previous, creating empty if needed).
     pub async fn switch_workspace_relative(&self, delta: i32) {
         let arg = if delta >= 0 {
-            format!("+{delta}")
+            format!("r+{delta}")
         } else {
-            delta.to_string()
+            format!("r{delta}")
         };
-        let _ = self.send_cmd(&format!("dispatch workspace {arg}")).await;
+        let cmd = format!(r#"dispatch hl.dsp.focus({{ workspace = "{arg}" }})"#);
+        let _ = self.send_cmd(&cmd).await;
     }
 
     /// Restores a minimized window back to the active workspace (if needed) and focuses it.
@@ -217,8 +222,9 @@ impl HyprlandBackend {
             .any(|w| w.address == address && w.is_minimized())
         {
             let active_ws = self.query_active_workspace_id().await;
-            let move_cmd =
-                format!("dispatch movetoworkspacesilent {active_ws},address:{address}");
+            let move_cmd = format!(
+                r#"dispatch hl.dsp.window.move({{ workspace = {active_ws}, window = "address:{address}", silent = true }})"#
+            );
             let _ = self.send_cmd(&move_cmd).await;
         }
         self.focus_window(address).await;
@@ -237,7 +243,9 @@ impl HyprlandBackend {
     }
 
     pub async fn toggle_active_floating(&self) {
-        let _ = self.send_cmd("dispatch togglefloating").await;
+        let _ = self
+            .send_cmd(r#"dispatch hl.dsp.window.float({ action = "toggle" })"#)
+            .await;
     }
 
     pub async fn query_workspaces(&self) -> Vec<WorkspaceInfo> {
@@ -256,17 +264,19 @@ impl HyprlandBackend {
     }
 
     pub async fn switch_workspace(&self, id: i32) {
-        let cmd = format!("dispatch workspace {id}");
+        let cmd = format!("dispatch hl.dsp.focus({{ workspace = {id} }})");
         let _ = self.send_cmd(&cmd).await;
     }
 
     pub async fn close_window(&self, address: &str) {
-        let cmd = format!("dispatch closewindow address:{address}");
+        let cmd = format!(r#"dispatch hl.dsp.window.close({{ window = "address:{address}" }})"#);
         let _ = self.send_cmd(&cmd).await;
     }
 
     pub async fn toggle_window_floating(&self, address: &str) {
-        let cmd = format!("dispatch togglefloating address:{address}");
+        let cmd = format!(
+            r#"dispatch hl.dsp.window.float({{ action = "toggle", window = "address:{address}" }})"#
+        );
         let _ = self.send_cmd(&cmd).await;
     }
 
