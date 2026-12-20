@@ -41,6 +41,7 @@ pub enum IpcRequest {
     IslandClear,
     WindowToggleTile,
     WorkspaceToggleTile,
+    LockScreen,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

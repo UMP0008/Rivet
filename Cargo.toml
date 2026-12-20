@@ -10,6 +10,7 @@ members = [
     "crates/overview",
     "crates/system-controls",
     "crates/wallpaper-switcher",
+    "crates/lock-screen",
     "crates/shell",
 ]
 
@@ -31,6 +32,7 @@ rivet-dock = { path = "crates/dock" }
 rivet-overview = { path = "crates/overview" }
 rivet-system-controls = { path = "crates/system-controls" }
 rivet-wallpaper-switcher = { path = "crates/wallpaper-switcher" }
+rivet-lock-screen = { path = "crates/lock-screen" }
 
 [profile.release]
 lto = "thin"

@@ -75,8 +75,9 @@ pub fn parse_cli_args(args: &[&str]) -> Result<IpcRequest, String> {
         ["island", "clear"] => Ok(IpcRequest::IslandClear),
         ["window", "toggle-tile"] => Ok(IpcRequest::WindowToggleTile),
         ["workspace", "toggle-tile"] => Ok(IpcRequest::WorkspaceToggleTile),
+        ["lock"] => Ok(IpcRequest::LockScreen),
         _ => Err(
-            "usage: rivetctl <ping|status|close-all|reload|toggle <region>|open <region>|close <region>|notify <summary> [body]|island <charge <pct>|workspace <id> [name]|media <title> <artist>|clear>>"
+            "usage: rivetctl <ping|status|close-all|reload|lock|toggle <region>|open <region>|close <region>|notify <summary> [body]|island <charge <pct>|workspace <id> [name]|media <title> <artist>|clear>>"
                 .into(),
         ),
     }

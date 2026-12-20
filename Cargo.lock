@@ -815,6 +815,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rivet-lock-screen"
+version = "0.1.0"
+dependencies = [
+ "gtk4",
+ "pangocairo",
+ "rivet-core",
+ "rivet-services",
+]
+
+[[package]]
 name = "rivet-overview"
 version = "0.1.0"
 dependencies = [
@@ -848,6 +858,7 @@ dependencies = [
  "rivet-core",
  "rivet-dock",
  "rivet-dynamic-island",
+ "rivet-lock-screen",
  "rivet-overview",
  "rivet-services",
  "rivet-system-controls",

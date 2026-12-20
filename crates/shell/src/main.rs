@@ -8,6 +8,7 @@ use rivet_core::ipc::{IpcRequest, IpcResponse, RegionId};
 use rivet_core::state::ThemeState;
 use rivet_dock::{DockAction, DockSurface};
 use rivet_dynamic_island::DynamicIslandSurface;
+use rivet_lock_screen::LockScreenSurface;
 use rivet_overview::{OverviewAction, OverviewSurface};
 use rivet_system_controls::SystemControlsSurface;
 use rivet_wallpaper_switcher::WallpaperSwitcherSurface;
@@ -20,7 +21,9 @@ use rivet_services::media::{MediaCommand, MediaPlaybackStatus, spawn_mpris_watch
 use rivet_services::notifications::{NotificationServerStatus, spawn_notification_server};
 use rivet_services::osd::{OsdEvent, OsdKind, spawn_osd_watchers};
 use rivet_services::power::{PowerEvent, spawn_upower_watcher};
-use rivet_services::system_controls::{SystemControlCommand, spawn_system_controls_worker};
+use rivet_services::system_controls::{
+    PowerAction, SystemControlCommand, spawn_system_controls_worker,
+};
 use rivet_services::touch::{TouchGesture, TouchPhase, TouchSignal, spawn_touch_monitor};
 use rivet_ui::edge_trigger::spawn_edge_triggers_all_monitors;
 use rivet_ui::fluid_surface::{BackdropCatcher, OpenTriggerSource};
@@ -40,6 +43,7 @@ struct ShellState {
     overview: OverviewSurface,
     system_controls: SystemControlsSurface,
     wallpaper_switcher: WallpaperSwitcherSurface,
+    lock_screen: LockScreenSurface,
     touch_ripple: TouchRippleOverlay,
     overview_cmd_tx: tokio::sync::mpsc::Sender<OverviewAction>,
 }
@@ -60,6 +64,14 @@ fn with_dock(f: impl FnOnce(&DockSurface)) {
     SHELL.with(|cell| {
         if let Some(shell) = cell.borrow().as_ref() {
             f(&shell.dock);
+        }
+    });
+}
+
+fn with_lock(f: impl FnOnce(&LockScreenSurface)) {
+    SHELL.with(|cell| {
+        if let Some(shell) = cell.borrow().as_ref() {
+            f(&shell.lock_screen);
         }
     });
 }
@@ -244,6 +256,15 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
             }
             IpcRequest::IslandClear => {
                 shell.dynamic_island.clear();
+                IpcResponse::Ok
+            }
+            IpcRequest::LockScreen => {
+                shell.app_finder.close();
+                shell.dock.close();
+                shell.overview.close();
+                shell.system_controls.close();
+                shell.wallpaper_switcher.close();
+                shell.lock_screen.lock();
                 IpcResponse::Ok
             }
             IpcRequest::ToggleRegion(other) | IpcRequest::OpenRegion(other) => IpcResponse::Error {
@@ -553,12 +574,14 @@ fn start_background_services(
                                 glib::MainContext::default().invoke(move || {
                                     with_island(|island| island.on_charging(percent, true));
                                     with_controls(|ctrl| ctrl.set_battery(percent, true));
+                                    with_lock(|lock| lock.set_battery(percent, true));
                                 });
                             }
                             PowerEvent::ChargerDisconnected { percent } => {
                                 glib::MainContext::default().invoke(move || {
                                     with_island(|island| island.on_charging(percent, false));
                                     with_controls(|ctrl| ctrl.set_battery(percent, false));
+                                    with_lock(|lock| lock.set_battery(percent, false));
                                 });
                             }
                             PowerEvent::BatteryUpdated { percent, charging } => {
@@ -567,6 +590,7 @@ fn start_background_services(
                                         island.set_ambient_battery(percent, charging);
                                     });
                                     with_controls(|ctrl| ctrl.set_battery(percent, charging));
+                                    with_lock(|lock| lock.set_battery(percent, charging));
                                 });
                             }
                         }
@@ -589,6 +613,8 @@ fn start_background_services(
                             with_island(|island| {
                                 island.on_notification(n.app_name, n.app_icon, n.summary, n.body);
                             });
+                            // Privacy-preserving dot only on lock screen (no private text exposed).
+                            with_lock(|lock| lock.on_notification_dot((0.40, 0.72, 1.0)));
                         });
                     }
                 });
@@ -689,14 +715,20 @@ fn start_background_services(
                                     tokio::spawn(async move {
                                         let lyrics =
                                             fetch_synced_lyrics(&l_title, &l_artist, l_dur).await;
+                                        let lock_lines = lyrics
+                                            .as_ref()
+                                            .map(|l| l.lines.clone())
+                                            .unwrap_or_default();
                                         glib::MainContext::default().invoke(move || {
                                             with_island(|island| {
                                                 island.on_media_lyrics(&l_title, &l_artist, lyrics);
                                             });
+                                            with_lock(|lock| lock.set_lyrics(lock_lines));
                                         });
                                     });
                                 }
 
+                                let snap_for_lock = snap.clone();
                                 glib::MainContext::default().invoke(move || {
                                     with_island(|island| {
                                         island.on_media_snapshot(
@@ -711,6 +743,7 @@ fn start_background_services(
                                             island.on_osd(osd);
                                         }
                                     });
+                                    with_lock(|lock| lock.on_media_update(Some(snap_for_lock)));
                                 });
                             }
                             None => {
@@ -720,6 +753,7 @@ fn start_background_services(
                                 let _ = viz_active_tx.send(false);
                                 glib::MainContext::default().invoke(|| {
                                     with_island(|island| island.on_media_cleared());
+                                    with_lock(|lock| lock.on_media_update(None));
                                 });
                             }
                         }
@@ -755,6 +789,7 @@ fn start_background_services(
                 spawn_connectivity_watcher(conn_tx);
                 tokio::spawn(async move {
                     while let Some(ev) = conn_rx.recv().await {
+                        let ev_lock = ev.clone();
                         let osd = match ev {
                             ConnectivityEvent::WifiConnected { ssid } => OsdEvent {
                                 kind: OsdKind::Wifi,
@@ -783,6 +818,7 @@ fn start_background_services(
                         };
                         glib::MainContext::default().invoke(move || {
                             with_island(|island| island.on_osd(osd));
+                            with_lock(|lock| lock.on_connectivity(&ev_lock));
                         });
                     }
                 });
@@ -832,9 +868,11 @@ fn main() -> glib::ExitCode {
         let dock = DockSurface::mount(app, config.clone());
         let overview = OverviewSurface::mount(app, config.clone());
         let system_controls = SystemControlsSurface::mount(app, config.clone(), backdrop.clone());
+        let lock_screen = LockScreenSurface::new(app);
         let touch_ripple = TouchRippleOverlay::mount(app);
         dynamic_island.set_clock_style(theme_state.clock_style);
         if let Some(ref saved_wall) = theme_state.active_wallpaper {
+            lock_screen.set_wallpaper(Some(std::path::PathBuf::from(saved_wall)));
             rivet_services::wallpaper::restore_wallpaper_on_startup(std::path::Path::new(
                 saved_wall,
             ));
@@ -843,6 +881,7 @@ fn main() -> glib::ExitCode {
             dynamic_island.set_accent_rgb(rgb);
             overview.set_accent_rgb(rgb);
             system_controls.set_accent_rgb(rgb);
+            lock_screen.set_accent_rgb(rgb);
             touch_ripple.set_accent_rgb(rgb);
         }
 
@@ -855,6 +894,7 @@ fn main() -> glib::ExitCode {
         let island_for_accent = dynamic_island.clone();
         let overview_for_accent = overview.clone();
         let controls_for_accent = system_controls.clone();
+        let lock_for_accent = lock_screen.clone();
         let touch_for_accent = touch_ripple.clone();
         let wallpaper_switcher = WallpaperSwitcherSurface::mount(
             app,
@@ -866,6 +906,8 @@ fn main() -> glib::ExitCode {
                 island_for_accent.set_accent_rgb(accent_rgb);
                 overview_for_accent.set_accent_rgb(accent_rgb);
                 controls_for_accent.set_accent_rgb(accent_rgb);
+                lock_for_accent.set_accent_rgb(accent_rgb);
+                lock_for_accent.set_wallpaper(wall_path.as_ref().map(std::path::PathBuf::from));
                 touch_for_accent.set_accent_rgb(accent_rgb);
                 let mut saved = ThemeState::load();
                 saved.active_wallpaper = wall_path;
@@ -892,7 +934,11 @@ fn main() -> glib::ExitCode {
         });
 
         let (media_cmd_tx, media_cmd_rx) = tokio::sync::mpsc::channel(16);
+        let media_tx_island = media_cmd_tx.clone();
         dynamic_island.set_media_command_handler(move |cmd| {
+            let _ = media_tx_island.try_send(cmd);
+        });
+        lock_screen.set_media_handler(move |cmd| {
             let _ = media_cmd_tx.try_send(cmd);
         });
 
@@ -903,9 +949,16 @@ fn main() -> glib::ExitCode {
 
         let (ctrl_cmd_tx, ctrl_cmd_rx) = tokio::sync::mpsc::channel(16);
         let wallpaper_for_ctrl = wallpaper_switcher.clone();
+        let lock_for_ctrl = lock_screen.clone();
+        let ctrl_for_lock = system_controls.clone();
         system_controls.set_command_handler(move |cmd| {
             if matches!(cmd, SystemControlCommand::OpenWallpapers) {
                 wallpaper_for_ctrl.open(None);
+                return;
+            }
+            if matches!(cmd, SystemControlCommand::Power(PowerAction::Lock)) {
+                ctrl_for_lock.close();
+                lock_for_ctrl.lock();
                 return;
             }
             let _ = ctrl_cmd_tx.try_send(cmd);
@@ -986,6 +1039,7 @@ fn main() -> glib::ExitCode {
                 overview,
                 system_controls,
                 wallpaper_switcher,
+                lock_screen,
                 touch_ripple,
                 overview_cmd_tx,
             });
