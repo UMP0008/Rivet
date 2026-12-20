@@ -1,30 +1,38 @@
+use gtk::cairo;
+use gtk::gdk;
+use gtk::gdk::prelude::GdkCairoContextExt;
+use gtk::gdk_pixbuf::Pixbuf;
+use gtk::gio;
+use gtk::glib;
+use gtk::pango;
+use gtk::prelude::*;
+use gtk::{
+    Align, Application, ApplicationWindow, DrawingArea, Entry, EventControllerMotion,
+    EventControllerScroll, EventControllerScrollFlags, GestureClick, Image, Label, Orientation,
+    Overlay,
+};
 use rivet_core::config::RivetConfig;
 use rivet_core::fluid::{AnchorOrigin, FluidSpec};
 use rivet_core::state::FinderState;
+use rivet_dynamic_island::accent::IconAccentCache;
 use rivet_services::desktop::{self, AppRecord};
 use rivet_ui::fluid_surface::{
     BackdropCatcher, FluidWidget, LayerKeyboardPolicy, OpenTriggerSource,
     apply_settled_input_region, configure_layer_window, set_target_monitor,
 };
-use gtk::gdk;
-use gtk::gio;
-use gtk::glib;
-use gtk::prelude::*;
-use gtk::{
-    Align, Application, ApplicationWindow, Button, Entry, EventControllerMotion, Image, Label,
-    ListBox, ListBoxRow, Orientation, Overlay, ScrolledWindow,
-};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::f64::consts::{FRAC_PI_2, PI};
 use std::rc::Rc;
 use std::time::Duration;
 
 const FINDER_CSS: &str = include_str!("style.css");
-pub const WINDOW_WIDTH: i32 = 424;
-pub const WINDOW_HEIGHT: i32 = 568;
-const PANEL_WIDTH: i32 = 396;
-const PANEL_HEIGHT: i32 = 532;
+pub const WINDOW_WIDTH: i32 = 468;
+pub const WINDOW_HEIGHT: i32 = 576;
+const PANEL_WIDTH: i32 = 440;
+const PANEL_HEIGHT: i32 = 540;
 const DWELL_LEAVE_RETRACT_MS: u64 = 350;
+const GRID_COLS: usize = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DisplayItem<'a> {
@@ -144,6 +152,144 @@ impl LifecycleGuard {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct RectF {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+impl RectF {
+    fn contains(self, px: f64, py: f64) -> bool {
+        px >= self.x && px <= self.x + self.w && py >= self.y && py <= self.y + self.h
+    }
+}
+
+#[derive(Clone, Debug)]
+struct VisibleEntry {
+    app_idx: usize,
+    is_fav: bool,
+}
+
+struct FinderRuntime {
+    apps: Vec<AppRecord>,
+    state: FinderState,
+    query: String,
+    /// Flat ordered list of apps currently shown (used for keyboard navigation).
+    entries: Vec<VisibleEntry>,
+    /// Section boundaries `(label, start_index, count)` for grid mode.
+    sections: Vec<(&'static str, usize, usize)>,
+    selected: usize,
+    scroll_y: f64,
+    max_scroll: f64,
+    pointer_xy: Option<(f64, f64)>,
+    pointer_cursor: bool,
+    hit_rects: Vec<(usize, RectF)>,
+    accent_cache: IconAccentCache,
+}
+
+impl FinderRuntime {
+    fn new(apps: Vec<AppRecord>, state: FinderState) -> Self {
+        let mut rt = Self {
+            apps,
+            state,
+            query: String::new(),
+            entries: Vec::new(),
+            sections: Vec::new(),
+            selected: 0,
+            scroll_y: 0.0,
+            max_scroll: 0.0,
+            pointer_xy: None,
+            pointer_cursor: false,
+            hit_rects: Vec::new(),
+            accent_cache: IconAccentCache::default(),
+        };
+        rt.rebuild();
+        rt
+    }
+
+    fn rebuild(&mut self) {
+        self.entries.clear();
+        self.sections.clear();
+        let trimmed = self.query.trim();
+
+        if !trimmed.is_empty() {
+            let matches = desktop::search_apps(&self.apps, trimmed);
+            for app in matches {
+                if let Some(idx) = self.apps.iter().position(|a| a.id == app.id) {
+                    let is_fav = self.state.is_favourite(&app.id);
+                    self.entries.push(VisibleEntry { app_idx: idx, is_fav });
+                }
+            }
+            self.selected = 0;
+            self.scroll_y = 0.0;
+            return;
+        }
+
+        // Grid mode: Pinned (Favourites) on top, then All Apps (deduplicated from Pinned).
+        let mut seen = HashSet::new();
+        let fav_start = self.entries.len();
+        for id in &self.state.favourites {
+            if let Some(idx) = self.apps.iter().position(|a| &a.id == id) {
+                seen.insert(idx);
+                self.entries.push(VisibleEntry {
+                    app_idx: idx,
+                    is_fav: true,
+                });
+            }
+        }
+        let fav_count = self.entries.len() - fav_start;
+        if fav_count > 0 {
+            self.sections.push(("Pinned", fav_start, fav_count));
+        }
+
+        let all_start = self.entries.len();
+        for (idx, _) in self.apps.iter().enumerate() {
+            if !seen.contains(&idx) {
+                self.entries.push(VisibleEntry {
+                    app_idx: idx,
+                    is_fav: false,
+                });
+            }
+        }
+        let all_count = self.entries.len() - all_start;
+        if all_count > 0 {
+            self.sections.push(("Apps", all_start, all_count));
+        }
+
+        if self.selected >= self.entries.len() {
+            self.selected = self.entries.len().saturating_sub(1);
+        }
+    }
+
+    fn move_selection(&mut self, delta: isize) {
+        if self.entries.is_empty() {
+            return;
+        }
+        let len = self.entries.len() as isize;
+        let next = (self.selected as isize + delta).clamp(0, len - 1) as usize;
+        self.selected = next;
+        self.ensure_selected_visible();
+    }
+
+    fn ensure_selected_visible(&mut self) {
+        if !self.query.trim().is_empty() {
+            return;
+        }
+        // Compute Y position of selected tile in grid mode and scroll smoothly into view.
+        if let Some((_, rect)) = self.hit_rects.iter().find(|(i, _)| *i == self.selected) {
+            let view_h = (PANEL_HEIGHT - 96) as f64;
+            if rect.y < 8.0 {
+                self.scroll_y = (self.scroll_y + rect.y - 12.0).max(0.0);
+            } else if rect.y + rect.h > view_h - 8.0 {
+                self.scroll_y = (self.scroll_y + (rect.y + rect.h - view_h + 12.0))
+                    .clamp(0.0, self.max_scroll);
+            }
+        }
+    }
+}
+
 type OpenFn = Rc<dyn Fn(OpenTriggerSource, Option<&gdk::Monitor>, bool)>;
 type CloseHook = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 
@@ -165,8 +311,10 @@ impl AppFinderSurface {
     ) -> Self {
         install_finder_css();
 
-        let apps = Rc::new(desktop::load_applications());
-        let state = Rc::new(RefCell::new(FinderState::load()));
+        let runtime = Rc::new(RefCell::new(FinderRuntime::new(
+            desktop::load_applications(),
+            FinderState::load(),
+        )));
         let lifecycle = Rc::new(RefCell::new(LifecycleGuard::default()));
         let needs_refresh = Rc::new(Cell::new(true));
         let auto_retract_on_leave = Rc::new(Cell::new(false));
@@ -195,17 +343,23 @@ impl AppFinderSurface {
             config.borrow().animation_mode,
         );
 
+        // Content container: custom Cairo spatial canvas on top, ergonomic thumb-anchored search capsule at bottom!
         let inner = gtk::Box::new(Orientation::Vertical, 10);
         inner.add_css_class("finder-content");
         inner.set_opacity(0.0);
-        inner.set_margin_top(18);
+        inner.set_margin_top(16);
         inner.set_margin_bottom(14);
-        inner.set_margin_start(16);
-        inner.set_margin_end(16);
-        inner.set_size_request(PANEL_WIDTH - 32, PANEL_HEIGHT - 32);
+        inner.set_margin_start(14);
+        inner.set_margin_end(14);
+        inner.set_size_request(PANEL_WIDTH - 28, PANEL_HEIGHT - 30);
         inner.set_halign(Align::Start);
         inner.set_valign(Align::End);
         inner.set_vexpand(false);
+
+        let canvas = DrawingArea::new();
+        canvas.set_hexpand(true);
+        canvas.set_vexpand(true);
+        inner.append(&canvas);
 
         let search_wrap = gtk::Box::new(Orientation::Horizontal, 8);
         search_wrap.add_css_class("finder-search-wrap");
@@ -233,18 +387,6 @@ impl AppFinderSurface {
 
         inner.append(&search_wrap);
 
-        let list = ListBox::new();
-        list.set_selection_mode(gtk::SelectionMode::Single);
-        list.add_css_class("finder-list");
-        list.update_property(&[gtk::accessible::Property::Label("Applications list")]);
-
-        let scroller = ScrolledWindow::builder()
-            .vexpand(true)
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .child(&list)
-            .build();
-        inner.append(&scroller);
-
         fluid.bind_content(&inner);
 
         let overlay = Overlay::new();
@@ -252,13 +394,14 @@ impl AppFinderSurface {
         overlay.add_overlay(&inner);
         window.set_child(Some(&overlay));
 
-        let refresh_ctx = RefreshContext {
-            list: list.clone(),
-            scroller: scroller.clone(),
-            search: search.clone(),
-            apps: apps.clone(),
-            state: state.clone(),
-        };
+        // Draw custom Cairo spatial grid / ranked Hero search view
+        {
+            let rt_draw = runtime.clone();
+            canvas.set_draw_func(move |_, cr, w, h| {
+                let mut rt = rt_draw.borrow_mut();
+                draw_finder_canvas(cr, w as f64, h as f64, &mut rt);
+            });
+        }
 
         let on_close: CloseHook = Rc::new(RefCell::new(None));
         let close_fn: Rc<dyn Fn()> = {
@@ -276,170 +419,317 @@ impl AppFinderSurface {
                 auto_retract.set(false);
                 leave_gen.set(leave_gen.get().wrapping_add(1));
                 backdrop.hide();
-                if let Some(cb) = on_close_cb.borrow().clone() {
+                let window_hide = window.clone();
+                let lifecycle_hide = lifecycle.clone();
+                fluid.close(move || {
+                    if lifecycle_hide.borrow_mut().finish_close(close_token) {
+                        window_hide.set_visible(false);
+                    }
+                });
+                if let Some(cb) = on_close_cb.borrow().as_ref() {
                     cb();
                 }
-                let win = window.clone();
-                let lifecycle_done = lifecycle.clone();
-                fluid.close(move || {
-                    glib::idle_add_local_once(move || {
-                        if lifecycle_done.borrow_mut().finish_close(close_token) {
-                            win.set_visible(false);
-                        }
-                    });
-                });
             })
         };
+
+        let launch_entry: Rc<dyn Fn(usize)> = {
+            let rt_launch = runtime.clone();
+            let close_fn = close_fn.clone();
+            let needs_refresh = needs_refresh.clone();
+            Rc::new(move |entry_idx: usize| {
+                let app_opt = {
+                    let rt = rt_launch.borrow();
+                    rt.entries
+                        .get(entry_idx)
+                        .and_then(|e| rt.apps.get(e.app_idx))
+                        .cloned()
+                };
+                let Some(app) = app_opt else {
+                    return;
+                };
+                if let Some(desktop_app) = gio::DesktopAppInfo::from_filename(&app.desktop_file) {
+                    if let Err(err) = desktop_app.launch(&[], gio::AppLaunchContext::NONE) {
+                        eprintln!("Rivet: failed to launch {}: {err}", app.name);
+                        return;
+                    }
+                } else {
+                    eprintln!(
+                        "Rivet: could not load desktop entry {}",
+                        app.desktop_file.display()
+                    );
+                    return;
+                }
+                {
+                    let mut rt = rt_launch.borrow_mut();
+                    rt.state.record_launch(&app.id);
+                    if let Err(err) = rt.state.save() {
+                        eprintln!("Rivet: could not save finder state: {err}");
+                    }
+                }
+                needs_refresh.set(true);
+                close_fn();
+            })
+        };
+
+        // Pointer motion & hover selection
+        let motion = EventControllerMotion::new();
+        {
+            let rt_m = runtime.clone();
+            let canvas_m = canvas.clone();
+            motion.connect_motion(move |_, x, y| {
+                let cursor_changed = {
+                    let mut rt = rt_m.borrow_mut();
+                    rt.pointer_xy = Some((x, y));
+                    let hit = rt.hit_rects.iter().find(|(_, r)| r.contains(x, y)).map(|(i, _)| *i);
+                    if let Some(idx) = hit {
+                        rt.selected = idx;
+                    }
+                    let clickable = hit.is_some();
+                    let ch = rt.pointer_cursor != clickable;
+                    rt.pointer_cursor = clickable;
+                    ch.then_some(clickable)
+                };
+                if let Some(clickable) = cursor_changed {
+                    canvas_m.set_cursor_from_name(if clickable { Some("pointer") } else { None });
+                }
+                canvas_m.queue_draw();
+            });
+        }
+        {
+            let rt_l = runtime.clone();
+            let canvas_l = canvas.clone();
+            motion.connect_leave(move |_| {
+                let mut rt = rt_l.borrow_mut();
+                rt.pointer_xy = None;
+                let had = rt.pointer_cursor;
+                rt.pointer_cursor = false;
+                drop(rt);
+                if had {
+                    canvas_l.set_cursor_from_name(None);
+                }
+                canvas_l.queue_draw();
+            });
+        }
+        canvas.add_controller(motion);
+
+        // Left-click launches app
+        let left_click = GestureClick::new();
+        left_click.set_button(1);
+        {
+            let rt_c = runtime.clone();
+            let launch = launch_entry.clone();
+            left_click.connect_pressed(move |_, _, x, y| {
+                let hit = rt_c
+                    .borrow()
+                    .hit_rects
+                    .iter()
+                    .find(|(_, r)| r.contains(x, y))
+                    .map(|(i, _)| *i);
+                if let Some(idx) = hit {
+                    launch(idx);
+                }
+            });
+        }
+        canvas.add_controller(left_click);
+
+        // Right-click toggles Pin/Unpin cleanly
+        let right_click = GestureClick::new();
+        right_click.set_button(3);
+        {
+            let rt_rc = runtime.clone();
+            let canvas_rc = canvas.clone();
+            right_click.connect_pressed(move |_, _, x, y| {
+                let mut rt = rt_rc.borrow_mut();
+                let hit = rt
+                    .hit_rects
+                    .iter()
+                    .find(|(_, r)| r.contains(x, y))
+                    .map(|(i, _)| *i);
+                if let Some(idx) = hit
+                    && let Some(app_id) = rt
+                        .entries
+                        .get(idx)
+                        .and_then(|e| rt.apps.get(e.app_idx))
+                        .map(|a| a.id.clone())
+                {
+                    rt.state.toggle_favourite(&app_id);
+                    let _ = rt.state.save();
+                    rt.rebuild();
+                }
+                drop(rt);
+                canvas_rc.queue_draw();
+            });
+        }
+        canvas.add_controller(right_click);
+
+        // Smooth wheel scroll
+        let scroll = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
+        {
+            let rt_s = runtime.clone();
+            let canvas_s = canvas.clone();
+            scroll.connect_scroll(move |_, _, dy| {
+                let mut rt = rt_s.borrow_mut();
+                rt.scroll_y = (rt.scroll_y + dy * 42.0).clamp(0.0, rt.max_scroll);
+                drop(rt);
+                canvas_s.queue_draw();
+                glib::Propagation::Stop
+            });
+        }
+        canvas.add_controller(scroll);
+
+        // Search typing updates canvas live
+        {
+            let rt_q = runtime.clone();
+            let canvas_q = canvas.clone();
+            let hint_q = enter_hint.clone();
+            let auto_retract = auto_retract_on_leave.clone();
+            search.connect_changed(move |entry| {
+                auto_retract.set(false);
+                let text = entry.text().to_string();
+                let mut rt = rt_q.borrow_mut();
+                rt.query = text;
+                rt.rebuild();
+                let count = rt.entries.len();
+                let searching = !rt.query.trim().is_empty();
+                drop(rt);
+                if searching {
+                    hint_q.set_text(&format!("{count} · ↵"));
+                } else {
+                    hint_q.set_text("↵");
+                }
+                canvas_q.queue_draw();
+            });
+        }
+
+        // Capture-phase keyboard navigation (Enter launches, arrows move grid/list, Escape clears/closes)
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        {
+            let rt_k = runtime.clone();
+            let canvas_k = canvas.clone();
+            let search_k = search.clone();
+            let close_fn_k = close_fn.clone();
+            let launch_k = launch_entry.clone();
+            keys.connect_key_pressed(move |_, keyval, _, _| {
+                let searching = !rt_k.borrow().query.trim().is_empty();
+                match keyval {
+                    gdk::Key::Escape => {
+                        if searching {
+                            search_k.set_text("");
+                        } else {
+                            close_fn_k();
+                        }
+                        glib::Propagation::Stop
+                    }
+                    gdk::Key::Return | gdk::Key::KP_Enter => {
+                        let sel = rt_k.borrow().selected;
+                        launch_k(sel);
+                        glib::Propagation::Stop
+                    }
+                    gdk::Key::Down => {
+                        let step = if searching { -1 } else { GRID_COLS as isize };
+                        rt_k.borrow_mut().move_selection(step);
+                        canvas_k.queue_draw();
+                        glib::Propagation::Stop
+                    }
+                    gdk::Key::Up => {
+                        let step = if searching { 1 } else { -(GRID_COLS as isize) };
+                        rt_k.borrow_mut().move_selection(step);
+                        canvas_k.queue_draw();
+                        glib::Propagation::Stop
+                    }
+                    gdk::Key::Right if !searching => {
+                        rt_k.borrow_mut().move_selection(1);
+                        canvas_k.queue_draw();
+                        glib::Propagation::Stop
+                    }
+                    gdk::Key::Left if !searching => {
+                        rt_k.borrow_mut().move_selection(-1);
+                        canvas_k.queue_draw();
+                        glib::Propagation::Stop
+                    }
+                    _ => glib::Propagation::Proceed,
+                }
+            });
+        }
+        window.add_controller(keys);
+
+        // Edge-dwell auto-retract when pointer leaves the finder panel without typing
+        let panel_motion = EventControllerMotion::new();
+        {
+            let leave_gen = leave_generation.clone();
+            panel_motion.connect_enter(move |_, _, _| {
+                leave_gen.set(leave_gen.get().wrapping_add(1));
+            });
+        }
+        {
+            let auto_retract = auto_retract_on_leave.clone();
+            let leave_gen = leave_generation.clone();
+            let close_fn_leave = close_fn.clone();
+            panel_motion.connect_leave(move |_| {
+                if !auto_retract.get() {
+                    return;
+                }
+                let token = leave_gen.get().wrapping_add(1);
+                leave_gen.set(token);
+                let leave_gen_inner = leave_gen.clone();
+                let auto_inner = auto_retract.clone();
+                let close_inner = close_fn_leave.clone();
+                glib::timeout_add_local_once(
+                    Duration::from_millis(DWELL_LEAVE_RETRACT_MS),
+                    move || {
+                        if auto_inner.get() && leave_gen_inner.get() == token {
+                            close_inner();
+                        }
+                    },
+                );
+            });
+        }
+        window.add_controller(panel_motion);
 
         let open_fn: OpenFn = {
             let window = window.clone();
             let fluid = fluid.clone();
-            let inner = inner.clone();
             let search = search.clone();
-            let refresh_ctx = refresh_ctx.clone();
+            let canvas = canvas.clone();
+            let rt_open = runtime.clone();
             let lifecycle = lifecycle.clone();
             let needs_refresh = needs_refresh.clone();
             let backdrop = backdrop.clone();
             let close_for_backdrop = close_fn.clone();
             let auto_retract = auto_retract_on_leave.clone();
             let leave_gen = leave_generation.clone();
-            Rc::new(move |source, monitor, use_backdrop| {
-                lifecycle.borrow_mut().begin_open();
-                auto_retract.set(source == OpenTriggerSource::EdgeDwell);
-                leave_gen.set(leave_gen.get().wrapping_add(1));
-                inner.set_opacity(0.0);
+            Rc::new(
+                move |source: OpenTriggerSource,
+                      monitor: Option<&gdk::Monitor>,
+                      skip_backdrop: bool| {
+                    lifecycle.borrow_mut().begin_open();
+                    auto_retract.set(source == OpenTriggerSource::EdgeDwell);
+                    leave_gen.set(leave_gen.get().wrapping_add(1));
 
-                if !window.is_visible() {
                     set_target_monitor(&window, monitor);
-                }
-
-                let cleared_search = if !search.text().is_empty() {
-                    search.set_text("");
-                    true
-                } else {
-                    false
-                };
-                if needs_refresh.replace(false) && !cleared_search {
-                    refresh_ctx.populate();
-                }
-
-                if use_backdrop {
-                    backdrop.show(monitor, close_for_backdrop.clone());
-                }
-                fluid.open();
-                window.present();
-                apply_settled_input_region(&window, spec, WINDOW_WIDTH, WINDOW_HEIGHT);
-                search.grab_focus();
-            })
-        };
-
-        // Hide instead of destroying on compositor close requests so re-open stays instant.
-        let close_for_req = close_fn.clone();
-        window.connect_close_request(move |_| {
-            close_for_req();
-            glib::Propagation::Stop
-        });
-
-        // Typing into search pins an edge-dwell session open so it doesn't auto-retract.
-        let refresh_for_search = refresh_ctx.clone();
-        let auto_retract_search = auto_retract_on_leave.clone();
-        search.connect_changed(move |entry| {
-            if !entry.text().is_empty() {
-                auto_retract_search.set(false);
-            }
-            refresh_for_search.populate();
-        });
-
-        // Auto-retract dwell-opened sessions after pointer leaves for 350 ms.
-        let motion = EventControllerMotion::new();
-        let leave_gen_enter = leave_generation.clone();
-        motion.connect_enter(move |_, _, _| {
-            leave_gen_enter.set(leave_gen_enter.get().wrapping_add(1));
-        });
-        let leave_gen_exit = leave_generation;
-        let auto_retract_exit = auto_retract_on_leave;
-        let close_exit = close_fn.clone();
-        motion.connect_leave(move |_| {
-            if !auto_retract_exit.get() {
-                return;
-            }
-            let token = leave_gen_exit.get().wrapping_add(1);
-            leave_gen_exit.set(token);
-            let gen_cb = leave_gen_exit.clone();
-            let retract_cb = auto_retract_exit.clone();
-            let close_cb = close_exit.clone();
-            glib::timeout_add_local_once(Duration::from_millis(DWELL_LEAVE_RETRACT_MS), move || {
-                if gen_cb.get() == token && retract_cb.get() {
-                    close_cb();
-                }
-            });
-        });
-        window.add_controller(motion);
-
-        let apps_for_activate = apps.clone();
-        let state_for_activate = state.clone();
-        let needs_refresh_activate = needs_refresh.clone();
-        let close_for_activate = close_fn.clone();
-        list.connect_row_activated(move |_, row| {
-            if launch_row(&apps_for_activate, &state_for_activate, row) {
-                needs_refresh_activate.set(true);
-                close_for_activate();
-            }
-        });
-
-        let keys = gtk::EventControllerKey::new();
-        let close_for_keys = close_fn.clone();
-        let list_for_keys = list.clone();
-        let scroller_for_keys = scroller.clone();
-        let apps_for_keys = apps;
-        let state_for_keys = state;
-        let needs_refresh_keys = needs_refresh;
-        let refresh_for_keys = refresh_ctx;
-        keys.connect_key_pressed(move |_, key, _, modifiers| match key {
-            gdk::Key::Escape => {
-                close_for_keys();
-                glib::Propagation::Stop
-            }
-            gdk::Key::Return | gdk::Key::KP_Enter => {
-                if let Some(row) = list_for_keys.selected_row()
-                    && launch_row(&apps_for_keys, &state_for_keys, &row)
-                {
-                    needs_refresh_keys.set(true);
-                    close_for_keys();
-                }
-                glib::Propagation::Stop
-            }
-            gdk::Key::Down => {
-                move_selection(&list_for_keys, &scroller_for_keys, 1);
-                glib::Propagation::Stop
-            }
-            gdk::Key::Up => {
-                move_selection(&list_for_keys, &scroller_for_keys, -1);
-                glib::Propagation::Stop
-            }
-            gdk::Key::d | gdk::Key::D
-                if modifiers.contains(gdk::ModifierType::CONTROL_MASK) =>
-            {
-                if let Some(row) = list_for_keys.selected_row() {
-                    let app_id = row.widget_name();
-                    if !app_id.is_empty() {
-                        let mut st = state_for_keys.borrow_mut();
-                        st.toggle_favourite(app_id.as_str());
-                        if let Err(err) = st.save() {
-                            eprintln!("Rivet: could not save finder state: {err}");
-                        }
-                        drop(st);
-                        refresh_for_keys.populate_preserving_selection(app_id.as_str());
+                    if !skip_backdrop {
+                        backdrop.show(monitor, close_for_backdrop.clone());
                     }
-                }
-                glib::Propagation::Stop
-            }
-            _ => glib::Propagation::Proceed,
-        });
-        // Capture phase: the search Entry would otherwise swallow Enter/Up/Down before the
-        // window-level handler sees them, so Enter never launched the selected app.
-        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-        window.add_controller(keys);
+                    if needs_refresh.replace(false) {
+                        let mut rt = rt_open.borrow_mut();
+                        rt.state = FinderState::load();
+                        rt.query.clear();
+                        rt.scroll_y = 0.0;
+                        rt.selected = 0;
+                        rt.rebuild();
+                    }
+                    if !search.text().is_empty() {
+                        search.set_text("");
+                    }
+                    window.present();
+                    apply_settled_input_region(&window, spec, WINDOW_WIDTH, WINDOW_HEIGHT);
+                    fluid.open();
+                    search.grab_focus();
+                    canvas.queue_draw();
+                },
+            )
+        };
 
         Self {
             window,
@@ -456,12 +746,11 @@ impl AppFinderSurface {
     }
 
     pub fn open(&self, source: OpenTriggerSource, monitor: Option<&gdk::Monitor>) {
-        (self.open_fn)(source, monitor, true);
+        (self.open_fn)(source, monitor, false);
     }
 
-    /// Opens the Finder alongside the Workspace Overview without claiming the shared backdrop.
     pub fn open_for_overview(&self, monitor: Option<&gdk::Monitor>) {
-        (self.open_fn)(OpenTriggerSource::Shortcut, monitor, false);
+        (self.open_fn)(OpenTriggerSource::Shortcut, monitor, true);
     }
 
     pub fn close(&self) {
@@ -485,6 +774,453 @@ impl AppFinderSurface {
     }
 }
 
+fn draw_finder_canvas(cr: &cairo::Context, w: f64, h: f64, rt: &mut FinderRuntime) {
+    rt.hit_rects.clear();
+    if w <= 1.0 || h <= 1.0 {
+        return;
+    }
+
+    let searching = !rt.query.trim().is_empty();
+    if rt.entries.is_empty() {
+        draw_pango_text(
+            cr,
+            if searching {
+                "No matching apps"
+            } else {
+                "No applications found"
+            },
+            0.0,
+            h * 0.45,
+            w,
+            "Inter Medium 10.5",
+            pango::Alignment::Center,
+            (0.48, 0.50, 0.56, 1.0),
+        );
+        rt.max_scroll = 0.0;
+        return;
+    }
+
+    if searching {
+        draw_search_results(cr, w, h, rt);
+    } else {
+        draw_spatial_grid(cr, w, h, rt);
+    }
+}
+
+/// Bottom-anchored spatial search view:
+/// #1 Top Match sits as a Hero Quick-Launch card directly above the search bar,
+/// with runner-up matches stacked cleanly above it!
+fn draw_search_results(cr: &cairo::Context, w: f64, h: f64, rt: &mut FinderRuntime) {
+    rt.max_scroll = 0.0;
+    rt.scroll_y = 0.0;
+
+    let hero_h = 74.0;
+    let row_h = 52.0;
+    let gap = 8.0;
+
+    // Draw #1 Top Match as Hero Card right at the bottom (closest to the search capsule!)
+    let hero_y = (h - hero_h - 4.0).max(4.0);
+    if let Some(entry) = rt.entries.first().cloned()
+        && let Some(app) = rt.apps.get(entry.app_idx).cloned()
+    {
+        let rect = RectF {
+            x: 0.0,
+            y: hero_y,
+            w,
+            h: hero_h,
+        };
+        rt.hit_rects.push((0, rect));
+        let selected = rt.selected == 0;
+        let icon_hint = app.icon.as_deref().unwrap_or("");
+        let resolved = rt.accent_cache.resolve(&app.name, icon_hint);
+        let (ar, ag, ab) = resolved.accent_rgb;
+
+        rounded_rect_path(cr, rect.x, rect.y, rect.w, rect.h, 20.0);
+        if selected {
+            cr.set_source_rgba(ar, ag, ab, 0.16);
+        } else {
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.06);
+        }
+        let _ = cr.fill();
+
+        rounded_rect_path(cr, rect.x + 0.5, rect.y + 0.5, rect.w - 1.0, rect.h - 1.0, 19.5);
+        if selected {
+            cr.set_source_rgba(ar, ag, ab, 0.52);
+            cr.set_line_width(1.25);
+        } else {
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.08);
+            cr.set_line_width(1.0);
+        }
+        let _ = cr.stroke();
+
+        draw_centered_icon(
+            cr,
+            resolved.pixbuf.as_ref(),
+            &app.name,
+            rect.x + 38.0,
+            rect.y + rect.h * 0.5,
+            40.0,
+            resolved.accent_rgb,
+        );
+
+        let tx = rect.x + 70.0;
+        let tw = rect.w - 154.0;
+        draw_pango_text(
+            cr,
+            &app.name,
+            tx,
+            rect.y + 18.0,
+            tw,
+            "Inter SemiBold 11.5",
+            pango::Alignment::Left,
+            (0.98, 0.98, 1.0, 1.0),
+        );
+        if let Some(sub) = app.generic_name.as_deref() {
+            draw_pango_text(
+                cr,
+                sub,
+                tx,
+                rect.y + 40.0,
+                tw,
+                "Inter Medium 8.8",
+                pango::Alignment::Left,
+                (0.68, 0.70, 0.76, 0.92),
+            );
+        }
+
+        // Crisp "Launch" pill on the right of the Hero Card
+        let pill_w = 68.0;
+        let pill_h = 26.0;
+        let px = rect.x + rect.w - pill_w - 14.0;
+        let py = rect.y + (rect.h - pill_h) * 0.5;
+        rounded_rect_path(cr, px, py, pill_w, pill_h, 13.0);
+        cr.set_source_rgba(ar, ag, ab, if selected { 0.30 } else { 0.14 });
+        let _ = cr.fill();
+        draw_pango_text(
+            cr,
+            "Open ↵",
+            px,
+            py + 5.5,
+            pill_w,
+            "Inter SemiBold 8.2",
+            pango::Alignment::Center,
+            (0.98, 0.98, 1.0, 0.96),
+        );
+    }
+
+    // Stack runner-up matches cleanly above the Hero Card
+    let mut cur_y = hero_y - gap - row_h;
+    for idx in 1..rt.entries.len() {
+        if cur_y < 4.0 {
+            break;
+        }
+        let entry = rt.entries[idx].clone();
+        let Some(app) = rt.apps.get(entry.app_idx).cloned() else {
+            continue;
+        };
+        let rect = RectF {
+            x: 0.0,
+            y: cur_y,
+            w,
+            h: row_h,
+        };
+        rt.hit_rects.push((idx, rect));
+        let selected = rt.selected == idx;
+        let icon_hint = app.icon.as_deref().unwrap_or("");
+        let resolved = rt.accent_cache.resolve(&app.name, icon_hint);
+        let (ar, ag, ab) = resolved.accent_rgb;
+
+        rounded_rect_path(cr, rect.x, rect.y, rect.w, rect.h, 15.0);
+        if selected {
+            cr.set_source_rgba(ar, ag, ab, 0.16);
+        } else {
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.03);
+        }
+        let _ = cr.fill();
+        if selected {
+            rounded_rect_path(cr, rect.x + 0.5, rect.y + 0.5, rect.w - 1.0, rect.h - 1.0, 14.5);
+            cr.set_source_rgba(ar, ag, ab, 0.45);
+            cr.set_line_width(1.1);
+            let _ = cr.stroke();
+        }
+
+        draw_centered_icon(
+            cr,
+            resolved.pixbuf.as_ref(),
+            &app.name,
+            rect.x + 28.0,
+            rect.y + rect.h * 0.5,
+            28.0,
+            resolved.accent_rgb,
+        );
+
+        let tx = rect.x + 54.0;
+        let tw = rect.w - 70.0;
+        draw_pango_text(
+            cr,
+            &app.name,
+            tx,
+            rect.y + 9.0,
+            tw,
+            "Inter SemiBold 9.8",
+            pango::Alignment::Left,
+            (0.95, 0.96, 0.99, 0.98),
+        );
+        if let Some(sub) = app.generic_name.as_deref() {
+            draw_pango_text(
+                cr,
+                sub,
+                tx,
+                rect.y + 27.5,
+                tw,
+                "Inter Medium 8.2",
+                pango::Alignment::Left,
+                (0.60, 0.62, 0.68, 0.90),
+            );
+        }
+
+        cur_y -= row_h + gap;
+    }
+}
+
+/// 4-column visual OLED app grid with exact pixel-centered icons & per-app accent selection.
+fn draw_spatial_grid(cr: &cairo::Context, w: f64, h: f64, rt: &mut FinderRuntime) {
+    let scrollbar_pad = 8.0;
+    let usable_w = (w - scrollbar_pad).max(200.0);
+    let gap_x = 8.0;
+    let gap_y = 8.0;
+    let tile_w = ((usable_w - gap_x * (GRID_COLS as f64 - 1.0)) / GRID_COLS as f64).floor();
+    let tile_h = 90.0;
+
+    cr.save().ok();
+    cr.rectangle(0.0, 0.0, w, h);
+    cr.clip();
+
+    let sections = rt.sections.clone();
+    let mut y = 2.0 - rt.scroll_y;
+
+    for (sec_idx, (title, start, count)) in sections.iter().enumerate() {
+        if sec_idx > 0 {
+            y += 10.0;
+        }
+        // Subtle section header + right-click hint on first section
+        if y + 22.0 >= -10.0 && y <= h + 10.0 {
+            draw_pango_text(
+                cr,
+                title,
+                4.0,
+                y,
+                usable_w * 0.5,
+                "Inter SemiBold 8.4",
+                pango::Alignment::Left,
+                (0.48, 0.50, 0.56, 0.95),
+            );
+            if sec_idx == 0 {
+                draw_pango_text(
+                    cr,
+                    "Right-click to pin",
+                    usable_w * 0.5,
+                    y + 0.5,
+                    usable_w * 0.5 - 4.0,
+                    "Inter Medium 7.6",
+                    pango::Alignment::Right,
+                    (0.38, 0.40, 0.46, 0.85),
+                );
+            }
+        }
+        y += 22.0;
+
+        let rows = (*count).div_ceil(GRID_COLS);
+        for local_i in 0..*count {
+            let entry_idx = start + local_i;
+            let r = local_i / GRID_COLS;
+            let c = local_i % GRID_COLS;
+            let tx = (c as f64 * (tile_w + gap_x)).round();
+            let ty = (y + r as f64 * (tile_h + gap_y)).round();
+
+            if ty + tile_h < -8.0 || ty > h + 8.0 {
+                continue;
+            }
+
+            let entry = rt.entries[entry_idx].clone();
+            let Some(app) = rt.apps.get(entry.app_idx).cloned() else {
+                continue;
+            };
+
+            let rect = RectF {
+                x: tx,
+                y: ty,
+                w: tile_w,
+                h: tile_h,
+            };
+            rt.hit_rects.push((entry_idx, rect));
+
+            let selected = rt.selected == entry_idx;
+            let hovered = rt.pointer_xy.is_some_and(|(mx, my)| rect.contains(mx, my));
+            let icon_hint = app.icon.as_deref().unwrap_or("");
+            let resolved = rt.accent_cache.resolve(&app.name, icon_hint);
+            let (ar, ag, ab) = resolved.accent_rgb;
+
+            // Tile surface: pure AMOLED resting, soft app-accent lift on hover/selection
+            rounded_rect_path(cr, tx, ty, tile_w, tile_h, 18.0);
+            if selected {
+                cr.set_source_rgba(ar, ag, ab, 0.16);
+                let _ = cr.fill();
+                rounded_rect_path(cr, tx + 0.5, ty + 0.5, tile_w - 1.0, tile_h - 1.0, 17.5);
+                cr.set_source_rgba(ar, ag, ab, 0.52);
+                cr.set_line_width(1.2);
+                let _ = cr.stroke();
+            } else if hovered {
+                cr.set_source_rgba(1.0, 1.0, 1.0, 0.07);
+                let _ = cr.fill();
+            } else {
+                cr.set_source_rgba(1.0, 1.0, 1.0, 0.03);
+                let _ = cr.fill();
+            }
+
+            // Subtle copper pinned dot in top-right of pinned tiles
+            if entry.is_fav {
+                cr.set_source_rgba(0.92, 0.58, 0.34, 0.90);
+                cr.arc(tx + tile_w - 11.0, ty + 11.0, 2.6, 0.0, std::f64::consts::TAU);
+                let _ = cr.fill();
+            }
+
+            // Exact pixel-centered icon (`38 px`)
+            draw_centered_icon(
+                cr,
+                resolved.pixbuf.as_ref(),
+                &app.name,
+                tx + tile_w * 0.5,
+                ty + 34.0,
+                38.0,
+                resolved.accent_rgb,
+            );
+
+            // Crisp centered single-line app name beneath icon
+            draw_pango_text(
+                cr,
+                &app.name,
+                tx + 5.0,
+                ty + 62.0,
+                tile_w - 10.0,
+                if selected {
+                    "Inter SemiBold 8.2"
+                } else {
+                    "Inter Medium 8.1"
+                },
+                pango::Alignment::Center,
+                if selected || hovered {
+                    (0.98, 0.98, 1.0, 1.0)
+                } else {
+                    (0.80, 0.82, 0.87, 0.92)
+                },
+            );
+        }
+
+        y += rows as f64 * (tile_h + gap_y);
+    }
+
+    let total_content_h = y + rt.scroll_y;
+    rt.max_scroll = (total_content_h - h + 6.0).max(0.0);
+    if rt.scroll_y > rt.max_scroll {
+        rt.scroll_y = rt.max_scroll;
+    }
+
+    cr.restore().ok();
+
+    // Slim 3px custom overlay scroll pill on the right edge
+    if rt.max_scroll > 1.0 {
+        let ratio = (h / total_content_h.max(1.0)).clamp(0.12, 1.0);
+        let thumb_h = (h * ratio).max(28.0);
+        let frac = (rt.scroll_y / rt.max_scroll).clamp(0.0, 1.0);
+        let thumb_y = frac * (h - thumb_h);
+        rounded_rect_path(cr, w - 3.5, thumb_y, 3.0, thumb_h, 1.5);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.22);
+        let _ = cr.fill();
+    }
+}
+
+/// Draws an app icon with exact aspect-preserving pixel centering around `(cx, cy)`.
+fn draw_centered_icon(
+    cr: &cairo::Context,
+    pixbuf: Option<&Pixbuf>,
+    name: &str,
+    cx: f64,
+    cy: f64,
+    size: f64,
+    accent: (f64, f64, f64),
+) {
+    if let Some(pb) = pixbuf {
+        let pw = pb.width().max(1) as f64;
+        let ph = pb.height().max(1) as f64;
+        let scale = (size / pw).min(size / ph);
+        let dw = pw * scale;
+        let dh = ph * scale;
+        let ox = (cx - dw * 0.5).round();
+        let oy = (cy - dh * 0.5).round();
+        cr.save().ok();
+        cr.translate(ox, oy);
+        cr.scale(scale, scale);
+        cr.set_source_pixbuf(pb, 0.0, 0.0);
+        let _ = cr.paint();
+        cr.restore().ok();
+    } else {
+        let r = (size * 0.28).clamp(8.0, 12.0);
+        let x = (cx - size * 0.5).round();
+        let y = (cy - size * 0.5).round();
+        rounded_rect_path(cr, x, y, size, size, r);
+        cr.set_source_rgba(accent.0, accent.1, accent.2, 0.24);
+        let _ = cr.fill();
+        let initial = name
+            .chars()
+            .next()
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_else(|| "A".to_string());
+        draw_pango_text(
+            cr,
+            &initial,
+            x,
+            y + size * 0.24,
+            size,
+            "Inter Bold 13",
+            pango::Alignment::Center,
+            (0.96, 0.97, 1.0, 0.95),
+        );
+    }
+}
+
+fn rounded_rect_path(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    let r = r.min(w * 0.5).min(h * 0.5).max(0.0);
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -FRAC_PI_2, 0.0);
+    cr.arc(x + w - r, y + h - r, r, 0.0, FRAC_PI_2);
+    cr.arc(x + r, y + h - r, r, FRAC_PI_2, PI);
+    cr.arc(x + r, y + r, r, PI, 3.0 * FRAC_PI_2);
+    cr.close_path();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_pango_text(
+    cr: &cairo::Context,
+    text: &str,
+    x: f64,
+    y: f64,
+    max_w: f64,
+    font_desc: &str,
+    align: pango::Alignment,
+    rgba: (f64, f64, f64, f64),
+) {
+    let layout = pangocairo::functions::create_layout(cr);
+    layout.set_font_description(Some(&pango::FontDescription::from_string(font_desc)));
+    layout.set_width((max_w * pango::SCALE as f64) as i32);
+    layout.set_alignment(align);
+    layout.set_ellipsize(pango::EllipsizeMode::End);
+    layout.set_text(text);
+    cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
+    cr.move_to(x, y);
+    pangocairo::functions::show_layout(cr, &layout);
+}
+
 fn install_finder_css() {
     let Some(display) = gdk::Display::default() else {
         return;
@@ -498,311 +1234,70 @@ fn install_finder_css() {
     );
 }
 
-#[derive(Clone)]
-struct RefreshContext {
-    list: ListBox,
-    scroller: ScrolledWindow,
-    search: Entry,
-    apps: Rc<Vec<AppRecord>>,
-    state: Rc<RefCell<FinderState>>,
-}
-
-impl RefreshContext {
-    fn populate(&self) {
-        self.populate_inner(None);
-    }
-
-    fn populate_preserving_selection(&self, app_id: &str) {
-        self.populate_inner(Some(app_id));
-    }
-
-    fn populate_inner(&self, preferred_id: Option<&str>) {
-        while let Some(child) = self.list.first_child() {
-            self.list.remove(&child);
-        }
-
-        let query = self.search.text();
-        let state_snapshot = self.state.borrow().clone();
-        let sections = build_display_sections(&self.apps, &state_snapshot, query.as_str());
-
-        let mut first_selectable: Option<ListBoxRow> = None;
-        let mut preferred_row: Option<ListBoxRow> = None;
-
-        if sections.is_empty() || sections.iter().all(|s| s.items.is_empty()) {
-            let msg = if query.trim().is_empty() {
-                "No apps found"
-            } else {
-                "No matches"
-            };
-            self.append_empty(msg);
-        } else {
-            for section in sections {
-                if let Some(title) = section.title {
-                    self.append_section_header(title);
-                }
-                for item in section.items {
-                    let row = self.append_app_row(item.app, item.is_fav);
-                    if preferred_id == Some(item.app.id.as_str()) && preferred_row.is_none() {
-                        preferred_row = Some(row.clone());
-                    }
-                    if first_selectable.is_none() {
-                        first_selectable = Some(row);
-                    }
-                }
-            }
-        }
-
-        if let Some(target) = preferred_row.or(first_selectable) {
-            self.list.select_row(Some(&target));
-            ensure_row_visible(&self.scroller, &target);
-        }
-    }
-
-    fn append_section_header(&self, title: &str) {
-        let row = ListBoxRow::new();
-        row.set_selectable(false);
-        row.set_activatable(false);
-        row.add_css_class("finder-section-row");
-
-        let label = Label::new(Some(title));
-        label.set_xalign(0.0);
-        label.add_css_class("finder-section-label");
-        row.set_child(Some(&label));
-        self.list.append(&row);
-    }
-
-    fn append_empty(&self, message: &str) {
-        let row = ListBoxRow::new();
-        row.set_selectable(false);
-        row.set_activatable(false);
-
-        let label = Label::new(Some(message));
-        label.set_xalign(0.5);
-        label.add_css_class("finder-empty");
-        row.set_child(Some(&label));
-        self.list.append(&row);
-    }
-
-    fn append_app_row(&self, app: &AppRecord, is_fav: bool) -> ListBoxRow {
-        let row = ListBoxRow::new();
-        row.set_widget_name(&app.id);
-        row.add_css_class("finder-app-row");
-
-        let hbox = gtk::Box::new(Orientation::Horizontal, 12);
-        hbox.set_margin_top(5);
-        hbox.set_margin_bottom(5);
-        hbox.set_margin_start(4);
-        hbox.set_margin_end(4);
-
-        let icon_tile = gtk::Box::new(Orientation::Horizontal, 0);
-        icon_tile.add_css_class("finder-icon-tile");
-        icon_tile.set_halign(Align::Center);
-        icon_tile.set_valign(Align::Center);
-
-        let icon = match app.icon.as_deref() {
-            Some(name) => Image::from_icon_name(name),
-            None => Image::from_icon_name("application-x-executable"),
-        };
-        icon.set_pixel_size(28);
-        icon.set_halign(Align::Center);
-        icon.set_valign(Align::Center);
-        icon.set_hexpand(true);
-        icon.set_vexpand(true);
-        icon_tile.append(&icon);
-        hbox.append(&icon_tile);
-
-        let text_col = gtk::Box::new(Orientation::Vertical, 1);
-        text_col.set_hexpand(true);
-        text_col.set_valign(Align::Center);
-
-        let name_label = Label::new(Some(&app.name));
-        name_label.set_xalign(0.0);
-        name_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        name_label.add_css_class("finder-app-name");
-        text_col.append(&name_label);
-
-        if let Some(sub) = app.generic_name.as_deref() {
-            let sub_label = Label::new(Some(sub));
-            sub_label.set_xalign(0.0);
-            sub_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            sub_label.add_css_class("finder-app-sub");
-            text_col.append(&sub_label);
-        }
-
-        hbox.append(&text_col);
-
-        let star_icon = Image::from_icon_name("starred-symbolic");
-        star_icon.set_pixel_size(14);
-        let fav_btn = Button::new();
-        fav_btn.set_child(Some(&star_icon));
-        fav_btn.set_valign(Align::Center);
-        fav_btn.set_focusable(false);
-        let action_label = if is_fav {
-            format!("Remove {} from favourites", app.name)
-        } else {
-            format!("Add {} to favourites", app.name)
-        };
-        fav_btn.update_property(&[gtk::accessible::Property::Label(&action_label)]);
-        fav_btn.set_tooltip_text(Some(if is_fav { "Unpin" } else { "Pin" }));
-        fav_btn.add_css_class("finder-fav-btn");
-        if is_fav {
-            fav_btn.add_css_class("is-fav");
-        }
-
-        let state_for_btn = self.state.clone();
-        let refresh_for_btn = self.clone();
-        let app_id = app.id.clone();
-        fav_btn.connect_clicked(move |_| {
-            let mut st = state_for_btn.borrow_mut();
-            st.toggle_favourite(&app_id);
-            if let Err(err) = st.save() {
-                eprintln!("Rivet: could not save finder state: {err}");
-            }
-            drop(st);
-            refresh_for_btn.populate_preserving_selection(&app_id);
-        });
-        hbox.append(&fav_btn);
-
-        row.set_child(Some(&hbox));
-        self.list.append(&row);
-        row
-    }
-}
-
-fn move_selection(list: &ListBox, scroller: &ScrolledWindow, delta: i32) {
-    let mut index = list
-        .selected_row()
-        .map_or(if delta > 0 { -1 } else { 0 }, |r| r.index());
-    loop {
-        index += delta;
-        if index < 0 {
-            return;
-        }
-        let Some(candidate) = list.row_at_index(index) else {
-            return;
-        };
-        if candidate.is_selectable() {
-            list.select_row(Some(&candidate));
-            ensure_row_visible(scroller, &candidate);
-            return;
-        }
-    }
-}
-
-fn ensure_row_visible(scroller: &ScrolledWindow, row: &ListBoxRow) {
-    let vadj = scroller.vadjustment();
-    if let Some(bounds) = row.compute_bounds(scroller) {
-        let top = bounds.y() as f64 + vadj.value();
-        let bottom = top + bounds.height() as f64;
-        let view_top = vadj.value();
-        let view_bottom = view_top + vadj.page_size();
-        if top < view_top {
-            vadj.set_value(top);
-        } else if bottom > view_bottom {
-            vadj.set_value(bottom - vadj.page_size());
-        }
-    }
-}
-
-fn launch_row(apps: &[AppRecord], state: &RefCell<FinderState>, row: &ListBoxRow) -> bool {
-    let app_id = row.widget_name();
-    let Some(app) = apps.iter().find(|app| app.id == app_id.as_str()) else {
-        return false;
-    };
-    let Some(desktop_app) = gio::DesktopAppInfo::from_filename(&app.desktop_file) else {
-        eprintln!(
-            "Rivet: could not load desktop entry {}",
-            app.desktop_file.display()
-        );
-        return false;
-    };
-    if let Err(error) = desktop_app.launch(&[], None::<&gio::AppLaunchContext>) {
-        eprintln!("Rivet: could not launch {}: {error}", app.name);
-        return false;
-    }
-
-    let mut st = state.borrow_mut();
-    st.record_launch(&app.id);
-    if let Err(error) = st.save() {
-        eprintln!("Rivet: could not save finder state: {error}");
-    }
-    true
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn sample_apps() -> Vec<AppRecord> {
-        vec![
-            AppRecord {
-                id: "alpha.desktop".into(),
-                name: "Alpha".into(),
-                generic_name: None,
-                comment: None,
-                icon: None,
-                keywords: vec![],
-                desktop_file: PathBuf::from("alpha.desktop"),
-            },
-            AppRecord {
-                id: "beta.desktop".into(),
-                name: "Beta".into(),
-                generic_name: None,
-                comment: None,
-                icon: None,
-                keywords: vec![],
-                desktop_file: PathBuf::from("beta.desktop"),
-            },
-            AppRecord {
-                id: "gamma.desktop".into(),
-                name: "Gamma".into(),
-                generic_name: None,
-                comment: None,
-                icon: None,
-                keywords: vec![],
-                desktop_file: PathBuf::from("gamma.desktop"),
-            },
-        ]
-    }
-
-    fn sample_state() -> FinderState {
-        let mut st = FinderState::default();
-        st.toggle_favourite("alpha.desktop");
-        st.record_launch("alpha.desktop");
-        st.record_launch("beta.desktop");
-        st
+    fn sample_app(id: &str, name: &str) -> AppRecord {
+        AppRecord {
+            id: id.into(),
+            name: name.into(),
+            generic_name: None,
+            comment: None,
+            keywords: vec![],
+            icon: None,
+            desktop_file: PathBuf::from(format!("/usr/share/applications/{id}.desktop")),
+        }
     }
 
     #[test]
     fn empty_query_groups_favourites_then_unpinned_recents_then_all() {
-        let apps = sample_apps();
-        let state = sample_state();
-        let sections = build_display_sections(&apps, &state, "");
-        assert_eq!(sections[0].title, Some("Favourites"));
-        assert_eq!(sections[1].title, Some("Recent"));
-        assert!(!sections[1].items.iter().any(|i| i.is_fav));
-        assert_eq!(sections[2].title, Some("All"));
-    }
+        let apps = vec![
+            sample_app("alpha", "Alpha"),
+            sample_app("beta", "Beta"),
+            sample_app("gamma", "Gamma"),
+        ];
+        let mut state = FinderState::default();
+        state.toggle_favourite("gamma");
+        state.record_launch("gamma");
+        state.record_launch("beta");
 
-    #[test]
-    fn stale_close_token_does_not_hide_reopened_window() {
-        let mut lifecycle = LifecycleGuard::default();
-        let close_token = lifecycle.begin_close().expect("first close allowed");
-        assert!(lifecycle.begin_close().is_none());
-        // Re-open arrives before idle callback fires.
-        lifecycle.begin_open();
-        assert!(!lifecycle.should_finish_close(close_token));
+        let sections = build_display_sections(&apps, &state, "");
+        assert_eq!(sections.len(), 3);
+        assert_eq!(sections[0].title, Some("Favourites"));
+        assert_eq!(sections[0].items.len(), 1);
+        assert_eq!(sections[0].items[0].app.id, "gamma");
+        assert_eq!(sections[1].title, Some("Recent"));
+        assert_eq!(sections[1].items.len(), 1);
+        assert_eq!(sections[1].items[0].app.id, "beta");
+        assert_eq!(sections[2].title, Some("All"));
+        assert_eq!(sections[2].items.len(), 3);
     }
 
     #[test]
     fn search_query_returns_single_unheaded_ranked_section() {
-        let apps = sample_apps();
-        let state = sample_state();
-        let sections = build_display_sections(&apps, &state, "bet");
+        let apps = vec![
+            sample_app("firefox", "Firefox"),
+            sample_app("files", "Files"),
+            sample_app("kitty", "Kitty"),
+        ];
+        let sections = build_display_sections(&apps, &FinderState::default(), "fi");
         assert_eq!(sections.len(), 1);
         assert_eq!(sections[0].title, None);
-        assert_eq!(sections[0].items.len(), 1);
-        assert_eq!(sections[0].items[0].app.id, "beta.desktop");
+        assert_eq!(sections[0].items.len(), 2);
+    }
+
+    #[test]
+    fn stale_close_token_does_not_hide_reopened_window() {
+        let mut guard = LifecycleGuard::default();
+        guard.begin_open();
+        let close_token = guard.begin_close().expect("close starts");
+        assert!(guard.should_finish_close(close_token));
+
+        guard.begin_open();
+        assert!(!guard.should_finish_close(close_token));
+        assert!(!guard.finish_close(close_token));
+        assert!(!guard.is_closing());
     }
 }

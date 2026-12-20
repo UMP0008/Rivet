@@ -777,7 +777,9 @@ name = "rivet-app-finder"
 version = "0.1.0"
 dependencies = [
  "gtk4",
+ "pangocairo",
  "rivet-core",
+ "rivet-dynamic-island",
  "rivet-services",
  "rivet-ui",
 ]
