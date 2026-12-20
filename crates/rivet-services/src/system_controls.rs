@@ -437,7 +437,7 @@ fn spawn_screenshot() {
     let _ = std::process::Command::new("sh")
         .args([
             "-c",
-            "sleep 0.2 && if command -v gradia >/dev/null 2>&1; then gradia --screenshot=INTERACTIVE; elif command -v spectacle >/dev/null 2>&1; then spectacle -r; elif command -v hyprshot >/dev/null 2>&1; then hyprshot -m region -o \"$HOME/Pictures/Screenshots\"; fi",
+            "sleep 0.2 && \"$HOME/.local/bin/rivet-screenshot\"",
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
