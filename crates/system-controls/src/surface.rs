@@ -602,6 +602,17 @@ impl SystemControlsSurface {
                                         if next { "DND On" } else { "DND Off" },
                                     );
                                 }
+                                ControlTileId::TabletMode => {
+                                    let next = !rt.model.tablet_mode;
+                                    rt.model.tablet_mode = next;
+                                    rt.emit(SystemControlCommand::ToggleTabletMode(next));
+                                    rt.emit_osd(
+                                        OsdKind::WindowMode,
+                                        if next { 100 } else { 0 },
+                                        !next,
+                                        if next { "Tablet Mode" } else { "Laptop Mode" },
+                                    );
+                                }
                                 ControlTileId::Screenshot => {
                                     rt.emit(SystemControlCommand::TakeScreenshot);
                                     should_close = true;
@@ -2398,12 +2409,24 @@ fn draw_tile_icon(
         ControlTileId::PowerProfile => draw_bolt_icon(cr, cx, cy, rgba),
         ControlTileId::Caffeine => draw_coffee_icon(cr, cx, cy, rgba),
         ControlTileId::DoNotDisturb => draw_dnd_icon(cr, cx, cy, rgba),
+        ControlTileId::TabletMode => draw_tablet_icon(cr, cx, cy, rgba),
         ControlTileId::Screenshot => draw_camera_icon(cr, cx, cy, rgba),
         ControlTileId::Wallpapers => draw_wallpaper_icon(cr, cx, cy, rgba),
         ControlTileId::VolumeSlider => draw_speaker_icon(cr, cx, cy, false, rgba),
         ControlTileId::BrightnessSlider => draw_sun_icon(cr, cx, cy, rgba),
         ControlTileId::NightLightSlider => draw_night_light_icon(cr, cx, cy, rgba),
     }
+}
+
+fn draw_tablet_icon(cr: &cairo::Context, cx: f64, cy: f64, rgba: (f64, f64, f64, f64)) {
+    cr.save().ok();
+    cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
+    cr.set_line_width(1.7);
+    rounded_rect_path(cr, cx - 8.5, cy - 6.0, 17.0, 12.0, 2.4);
+    let _ = cr.stroke();
+    cr.arc(cx + 5.6, cy, 1.0, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+    cr.restore().ok();
 }
 
 fn draw_wifi_icon(cr: &cairo::Context, cx: f64, cy: f64, rgba: (f64, f64, f64, f64)) {

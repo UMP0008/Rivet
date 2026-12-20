@@ -24,7 +24,6 @@ use rivet_services::power::{PowerEvent, spawn_upower_watcher};
 use rivet_services::system_controls::{
     PowerAction, SystemControlCommand, spawn_system_controls_worker,
 };
-use rivet_services::tablet::{TabletEvent, spawn_tablet_monitor};
 use rivet_services::touch::{TouchGesture, TouchPhase, TouchSignal, spawn_touch_monitor};
 use rivet_services::weather::spawn_weather_monitor;
 use rivet_ui::edge_trigger::spawn_edge_triggers_all_monitors;
@@ -863,45 +862,6 @@ fn start_background_services(
                         });
                     }
                 });
-
-                let (tab_tx, mut tab_rx) = tokio::sync::mpsc::unbounded_channel();
-                spawn_tablet_monitor(tab_tx);
-                tokio::spawn(async move {
-                    while let Some(ev) = tab_rx.recv().await {
-                        match ev {
-                            TabletEvent::AngleChanged {
-                                degrees,
-                                tablet_mode,
-                            } => {
-                                let pct = ((degrees as f64 / 360.0) * 100.0).round() as u8;
-                                let label = if tablet_mode {
-                                    format!("Tablet · {degrees}°")
-                                } else {
-                                    format!("{degrees}°")
-                                };
-                                glib::idle_add_once(move || {
-                                    with_island(|island| {
-                                        island.on_osd(OsdEvent {
-                                            kind: OsdKind::HingeAngle,
-                                            percent: pct,
-                                            muted: false,
-                                            label,
-                                        });
-                                    });
-                                });
-                            }
-                            TabletEvent::TabletModeChanged(active) => {
-                                glib::idle_add_once(move || {
-                                    SHELL.with(|cell| {
-                                        if let Some(shell) = cell.borrow().as_ref() {
-                                            shell.osk.set_tablet_mode(active);
-                                        }
-                                    });
-                                });
-                            }
-                        }
-                    }
-                });
                 tokio::spawn(async move {
                     while let Some(ev) = conn_rx.recv().await {
                         let ev_lock = ev.clone();
@@ -1067,8 +1027,13 @@ fn main() -> glib::ExitCode {
         let wallpaper_for_ctrl = wallpaper_switcher.clone();
         let lock_for_ctrl = lock_screen.clone();
         let island_for_power = dynamic_island.clone();
+        let osk_for_ctrl = osk.clone();
         let ctrl_tx_for_ctrl = ctrl_cmd_tx.clone();
         system_controls.set_command_handler(move |cmd| {
+            if let SystemControlCommand::ToggleTabletMode(active) = cmd {
+                osk_for_ctrl.set_tablet_mode(active);
+                return;
+            }
             if matches!(cmd, SystemControlCommand::OpenWallpapers) {
                 wallpaper_for_ctrl.open(None);
                 return;

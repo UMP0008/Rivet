@@ -90,6 +90,7 @@ pub enum SystemControlCommand {
     OpenWallpapers,
     OpenPowerMenu,
     OpenSettings,
+    ToggleTabletMode(bool),
     SetBrightness(u8),
     Power(PowerAction),
 }
@@ -229,7 +230,8 @@ async fn execute_single_cmd(
         }
         SystemControlCommand::OpenWallpapers
         | SystemControlCommand::OpenPowerMenu
-        | SystemControlCommand::OpenSettings => {}
+        | SystemControlCommand::OpenSettings
+        | SystemControlCommand::ToggleTabletMode(_) => {}
         SystemControlCommand::SetBrightness(pct) => {
             execute_hub_command(HubCommand::SetBrightness(pct)).await;
         }

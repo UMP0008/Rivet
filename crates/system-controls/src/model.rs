@@ -80,6 +80,7 @@ pub struct ControlsModel {
     pub power_profile: String,
     pub caffeine: bool,
     pub dnd: bool,
+    pub tablet_mode: bool,
     pub brightness_percent: u8,
     pub battery_percent: u8,
     pub battery_charging: bool,
@@ -112,6 +113,7 @@ impl Default for ControlsModel {
             power_profile: "balanced".into(),
             caffeine: false,
             dnd: false,
+            tablet_mode: false,
             brightness_percent: 70,
             battery_percent: 100,
             battery_charging: false,
@@ -237,6 +239,7 @@ impl ControlsModel {
             ControlTileId::PowerProfile => self.power_profile == "performance",
             ControlTileId::Caffeine => self.caffeine,
             ControlTileId::DoNotDisturb => self.dnd,
+            ControlTileId::TabletMode => self.tablet_mode,
             ControlTileId::Screenshot
             | ControlTileId::Wallpapers
             | ControlTileId::VolumeSlider
@@ -256,6 +259,7 @@ impl ControlsModel {
             ControlTileId::PowerProfile => "Power",
             ControlTileId::Caffeine => "Awake",
             ControlTileId::DoNotDisturb => "DND",
+            ControlTileId::TabletMode => "Tablet",
             ControlTileId::Screenshot => "Capture",
             ControlTileId::Wallpapers => "Wallpaper",
             ControlTileId::VolumeSlider => "Volume",
@@ -325,6 +329,13 @@ impl ControlsModel {
             ControlTileId::DoNotDisturb => {
                 if self.dnd {
                     "Silent".into()
+                } else {
+                    "Off".into()
+                }
+            }
+            ControlTileId::TabletMode => {
+                if self.tablet_mode {
+                    "On".into()
                 } else {
                     "Off".into()
                 }
