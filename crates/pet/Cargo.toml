@@ -1,0 +1,16 @@
+[package]
+name = "rivet-pet"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[features]
+default = ["layer-shell"]
+layer-shell = ["dep:gtk4-layer-shell"]
+
+[dependencies]
+gtk.workspace = true
+gtk4-layer-shell = { version = "0.7", optional = true }
+pangocairo.workspace = true
+serde.workspace = true
+serde_json.workspace = true

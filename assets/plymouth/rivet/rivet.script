@@ -1,4 +1,4 @@
-// Rivet Boot Splash — Pure AMOLED #000000 with Polished Copper Rivet emblem & smooth copper loader.
+// Rivet Boot Splash — Pure AMOLED #000000 with Solid-White Branded Rivet Emblem & 60-FPS Eased White Loader.
 
 Window.SetBackgroundTopColor(0.0, 0.0, 0.0);
 Window.SetBackgroundBottomColor(0.0, 0.0, 0.0);
@@ -6,64 +6,90 @@ Window.SetBackgroundBottomColor(0.0, 0.0, 0.0);
 screen_w = Window.GetWidth();
 screen_h = Window.GetHeight();
 
+// Centered pure solid-white Rivet brand emblem
 logo_img = Image("logo.png");
 logo_sprite = Sprite(logo_img);
 logo_sprite.SetX(Math.Int((screen_w - logo_img.GetWidth()) / 2));
-logo_sprite.SetY(Math.Int((screen_h - logo_img.GetHeight()) / 2) - 24);
+logo_sprite.SetY(Math.Int((screen_h - logo_img.GetHeight()) / 2) - 28);
+logo_sprite.SetOpacity(0.0);
 logo_sprite.SetZ(10);
 
-// Smooth rotating copper loading ring beneath the Rivet emblem
-spinner_base = Image("spinner.png");
-spinner_sprite = Sprite(spinner_base);
-spinner_x = Math.Int((screen_w - spinner_base.GetWidth()) / 2);
-spinner_y = Math.Int((screen_h + logo_img.GetHeight()) / 2) + 12;
-spinner_sprite.SetX(spinner_x);
-spinner_sprite.SetY(spinner_y);
-spinner_sprite.SetZ(15);
+// Preload 60 razor-sharp supersampled solid-white variable-arc loader frames
+frame_count = 60;
+for (i = 0; i < frame_count; i++) {
+    if (i < 10) {
+        fname = "loader-0" + i + ".png";
+    } else {
+        fname = "loader-" + i + ".png";
+    }
+    loader_frames[i] = Image(fname);
+}
+
+loader_sprite = Sprite(loader_frames[0]);
+loader_x = Math.Int((screen_w - loader_frames[0].GetWidth()) / 2);
+loader_y = Math.Int((screen_h + logo_img.GetHeight()) / 2) + 22;
+loader_sprite.SetX(loader_x);
+loader_sprite.SetY(loader_y);
+loader_sprite.SetOpacity(0.0);
+loader_sprite.SetZ(15);
 
 tick = 0;
+password_mode = 0;
 
 fun refresh_callback() {
     tick++;
-    // Calm breathing pulse on the copper emblem (0.86 .. 1.0)
-    pulse = 0.93 + 0.07 * Math.Sin(tick * 0.07);
-    logo_sprite.SetOpacity(pulse);
 
-    // Smooth continuous rotation on the copper loading ring (~1.25 rev/sec at 50Hz)
-    angle = (tick * 0.14) % (2 * 3.14159265);
-    rotated = spinner_base.Rotate(angle);
-    spinner_sprite.SetImage(rotated);
-    spinner_sprite.SetX(Math.Int((screen_w - rotated.GetWidth()) / 2));
-    spinner_sprite.SetY(spinner_y + Math.Int((spinner_base.GetHeight() - rotated.GetHeight()) / 2));
+    // Silky 0.45s entrance fade-in on boot
+    if (tick < 24) {
+        intro = tick / 24.0;
+        logo_sprite.SetOpacity(intro);
+        if (password_mode == 0) {
+            loader_sprite.SetOpacity(intro);
+        }
+    } else {
+        // Subtle calm breathing on the solid-white emblem (0.92 .. 1.0)
+        pulse = 0.96 + 0.04 * Math.Sin((tick - 24) * 0.055);
+        logo_sprite.SetOpacity(pulse);
+        if (password_mode == 0) {
+            loader_sprite.SetOpacity(1.0);
+        }
+    }
+
+    // Play pre-rendered 60-frame solid-white eased arc animation cleanly with zero rotation wobble
+    idx = tick % frame_count;
+    loader_sprite.SetImage(loader_frames[idx]);
 }
 
 Plymouth.SetRefreshFunction(refresh_callback);
 
-// Clean password prompt support (for encrypted disks if ever needed)
+// Clean solid-white disk encryption prompt support
 prompt_sprite = Sprite();
 bullets_sprite = Sprite();
 
 fun password_callback(prompt_text, bullets) {
-    spinner_sprite.SetOpacity(0.0);
-    prompt_img = Image.Text(prompt_text, 0.85, 0.86, 0.90, 1.0, "Inter 12");
+    password_mode = 1;
+    loader_sprite.SetOpacity(0.0);
+
+    prompt_img = Image.Text(prompt_text, 0.92, 0.92, 0.94, 1.0, "Inter 12");
     prompt_sprite.SetImage(prompt_img);
     prompt_sprite.SetX(Math.Int((screen_w - prompt_img.GetWidth()) / 2));
-    prompt_sprite.SetY(spinner_y + 10);
+    prompt_sprite.SetY(loader_y + 4);
     prompt_sprite.SetZ(20);
 
     dots = "";
     for (i = 0; i < bullets; i++) {
         dots = dots + "• ";
     }
-    dots_img = Image.Text(dots, 0.98, 0.98, 1.0, 1.0, "Inter Bold 14");
+    dots_img = Image.Text(dots, 1.0, 1.0, 1.0, 1.0, "Inter Bold 14");
     bullets_sprite.SetImage(dots_img);
     bullets_sprite.SetX(Math.Int((screen_w - dots_img.GetWidth()) / 2));
-    bullets_sprite.SetY(spinner_y + 36);
+    bullets_sprite.SetY(loader_y + 30);
     bullets_sprite.SetZ(20);
 }
 
 fun normal_callback() {
-    spinner_sprite.SetOpacity(1.0);
+    password_mode = 0;
+    loader_sprite.SetOpacity(1.0);
     prompt_sprite.SetImage(Image.Text("", 0, 0, 0, 0));
     bullets_sprite.SetImage(Image.Text("", 0, 0, 0, 0));
 }

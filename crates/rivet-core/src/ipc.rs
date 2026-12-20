@@ -11,6 +11,8 @@ pub enum RegionId {
     Overview,
     DesktopWidgets,
     Welcome,
+    Pet,
+    AnimeSpace,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

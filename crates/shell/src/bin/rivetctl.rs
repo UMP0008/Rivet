@@ -14,6 +14,8 @@ fn parse_region(name: &str) -> Result<RegionId, String> {
         "overview" => Ok(RegionId::Overview),
         "widgets" | "desktop-widgets" => Ok(RegionId::DesktopWidgets),
         "welcome" | "tutorial" => Ok(RegionId::Welcome),
+        "pet" => Ok(RegionId::Pet),
+        "anime" | "anime-space" => Ok(RegionId::AnimeSpace),
         other => Err(format!("unknown region '{other}'")),
     }
 }

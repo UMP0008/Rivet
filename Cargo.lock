@@ -853,6 +853,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rivet-pet"
+version = "0.1.0"
+dependencies = [
+ "gtk4",
+ "gtk4-layer-shell",
+ "pangocairo",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "rivet-services"
 version = "0.1.0"
 dependencies = [
@@ -887,10 +898,13 @@ dependencies = [
  "rivet-dynamic-island",
  "rivet-lock-screen",
  "rivet-overview",
+ "rivet-pet",
  "rivet-services",
  "rivet-system-controls",
  "rivet-ui",
  "rivet-wallpaper-switcher",
+ "serde",
+ "serde_json",
  "tokio",
 ]
 

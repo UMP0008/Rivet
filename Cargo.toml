@@ -12,6 +12,7 @@ members = [
     "crates/wallpaper-switcher",
     "crates/lock-screen",
     "crates/desktop-widgets",
+    "crates/pet",
     "crates/settings",
     "crates/shell",
 ]
@@ -36,6 +37,7 @@ rivet-system-controls = { path = "crates/system-controls" }
 rivet-wallpaper-switcher = { path = "crates/wallpaper-switcher" }
 rivet-lock-screen = { path = "crates/lock-screen" }
 rivet-desktop-widgets = { path = "crates/desktop-widgets" }
+rivet-pet = { path = "crates/pet" }
 
 [profile.release]
 lto = "thin"

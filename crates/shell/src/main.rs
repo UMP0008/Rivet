@@ -1,3 +1,4 @@
+mod anime_space;
 mod welcome;
 
 use gtk::Application;
@@ -13,6 +14,7 @@ use rivet_dock::{DockAction, DockSurface};
 use rivet_dynamic_island::DynamicIslandSurface;
 use rivet_lock_screen::LockScreenSurface;
 use rivet_overview::{OverviewAction, OverviewSurface};
+use rivet_pet::PetOverlay;
 use rivet_system_controls::SystemControlsSurface;
 use rivet_wallpaper_switcher::WallpaperSwitcherSurface;
 use rivet_services::audio_viz::spawn_audio_visualizer;
@@ -54,6 +56,8 @@ struct ShellState {
     lock_screen: LockScreenSurface,
     desktop_widgets: DesktopWidgetsSurface,
     welcome: welcome::WelcomeSurface,
+    pet: PetOverlay,
+    anime_space: anime_space::AnimeSpaceSurface,
     touch_ripple: TouchRippleOverlay,
     osk: OnScreenKeyboard,
     overview_cmd_tx: tokio::sync::mpsc::Sender<OverviewAction>,
@@ -145,6 +149,12 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 }
                 if shell.welcome.is_open() {
                     visible_regions.push(RegionId::Welcome);
+                }
+                if shell.pet.is_open() {
+                    visible_regions.push(RegionId::Pet);
+                }
+                if shell.anime_space.is_open() {
+                    visible_regions.push(RegionId::AnimeSpace);
                 }
                 IpcResponse::Status { visible_regions }
             }
@@ -258,6 +268,30 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 shell.welcome.close();
                 IpcResponse::Ok
             }
+            IpcRequest::ToggleRegion(RegionId::Pet) => {
+                shell.pet.toggle();
+                IpcResponse::Ok
+            }
+            IpcRequest::OpenRegion(RegionId::Pet) => {
+                shell.pet.show();
+                IpcResponse::Ok
+            }
+            IpcRequest::CloseRegion(RegionId::Pet) => {
+                shell.pet.hide();
+                IpcResponse::Ok
+            }
+            IpcRequest::ToggleRegion(RegionId::AnimeSpace) => {
+                shell.anime_space.toggle();
+                IpcResponse::Ok
+            }
+            IpcRequest::OpenRegion(RegionId::AnimeSpace) => {
+                shell.anime_space.open();
+                IpcResponse::Ok
+            }
+            IpcRequest::CloseRegion(RegionId::AnimeSpace) => {
+                shell.anime_space.close();
+                IpcResponse::Ok
+            }
             IpcRequest::CloseAll => {
                 shell.app_finder.close();
                 shell.dock.close();
@@ -265,6 +299,7 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 shell.system_controls.close();
                 shell.wallpaper_switcher.close();
                 shell.welcome.close();
+                shell.anime_space.close();
                 shell.dynamic_island.clear();
                 IpcResponse::Ok
             }
@@ -363,6 +398,7 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                     shell.system_controls.set_accent_rgb(rgb);
                     shell.lock_screen.set_accent_rgb(rgb);
                     shell.desktop_widgets.set_accent_rgb(rgb);
+                    shell.pet.set_accent(rgb);
                     shell.touch_ripple.set_accent_rgb(rgb);
                     rivet_services::theme_sync::sync_system_themes_async(
                         shell.config.borrow().theme.clone(),
@@ -1335,6 +1371,13 @@ fn main() -> glib::ExitCode {
             });
         }
 
+        let initial_pet_accent = ThemeState::load()
+            .accent_rgb
+            .map(|c| (c[0], c[1], c[2]))
+            .unwrap_or((124, 156, 255));
+        let pet = PetOverlay::mount(app, initial_pet_accent);
+        let anime_space = anime_space::AnimeSpaceSurface::mount(app);
+
         SHELL.with(|cell| {
             *cell.borrow_mut() = Some(ShellState {
                 app: app.clone(),
@@ -1348,6 +1391,8 @@ fn main() -> glib::ExitCode {
                 lock_screen,
                 desktop_widgets,
                 welcome,
+                pet,
+                anime_space,
                 touch_ripple,
                 osk,
                 overview_cmd_tx,
