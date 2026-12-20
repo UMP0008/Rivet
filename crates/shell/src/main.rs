@@ -1,3 +1,5 @@
+mod welcome;
+
 use gtk::Application;
 use gtk::glib;
 use gtk::prelude::*;
@@ -48,6 +50,7 @@ struct ShellState {
     wallpaper_switcher: WallpaperSwitcherSurface,
     lock_screen: LockScreenSurface,
     desktop_widgets: DesktopWidgetsSurface,
+    welcome: welcome::WelcomeSurface,
     touch_ripple: TouchRippleOverlay,
     osk: OnScreenKeyboard,
     overview_cmd_tx: tokio::sync::mpsc::Sender<OverviewAction>,
@@ -135,6 +138,9 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 }
                 if shell.wallpaper_switcher.is_open() {
                     visible_regions.push(RegionId::WallpaperSwitcher);
+                }
+                if shell.welcome.is_open() {
+                    visible_regions.push(RegionId::Welcome);
                 }
                 IpcResponse::Status { visible_regions }
             }
@@ -236,12 +242,25 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 shell.desktop_widgets.toggle_enabled();
                 IpcResponse::Ok
             }
+            IpcRequest::ToggleRegion(RegionId::Welcome) => {
+                shell.welcome.toggle();
+                IpcResponse::Ok
+            }
+            IpcRequest::OpenRegion(RegionId::Welcome) => {
+                shell.welcome.open();
+                IpcResponse::Ok
+            }
+            IpcRequest::CloseRegion(RegionId::Welcome) => {
+                shell.welcome.close();
+                IpcResponse::Ok
+            }
             IpcRequest::CloseAll => {
                 shell.app_finder.close();
                 shell.dock.close();
                 shell.overview.close();
                 shell.system_controls.close();
                 shell.wallpaper_switcher.close();
+                shell.welcome.close();
                 shell.dynamic_island.clear();
                 IpcResponse::Ok
             }
@@ -1192,6 +1211,14 @@ fn main() -> glib::ExitCode {
             }),
         );
 
+        let welcome = welcome::WelcomeSurface::mount(app);
+        if welcome::is_first_run() {
+            let w_first = welcome.clone();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || {
+                w_first.open();
+            });
+        }
+
         SHELL.with(|cell| {
             *cell.borrow_mut() = Some(ShellState {
                 app: app.clone(),
@@ -1204,6 +1231,7 @@ fn main() -> glib::ExitCode {
                 wallpaper_switcher,
                 lock_screen,
                 desktop_widgets,
+                welcome,
                 touch_ripple,
                 osk,
                 overview_cmd_tx,

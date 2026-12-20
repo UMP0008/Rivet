@@ -10,6 +10,7 @@ pub enum RegionId {
     SystemControls,
     Overview,
     DesktopWidgets,
+    Welcome,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

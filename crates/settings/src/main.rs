@@ -3711,6 +3711,7 @@ fn build_system_page(ctx: &AppCtx) -> GtkBox {
         ("Reload", vec!["reload"]),
         ("Overview", vec!["toggle", "overview"]),
         ("Controls", vec!["toggle", "controls"]),
+        ("Tutorial", vec!["open", "welcome"]),
     ] {
         let b = Button::with_label(label);
         b.add_css_class("action-btn");

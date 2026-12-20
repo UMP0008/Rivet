@@ -37,4 +37,5 @@ rivet-desktop-widgets.workspace = true
 rivet-services.workspace = true
 rivet-ui.workspace = true
 gtk.workspace = true
+gtk4-layer-shell = "0.7"
 tokio.workspace = true
