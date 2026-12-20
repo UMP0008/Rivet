@@ -1,3 +1,4 @@
+use rivet_core::state::ClockStyle;
 use rivet_services::audio_viz::VIZ_BANDS;
 use rivet_services::lyrics::SyncedLyrics;
 use rivet_services::osd::{OsdEvent, OsdKind};
@@ -195,6 +196,8 @@ pub struct IslandState {
     pub ambient_brightness_percent: u8,
     /// Live accent RGB integrated from the active wallpaper palette (`0.0..=1.0`).
     pub theme_accent_rgb: Option<(f64, f64, f64)>,
+    /// Selected modern clock style shown in the idle notch & expanded hub.
+    pub clock_style: ClockStyle,
     pub hovered: bool,
     pub pinned_expanded: bool,
     pub hovered_dot_seq: Option<u64>,

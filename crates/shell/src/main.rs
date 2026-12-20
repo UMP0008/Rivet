@@ -6,7 +6,7 @@ use rivet_core::config::RivetConfig;
 use rivet_core::fluid::AnchorOrigin;
 use rivet_core::ipc::{IpcRequest, IpcResponse, RegionId};
 use rivet_core::state::ThemeState;
-use rivet_dock::DockSurface;
+use rivet_dock::{DockAction, DockSurface};
 use rivet_dynamic_island::DynamicIslandSurface;
 use rivet_overview::{OverviewAction, OverviewSurface};
 use rivet_system_controls::SystemControlsSurface;
@@ -253,7 +253,7 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
 fn start_background_services(
     replace_notifications: bool,
     media_cmd_rx: tokio::sync::mpsc::Receiver<MediaCommand>,
-    mut focus_win_rx: tokio::sync::mpsc::Receiver<String>,
+    mut dock_action_rx: tokio::sync::mpsc::Receiver<DockAction>,
     ctrl_cmd_rx: tokio::sync::mpsc::Receiver<SystemControlCommand>,
     mut overview_cmd_rx: tokio::sync::mpsc::Receiver<OverviewAction>,
 ) {
@@ -305,10 +305,21 @@ fn start_background_services(
                     });
                 });
 
-                let hypr_focus = hypr.clone();
+                let hypr_dock = hypr.clone();
                 tokio::spawn(async move {
-                    while let Some(addr) = focus_win_rx.recv().await {
-                        hypr_focus.focus_window(&addr).await;
+                    while let Some(action) = dock_action_rx.recv().await {
+                        match action {
+                            DockAction::FocusOrRestore(addr) => {
+                                hypr_dock.restore_or_focus_window(&addr).await;
+                            }
+                            DockAction::Minimize(addr) => {
+                                hypr_dock.minimize_window(&addr).await;
+                            }
+                        }
+                        let clients = hypr_dock.query_clients().await;
+                        glib::MainContext::default().invoke(move || {
+                            with_dock(|dock| dock.update_windows(clients));
+                        });
                     }
                 });
 
@@ -317,7 +328,10 @@ fn start_background_services(
                     while let Some(action) = overview_cmd_rx.recv().await {
                         match action {
                             OverviewAction::FocusWindow(addr) => {
-                                hypr_ov.focus_window(&addr).await;
+                                hypr_ov.restore_or_focus_window(&addr).await;
+                            }
+                            OverviewAction::MinimizeWindow(addr) => {
+                                hypr_ov.minimize_window(&addr).await;
                             }
                             OverviewAction::CloseWindow(addr) => {
                                 hypr_ov.close_window(&addr).await;
@@ -725,11 +739,18 @@ fn main() -> glib::ExitCode {
         let dock = DockSurface::mount(app, config.clone());
         let overview = OverviewSurface::mount(app, config.clone());
         let system_controls = SystemControlsSurface::mount(app, config.clone(), backdrop.clone());
+        dynamic_island.set_clock_style(theme_state.clock_style);
         if let Some(rgb) = theme_state.accent_rgb {
             dynamic_island.set_accent_rgb(rgb);
             overview.set_accent_rgb(rgb);
             system_controls.set_accent_rgb(rgb);
         }
+
+        dynamic_island.set_clock_style_handler(|style| {
+            let mut saved = ThemeState::load();
+            saved.clock_style = style;
+            let _ = saved.save();
+        });
 
         let island_for_accent = dynamic_island.clone();
         let overview_for_accent = overview.clone();
@@ -744,10 +765,9 @@ fn main() -> glib::ExitCode {
                 island_for_accent.set_accent_rgb(accent_rgb);
                 overview_for_accent.set_accent_rgb(accent_rgb);
                 controls_for_accent.set_accent_rgb(accent_rgb);
-                let saved = ThemeState {
-                    active_wallpaper: wall_path,
-                    accent_rgb: Some(accent_rgb),
-                };
+                let mut saved = ThemeState::load();
+                saved.active_wallpaper = wall_path;
+                saved.accent_rgb = Some(accent_rgb);
                 let _ = saved.save();
             },
         );
@@ -774,9 +794,9 @@ fn main() -> glib::ExitCode {
             let _ = media_cmd_tx.try_send(cmd);
         });
 
-        let (focus_win_tx, focus_win_rx) = tokio::sync::mpsc::channel(16);
-        dock.set_focus_window_handler(move |addr| {
-            let _ = focus_win_tx.try_send(addr);
+        let (dock_action_tx, dock_action_rx) = tokio::sync::mpsc::channel(16);
+        dock.set_action_handler(move |action| {
+            let _ = dock_action_tx.try_send(action);
         });
 
         let (ctrl_cmd_tx, ctrl_cmd_rx) = tokio::sync::mpsc::channel(16);
@@ -868,7 +888,7 @@ fn main() -> glib::ExitCode {
         start_background_services(
             replace_notifications,
             media_cmd_rx,
-            focus_win_rx,
+            dock_action_rx,
             ctrl_cmd_rx,
             overview_cmd_rx,
         );

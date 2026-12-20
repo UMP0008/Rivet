@@ -585,9 +585,9 @@ fn target_notch_size(state: &IslandState) -> (f64, f64) {
 
     if state.peek_open {
         if state.peek_expanded {
-            return (416.0, 148.0);
+            return (440.0, 206.0);
         }
-        return ((352.0 + dots_w).min(460.0), 48.0);
+        return ((384.0 + dots_w).min(488.0), 54.0);
     }
 
     if dots > 0 {

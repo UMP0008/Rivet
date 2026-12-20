@@ -23,6 +23,7 @@ use std::rc::Rc;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OverviewAction {
     FocusWindow(String),
+    MinimizeWindow(String),
     CloseWindow(String),
     ToggleWindowFloating(String),
     SwitchWorkspace(i32),
@@ -50,6 +51,7 @@ enum HitTarget {
     AddWorkspace(i32),
     ToggleWorkspaceTile,
     FocusWindow(String),
+    MinimizeWindow(String),
     CloseWindow(String),
     ToggleWindowFloat(String),
 }
@@ -61,10 +63,14 @@ struct OverviewHitMap {
 
 impl OverviewHitMap {
     fn at(&self, x: f64, y: f64) -> Option<HitTarget> {
-        // Priority: small action buttons (`CloseWindow`, `ToggleWindowFloat`) before parent card.
+        // Priority: small action buttons before parent card.
         if let Some((t, _)) = self.targets.iter().find(|(t, r)| {
-            matches!(t, HitTarget::CloseWindow(_) | HitTarget::ToggleWindowFloat(_))
-                && r.contains(x, y)
+            matches!(
+                t,
+                HitTarget::CloseWindow(_)
+                    | HitTarget::MinimizeWindow(_)
+                    | HitTarget::ToggleWindowFloat(_)
+            ) && r.contains(x, y)
         }) {
             return Some(t.clone());
         }
@@ -267,6 +273,11 @@ impl OverviewSurface {
                             .borrow()
                             .emit(OverviewAction::FocusWindow(addr));
                         h.close();
+                    }
+                    Some(HitTarget::MinimizeWindow(addr)) => {
+                        h.runtime
+                            .borrow()
+                            .emit(OverviewAction::MinimizeWindow(addr));
                     }
                     Some(HitTarget::CloseWindow(addr)) => {
                         h.runtime
@@ -700,7 +711,13 @@ fn draw_overview(
             (0.96, 0.96, 0.99, t),
         );
 
-        // Close (`×`) circular button on top-right
+        // Minimize (`—`) & Close (`×`) circular buttons on top-right
+        let min_r = RectF {
+            x: cx + card_w - 66.0,
+            y: cy + 14.0,
+            w: 24.0,
+            h: 24.0,
+        };
         let close_r = RectF {
             x: cx + card_w - 36.0,
             y: cy + 14.0,
@@ -708,9 +725,26 @@ fn draw_overview(
             h: 24.0,
         };
         hits.targets
+            .push((HitTarget::MinimizeWindow(win.address.clone()), min_r));
+        hits.targets
             .push((HitTarget::CloseWindow(win.address.clone()), close_r));
+        let min_hov = pointer_xy.is_some_and(|(mx, my)| min_r.contains(mx, my));
         let close_hov = pointer_xy.is_some_and(|(mx, my)| close_r.contains(mx, my));
-        if card_hov || close_hov {
+        if card_hov || close_hov || min_hov {
+            rounded_rect_path(cr, min_r.x, min_r.y, min_r.w, min_r.h, 12.0);
+            if min_hov {
+                cr.set_source_rgba(1.0, 0.62, 0.04, 0.85 * t);
+            } else {
+                cr.set_source_rgba(1.0, 1.0, 1.0, 0.10 * t);
+            }
+            let _ = cr.fill();
+            cr.set_source_rgba(0.96, 0.96, 0.99, t);
+            cr.set_line_width(1.6);
+            cr.set_line_cap(cairo::LineCap::Round);
+            cr.move_to(min_r.x + 7.5, min_r.y + 12.0);
+            cr.line_to(min_r.x + 16.5, min_r.y + 12.0);
+            let _ = cr.stroke();
+
             rounded_rect_path(cr, close_r.x, close_r.y, close_r.w, close_r.h, 12.0);
             if close_hov {
                 cr.set_source_rgba(1.0, 0.27, 0.23, 0.90 * t);

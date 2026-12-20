@@ -16,6 +16,12 @@ pub struct WindowInfo {
     pub floating: bool,
 }
 
+impl WindowInfo {
+    pub fn is_minimized(&self) -> bool {
+        self.workspace_name == "special:minimized"
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkspaceInfo {
     pub id: i32,
@@ -178,6 +184,27 @@ impl HyprlandBackend {
     pub async fn focus_window(&self, address: &str) {
         let cmd = format!("dispatch focuswindow address:{address}");
         let _ = self.send_cmd(&cmd).await;
+    }
+
+    /// Moves a window cleanly to `special:minimized` without switching the active workspace.
+    pub async fn minimize_window(&self, address: &str) {
+        let cmd = format!("dispatch movetoworkspacesilent special:minimized,address:{address}");
+        let _ = self.send_cmd(&cmd).await;
+    }
+
+    /// Restores a minimized window back to the active workspace (if needed) and focuses it.
+    pub async fn restore_or_focus_window(&self, address: &str) {
+        let clients = self.query_clients().await;
+        if clients
+            .iter()
+            .any(|w| w.address == address && w.is_minimized())
+        {
+            let active_ws = self.query_active_workspace_id().await;
+            let move_cmd =
+                format!("dispatch movetoworkspacesilent {active_ws},address:{address}");
+            let _ = self.send_cmd(&move_cmd).await;
+        }
+        self.focus_window(address).await;
     }
 
     pub async fn query_active_window_floating(&self) -> bool {
