@@ -1006,10 +1006,17 @@ fn main() -> glib::ExitCode {
         let (ctrl_cmd_tx, ctrl_cmd_rx) = tokio::sync::mpsc::channel(16);
         let wallpaper_for_ctrl = wallpaper_switcher.clone();
         let lock_for_ctrl = lock_screen.clone();
+        let island_for_power = dynamic_island.clone();
         let ctrl_for_lock = system_controls.clone();
+        let ctrl_tx_for_ctrl = ctrl_cmd_tx.clone();
         system_controls.set_command_handler(move |cmd| {
             if matches!(cmd, SystemControlCommand::OpenWallpapers) {
                 wallpaper_for_ctrl.open(None);
+                return;
+            }
+            if matches!(cmd, SystemControlCommand::OpenPowerMenu) {
+                ctrl_for_lock.close();
+                island_for_power.open_power_menu();
                 return;
             }
             if matches!(cmd, SystemControlCommand::Power(PowerAction::Lock)) {
@@ -1017,7 +1024,16 @@ fn main() -> glib::ExitCode {
                 lock_for_ctrl.lock();
                 return;
             }
-            let _ = ctrl_cmd_tx.try_send(cmd);
+            let _ = ctrl_tx_for_ctrl.try_send(cmd);
+        });
+        let lock_for_island = lock_screen.clone();
+        let ctrl_tx_for_island = ctrl_cmd_tx.clone();
+        dynamic_island.set_power_action_handler(move |action| {
+            if matches!(action, PowerAction::Lock) {
+                lock_for_island.lock();
+            } else {
+                let _ = ctrl_tx_for_island.try_send(SystemControlCommand::Power(action));
+            }
         });
         let island_for_ctrl_osd = dynamic_island.clone();
         system_controls.set_osd_handler(move |ev| {

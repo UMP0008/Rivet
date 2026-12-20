@@ -19,6 +19,7 @@ use rivet_services::lyrics::SyncedLyrics;
 use rivet_services::media::MediaCommand;
 use rivet_services::osd::{HubCommand, OsdEvent, OsdKind};
 use rivet_services::sysmon::{SysResourceSampler, SysResourceSnapshot};
+use rivet_services::system_controls::PowerAction;
 use rivet_ui::fluid_surface::{LayerKeyboardPolicy, configure_layer_window};
 use std::cell::{Cell, RefCell};
 use std::f64::consts::{FRAC_PI_2, PI};
@@ -60,6 +61,8 @@ struct HitRegions {
     hub_dnd_btn: Option<RectF>,
     hub_night_btn: Option<RectF>,
     hub_apps_btn: Option<RectF>,
+    power_btns: Vec<(PowerAction, RectF)>,
+    power_close_btn: Option<RectF>,
 }
 
 impl HitRegions {
@@ -79,12 +82,15 @@ impl HitRegions {
             || self.hub_apps_btn.is_some_and(|r| r.contains(x, y))
             || self.hub_clock_style_btn.is_some_and(|r| r.contains(x, y))
             || self.hub_peek_toggle.is_some_and(|r| r.contains(x, y))
+            || self.power_close_btn.is_some_and(|r| r.contains(x, y))
+            || self.power_btns.iter().any(|(_, r)| r.contains(x, y))
     }
 }
 
 type MediaCmdCallback = Rc<dyn Fn(MediaCommand)>;
 type HubCmdCallback = Rc<dyn Fn(HubCommand)>;
 type ClockStyleCallback = Rc<dyn Fn(ClockStyle)>;
+type PowerActionCallback = Rc<dyn Fn(PowerAction)>;
 
 struct IslandRuntime {
     epoch: Instant,
@@ -103,6 +109,7 @@ struct IslandRuntime {
     on_media_cmd: Option<MediaCmdCallback>,
     on_hub_cmd: Option<HubCmdCallback>,
     on_clock_style: Option<ClockStyleCallback>,
+    on_power_action: Option<PowerActionCallback>,
 }
 
 impl IslandRuntime {
@@ -166,6 +173,7 @@ impl DynamicIslandSurface {
             on_media_cmd: None,
             on_hub_cmd: None,
             on_clock_style: None,
+            on_power_action: None,
         }));
 
         let rt_draw = runtime.clone();
@@ -304,12 +312,41 @@ impl DynamicIslandSurface {
             click.connect_pressed(move |_, _, x, y| {
                 let mut media_action: Option<(MediaCmdCallback, MediaCommand)> = None;
                 let mut hub_action: Option<(HubCmdCallback, HubCommand)> = None;
+                let mut power_action: Option<(PowerActionCallback, PowerAction)> = None;
                 {
                     let mut rt = handle.runtime.borrow_mut();
                     let now_ms = rt.now_ms();
 
+                    // 0. Notch Power Menu buttons (Lock / Sleep / Reboot / Shut Down)
+                    if rt.state.power_menu_open {
+                        if rt.hits.power_close_btn.is_some_and(|r| r.contains(x, y)) {
+                            rt.state.power_menu_open = false;
+                            rt.state.power_confirm = None;
+                        } else if let Some((act, _)) = rt
+                            .hits
+                            .power_btns
+                            .iter()
+                            .find(|(_, r)| r.contains(x, y))
+                            .copied()
+                        {
+                            let needs_confirm =
+                                matches!(act, PowerAction::Reboot | PowerAction::PowerOff);
+                            if !needs_confirm || rt.state.power_confirm == Some(act) {
+                                rt.state.power_menu_open = false;
+                                rt.state.power_confirm = None;
+                                if let Some(cb) = rt.on_power_action.clone() {
+                                    power_action = Some((cb, act));
+                                }
+                            } else {
+                                rt.state.power_confirm = Some(act);
+                            }
+                        } else if !rt.hits.notch.is_some_and(|r| r.contains(x, y)) {
+                            rt.state.power_menu_open = false;
+                            rt.state.power_confirm = None;
+                        }
+                    }
                     // 1. Collected notification dot on right side of notch -> recall with full tear-off animation!
-                    if let Some((seq, _)) = rt
+                    else if let Some((seq, _)) = rt
                         .hits
                         .collected_dots
                         .iter()
@@ -453,6 +490,9 @@ impl DynamicIslandSurface {
                 if let Some((cb, cmd)) = hub_action {
                     cb(cmd);
                 }
+                if let Some((cb, act)) = power_action {
+                    cb(act);
+                }
                 handle.wake();
             });
         }
@@ -478,6 +518,31 @@ impl DynamicIslandSurface {
 
     pub fn set_clock_style_handler(&self, handler: impl Fn(ClockStyle) + 'static) {
         self.runtime.borrow_mut().on_clock_style = Some(Rc::new(handler));
+    }
+
+    pub fn set_power_action_handler(&self, handler: impl Fn(PowerAction) + 'static) {
+        self.runtime.borrow_mut().on_power_action = Some(Rc::new(handler));
+    }
+
+    /// Expands the top-center notch into the interactive AMOLED Power Menu.
+    pub fn open_power_menu(&self) {
+        {
+            let mut rt = self.runtime.borrow_mut();
+            rt.state.power_menu_open = true;
+            rt.state.power_confirm = None;
+            rt.state.peek_open = false;
+            rt.state.peek_expanded = false;
+        }
+        self.wake();
+    }
+
+    pub fn close_power_menu(&self) {
+        {
+            let mut rt = self.runtime.borrow_mut();
+            rt.state.power_menu_open = false;
+            rt.state.power_confirm = None;
+        }
+        self.wake();
     }
 
     pub fn on_peek_open(&self) {
@@ -853,7 +918,19 @@ fn draw_notch_and_stack(
         let content_alpha = ((notch_h - 14.0) / 22.0).clamp(0.0, 1.0) * frame.notch_alpha;
         let slots = state.active_slot_count();
 
-        if slots >= 2 {
+        if state.power_menu_open {
+            draw_power_menu_content(
+                cr,
+                notch_x,
+                0.0,
+                notch_w,
+                notch_h,
+                state,
+                content_alpha,
+                pointer_xy,
+                hits,
+            );
+        } else if slots >= 2 {
             draw_integrated_notch_slots(
                 cr,
                 notch_x,
@@ -1144,6 +1221,195 @@ fn draw_collected_dots_right(
         cr.set_source_rgba(dot.accent_rgb.0, dot.accent_rgb.1, dot.accent_rgb.2, alpha);
         let _ = cr.fill();
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_power_menu_content(
+    cr: &cairo::Context,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    state: &IslandState,
+    alpha: f64,
+    pointer_xy: Option<(f64, f64)>,
+    hits: &mut HitRegions,
+) {
+    if alpha <= 0.02 || h < 54.0 {
+        return;
+    }
+
+    let pad_x = 18.0;
+    let header_y = y + 12.0;
+
+    let header_label = match state.power_confirm {
+        Some(PowerAction::Reboot) => "Click Reboot again to confirm",
+        Some(PowerAction::PowerOff) => "Click Shut Down again to confirm",
+        _ => "Power Options",
+    };
+    let header_col = match state.power_confirm {
+        Some(PowerAction::Reboot) => (1.0, 0.72, 0.18, 0.96 * alpha),
+        Some(PowerAction::PowerOff) => (1.0, 0.36, 0.32, 0.96 * alpha),
+        _ => (0.82, 0.84, 0.90, 0.90 * alpha),
+    };
+    draw_pango_text(
+        cr,
+        header_label,
+        x + pad_x,
+        header_y + 2.0,
+        w - pad_x * 2.0 - 30.0,
+        "Inter SemiBold 9.5",
+        pango::Alignment::Left,
+        header_col,
+    );
+
+    // Dismiss `×` button top-right
+    let close_r = RectF {
+        x: x + w - pad_x - 22.0,
+        y: header_y - 1.0,
+        w: 22.0,
+        h: 22.0,
+    };
+    hits.power_close_btn = Some(close_r);
+    let close_hov = pointer_xy.is_some_and(|(mx, my)| close_r.contains(mx, my));
+    rounded_rect_path(cr, close_r.x, close_r.y, close_r.w, close_r.h, 11.0);
+    cr.set_source_rgba(1.0, 1.0, 1.0, (if close_hov { 0.22 } else { 0.10 }) * alpha);
+    let _ = cr.fill();
+    draw_pango_text(
+        cr,
+        "×",
+        close_r.x,
+        close_r.y + 1.0,
+        close_r.w,
+        "Inter Medium 10.5",
+        pango::Alignment::Center,
+        (0.95, 0.96, 0.99, alpha),
+    );
+
+    // 4 interactive power pills: Lock · Sleep · Reboot · Shut Down
+    let items: [(PowerAction, &str, (f64, f64, f64)); 4] = [
+        (PowerAction::Lock, "Lock", (0.42, 0.68, 1.0)),
+        (PowerAction::Suspend, "Sleep", (0.68, 0.54, 1.0)),
+        (PowerAction::Reboot, "Reboot", (1.0, 0.66, 0.14)),
+        (PowerAction::PowerOff, "Shut Down", (1.0, 0.28, 0.24)),
+    ];
+
+    let gap = 10.0;
+    let btn_y = y + 42.0;
+    let btn_h = (h - 56.0).clamp(44.0, 62.0);
+    let btn_w = ((w - pad_x * 2.0 - gap * 3.0) / 4.0).floor();
+
+    for (idx, (action, label, col)) in items.iter().enumerate() {
+        let bx = (x + pad_x + idx as f64 * (btn_w + gap)).round();
+        let rect = RectF {
+            x: bx,
+            y: btn_y,
+            w: btn_w,
+            h: btn_h,
+        };
+        hits.power_btns.push((*action, rect));
+        let hov = pointer_xy.is_some_and(|(mx, my)| rect.contains(mx, my));
+        let armed = state.power_confirm == Some(*action);
+
+        rounded_rect_path(cr, bx, btn_y, btn_w, btn_h, 16.0);
+        if armed {
+            cr.set_source_rgba(col.0, col.1, col.2, 0.34 * alpha);
+        } else if hov {
+            cr.set_source_rgba(col.0, col.1, col.2, 0.20 * alpha);
+        } else {
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.08 * alpha);
+        }
+        let _ = cr.fill();
+
+        rounded_rect_path(cr, bx + 0.5, btn_y + 0.5, btn_w - 1.0, btn_h - 1.0, 15.5);
+        if armed {
+            cr.set_source_rgba(col.0, col.1, col.2, 0.92 * alpha);
+            cr.set_line_width(1.4);
+        } else if hov {
+            cr.set_source_rgba(col.0, col.1, col.2, 0.55 * alpha);
+            cr.set_line_width(1.1);
+        } else {
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.09 * alpha);
+            cr.set_line_width(1.0);
+        }
+        let _ = cr.stroke();
+
+        // Crisp vector icon centered in upper half
+        let icx = bx + btn_w * 0.5;
+        let icy = btn_y + btn_h * 0.38;
+        let icon_col = if armed || hov {
+            (col.0, col.1, col.2, alpha)
+        } else {
+            (0.94, 0.95, 0.98, 0.92 * alpha)
+        };
+        draw_power_option_icon(cr, *action, icx, icy, icon_col);
+
+        let text = if armed { "Confirm?" } else { *label };
+        draw_pango_text(
+            cr,
+            text,
+            bx + 4.0,
+            btn_y + btn_h - 21.0,
+            btn_w - 8.0,
+            "Inter SemiBold 8.5",
+            pango::Alignment::Center,
+            if armed {
+                (1.0, 1.0, 1.0, alpha)
+            } else {
+                (0.90, 0.92, 0.96, 0.92 * alpha)
+            },
+        );
+    }
+}
+
+fn draw_power_option_icon(
+    cr: &cairo::Context,
+    action: PowerAction,
+    cx: f64,
+    cy: f64,
+    rgba: (f64, f64, f64, f64),
+) {
+    cr.save().ok();
+    cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
+    cr.set_line_width(1.7);
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_join(cairo::LineJoin::Round);
+    match action {
+        PowerAction::Lock => {
+            rounded_rect_path(cr, cx - 5.5, cy - 1.5, 11.0, 8.5, 2.5);
+            let _ = cr.stroke();
+            cr.new_sub_path();
+            cr.arc(cx, cy - 2.0, 3.6, PI, 0.0);
+            let _ = cr.stroke();
+        }
+        PowerAction::Suspend => {
+            // Crescent moon
+            cr.new_sub_path();
+            cr.arc(cx, cy, 6.2, 0.45, 5.2);
+            let _ = cr.stroke();
+            cr.new_sub_path();
+            cr.arc(cx + 2.5, cy - 1.5, 4.4, 0.8, 4.8);
+            let _ = cr.stroke();
+        }
+        PowerAction::Reboot => {
+            cr.new_sub_path();
+            cr.arc(cx, cy, 6.0, -0.5, 4.4);
+            let _ = cr.stroke();
+            cr.move_to(cx + 2.5, cy - 6.8);
+            cr.line_to(cx + 5.8, cy - 4.2);
+            cr.line_to(cx + 2.2, cy - 2.6);
+            let _ = cr.stroke();
+        }
+        PowerAction::PowerOff => {
+            cr.new_sub_path();
+            cr.arc(cx, cy + 0.5, 6.0, -1.05, 4.18);
+            let _ = cr.stroke();
+            cr.move_to(cx, cy - 7.0);
+            cr.line_to(cx, cy - 0.5);
+            let _ = cr.stroke();
+        }
+    }
+    cr.restore().ok();
 }
 
 #[allow(clippy::too_many_arguments)]

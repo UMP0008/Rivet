@@ -2,6 +2,7 @@ use rivet_core::state::ClockStyle;
 use rivet_services::audio_viz::VIZ_BANDS;
 use rivet_services::lyrics::SyncedLyrics;
 use rivet_services::osd::{OsdEvent, OsdKind};
+use rivet_services::system_controls::PowerAction;
 
 pub const WORKSPACE_HOLD_MS: u64 = 1_650;
 pub const OSD_HOLD_MS: u64 = 1_650;
@@ -182,6 +183,10 @@ pub struct IslandState {
     pub peek_open: bool,
     /// True when the user clicks the idle peek notch to expand full details & quick controls.
     pub peek_expanded: bool,
+    /// True when the user opens the Power Menu (Lock / Sleep / Reboot / Shut Down) in the notch.
+    pub power_menu_open: bool,
+    /// Pending confirmation for destructive power actions (Reboot / Shut Down).
+    pub power_confirm: Option<PowerAction>,
     /// Do Not Disturb: silently collects incoming notifications as dots without popping cards.
     pub dnd_enabled: bool,
     /// Night Light warm color temperature toggle (`hyprsunset`).
@@ -217,7 +222,8 @@ impl IslandState {
     }
 
     pub fn is_active(&self) -> bool {
-        self.has_main_activity()
+        self.power_menu_open
+            || self.has_main_activity()
             || !self.notifications.is_empty()
             || !self.collected_notifications.is_empty()
             || self.peek_open

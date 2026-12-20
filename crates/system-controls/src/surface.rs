@@ -648,8 +648,8 @@ impl SystemControlsSurface {
                             }
                         }
                         HitTarget::PowerToggle => {
-                            rt.model.power_expanded = true;
-                            rt.model.confirm_power = None;
+                            rt.emit(SystemControlCommand::OpenPowerMenu);
+                            should_close = true;
                         }
                         HitTarget::PowerCancel => {
                             rt.model.power_expanded = false;
