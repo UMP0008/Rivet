@@ -24,6 +24,9 @@ use rivet_services::media::{MediaCommand, MediaPlaybackStatus, spawn_mpris_watch
 use rivet_services::notifications::{NotificationServerStatus, spawn_notification_server};
 use rivet_services::osd::{OsdEvent, OsdKind, spawn_osd_watchers};
 use rivet_services::power::{PowerEvent, spawn_upower_watcher};
+use rivet_services::recorder::{
+    RecordingCommand, RecordingEvent, RecordingKind, format_duration, spawn_recorder_worker,
+};
 use rivet_services::system_controls::{
     PowerAction, SystemControlCommand, spawn_system_controls_worker,
 };
@@ -54,6 +57,7 @@ struct ShellState {
     touch_ripple: TouchRippleOverlay,
     osk: OnScreenKeyboard,
     overview_cmd_tx: tokio::sync::mpsc::Sender<OverviewAction>,
+    recorder_cmd_tx: tokio::sync::mpsc::Sender<RecordingCommand>,
 }
 
 thread_local! {
@@ -317,6 +321,22 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 shell.lock_screen.lock();
                 IpcResponse::Ok
             }
+            IpcRequest::ToggleScreenRecord { region, with_audio } => {
+                let _ = shell
+                    .recorder_cmd_tx
+                    .try_send(RecordingCommand::ToggleScreen { region, with_audio });
+                IpcResponse::Ok
+            }
+            IpcRequest::ToggleVoiceRecord => {
+                let _ = shell
+                    .recorder_cmd_tx
+                    .try_send(RecordingCommand::ToggleVoice);
+                IpcResponse::Ok
+            }
+            IpcRequest::StopRecording => {
+                let _ = shell.recorder_cmd_tx.try_send(RecordingCommand::Stop);
+                IpcResponse::Ok
+            }
             IpcRequest::SetWallpaper { path } => {
                 let p = std::path::Path::new(&path);
                 if !p.is_file() {
@@ -386,6 +406,7 @@ fn start_background_services(
     mut dock_action_rx: tokio::sync::mpsc::Receiver<DockAction>,
     ctrl_cmd_rx: tokio::sync::mpsc::Receiver<SystemControlCommand>,
     mut overview_cmd_rx: tokio::sync::mpsc::Receiver<OverviewAction>,
+    recorder_cmd_rx: tokio::sync::mpsc::Receiver<RecordingCommand>,
 ) {
     let socket_path = default_socket_path();
     std::thread::spawn(move || {
@@ -421,6 +442,73 @@ fn start_background_services(
 
             // 1. Hyprland compositor event stream (.socket2.sock) -> Workspace switching, Dock & Overview.
             let hypr_backend = HyprlandBackend::from_env();
+
+            // Screen & Voice Recorder worker -> Dynamic Island live timer/waveform + System Controls state.
+            let (rec_ev_tx, mut rec_ev_rx) = tokio::sync::mpsc::channel(32);
+            spawn_recorder_worker(recorder_cmd_rx, rec_ev_tx);
+            tokio::spawn(async move {
+                while let Some(ev) = rec_ev_rx.recv().await {
+                    glib::MainContext::default().invoke(move || match ev {
+                        RecordingEvent::Started {
+                            kind,
+                            audio_enabled,
+                            ..
+                        } => {
+                            let is_screen =
+                                matches!(kind, RecordingKind::Screen | RecordingKind::ScreenRegion);
+                            let is_voice = kind == RecordingKind::Voice;
+                            with_island(|island| island.on_recording_started(kind, audio_enabled));
+                            with_controls(|c| c.set_recording_state(is_screen, is_voice));
+                        }
+                        RecordingEvent::Tick {
+                            kind,
+                            elapsed_secs,
+                            level,
+                        } => {
+                            with_island(|island| {
+                                island.on_recording_tick(kind, elapsed_secs, level);
+                            });
+                        }
+                        RecordingEvent::Stopped {
+                            kind,
+                            path,
+                            duration_secs,
+                        } => {
+                            let name = path
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("recording");
+                            let dur = format_duration(duration_secs);
+                            let title = match kind {
+                                RecordingKind::Voice => "Voice Memo Saved",
+                                _ => "Screen Recording Saved",
+                            };
+                            with_island(|island| {
+                                island.on_recording_stopped();
+                                island.on_notification(
+                                    "Rivet Recorder".into(),
+                                    "Rivet Recorder".into(),
+                                    title.into(),
+                                    format!("{name} ({dur})"),
+                                );
+                            });
+                            with_controls(|c| c.set_recording_state(false, false));
+                        }
+                        RecordingEvent::Error(msg) => {
+                            with_island(|island| {
+                                island.on_recording_stopped();
+                                island.on_notification(
+                                    "Rivet Recorder".into(),
+                                    "Rivet Recorder".into(),
+                                    "Recording Error".into(),
+                                    msg,
+                                );
+                            });
+                            with_controls(|c| c.set_recording_state(false, false));
+                        }
+                    });
+                }
+            });
 
             // Touchscreen evdev monitor -> live touch-point ripple overlay + multi-finger/edge gestures.
             let mut touch_rx = spawn_touch_monitor();
@@ -1064,6 +1152,11 @@ fn main() -> glib::ExitCode {
         );
 
         let (overview_cmd_tx, overview_cmd_rx) = tokio::sync::mpsc::channel(16);
+        let (recorder_cmd_tx, recorder_cmd_rx) = tokio::sync::mpsc::channel(16);
+        let rec_tx_for_island = recorder_cmd_tx.clone();
+        dynamic_island.set_stop_recording_handler(move || {
+            let _ = rec_tx_for_island.try_send(RecordingCommand::Stop);
+        });
         let finder_for_ov = app_finder.clone();
         let ov_tx_cb = overview_cmd_tx.clone();
         overview.set_action_handler(move |action| {
@@ -1132,6 +1225,27 @@ fn main() -> glib::ExitCode {
             }
             if matches!(cmd, SystemControlCommand::Power(PowerAction::Lock)) {
                 lock_for_ctrl.lock();
+                return;
+            }
+            if matches!(cmd, SystemControlCommand::ToggleScreenRecord) {
+                SHELL.with(|cell| {
+                    if let Some(shell) = cell.borrow().as_ref() {
+                        let _ = shell.recorder_cmd_tx.try_send(RecordingCommand::ToggleScreen {
+                            region: false,
+                            with_audio: true,
+                        });
+                    }
+                });
+                return;
+            }
+            if matches!(cmd, SystemControlCommand::ToggleVoiceRecord) {
+                SHELL.with(|cell| {
+                    if let Some(shell) = cell.borrow().as_ref() {
+                        let _ = shell
+                            .recorder_cmd_tx
+                            .try_send(RecordingCommand::ToggleVoice);
+                    }
+                });
                 return;
             }
             let _ = ctrl_tx_for_ctrl.try_send(cmd);
@@ -1235,6 +1349,7 @@ fn main() -> glib::ExitCode {
                 touch_ripple,
                 osk,
                 overview_cmd_tx,
+                recorder_cmd_tx,
             });
         });
 
@@ -1244,6 +1359,7 @@ fn main() -> glib::ExitCode {
             dock_action_rx,
             ctrl_cmd_rx,
             overview_cmd_rx,
+            recorder_cmd_rx,
         );
     });
 

@@ -540,6 +540,9 @@ fn target_notch_size(state: &IslandState) -> (f64, f64) {
         if let Some(ref osd) = state.osd {
             total_w += integrated_osd_width(osd.kind);
         }
+        if state.recording.is_some() {
+            total_w += 148.0;
+        }
         total_w += dots_w;
 
         if let Some(ref media) = state.persistent_media
@@ -553,6 +556,10 @@ fn target_notch_size(state: &IslandState) -> (f64, f64) {
     }
 
     // Single-slot standalone modes
+    if state.recording.is_some() {
+        return (236.0 + dots_w, 46.0);
+    }
+
     if let Some(ref media) = state.persistent_media {
         if state.is_expanded_detail() {
             let has_lyrics = media.lyrics.as_ref().is_some_and(|l| !l.is_empty());

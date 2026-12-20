@@ -9,6 +9,7 @@ pub mod media;
 pub mod notifications;
 pub mod osd;
 pub mod power;
+pub mod recorder;
 pub mod sysmon;
 pub mod system_controls;
 pub mod theme_sync;

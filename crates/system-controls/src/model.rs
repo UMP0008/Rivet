@@ -81,6 +81,8 @@ pub struct ControlsModel {
     pub caffeine: bool,
     pub dnd: bool,
     pub tablet_mode: bool,
+    pub screen_recording: bool,
+    pub voice_recording: bool,
     pub brightness_percent: u8,
     pub battery_percent: u8,
     pub battery_charging: bool,
@@ -114,6 +116,8 @@ impl Default for ControlsModel {
             caffeine: false,
             dnd: false,
             tablet_mode: false,
+            screen_recording: false,
+            voice_recording: false,
             brightness_percent: 70,
             battery_percent: 100,
             battery_charging: false,
@@ -240,6 +244,8 @@ impl ControlsModel {
             ControlTileId::Caffeine => self.caffeine,
             ControlTileId::DoNotDisturb => self.dnd,
             ControlTileId::TabletMode => self.tablet_mode,
+            ControlTileId::ScreenRecord => self.screen_recording,
+            ControlTileId::VoiceRecord => self.voice_recording,
             ControlTileId::Screenshot
             | ControlTileId::Wallpapers
             | ControlTileId::VolumeSlider
@@ -261,6 +267,8 @@ impl ControlsModel {
             ControlTileId::DoNotDisturb => "DND",
             ControlTileId::TabletMode => "Tablet",
             ControlTileId::Screenshot => "Capture",
+            ControlTileId::ScreenRecord => "Screen Rec",
+            ControlTileId::VoiceRecord => "Voice Memo",
             ControlTileId::Wallpapers => "Wallpaper",
             ControlTileId::VolumeSlider => "Volume",
             ControlTileId::BrightnessSlider => "Brightness",
@@ -341,6 +349,20 @@ impl ControlsModel {
                 }
             }
             ControlTileId::Screenshot => "Region".into(),
+            ControlTileId::ScreenRecord => {
+                if self.screen_recording {
+                    "Recording".into()
+                } else {
+                    "MP4".into()
+                }
+            }
+            ControlTileId::VoiceRecord => {
+                if self.voice_recording {
+                    "Recording".into()
+                } else {
+                    "WAV".into()
+                }
+            }
             ControlTileId::Wallpapers => "Switch".into(),
             ControlTileId::VolumeSlider => {
                 if self.volume_muted {

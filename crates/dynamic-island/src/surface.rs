@@ -18,6 +18,7 @@ use rivet_services::audio_viz::VIZ_BANDS;
 use rivet_services::lyrics::SyncedLyrics;
 use rivet_services::media::MediaCommand;
 use rivet_services::osd::{HubCommand, OsdEvent, OsdKind};
+use rivet_services::recorder::{RecordingKind, format_duration};
 use rivet_services::sysmon::{SysResourceSampler, SysResourceSnapshot};
 use rivet_services::system_controls::PowerAction;
 use rivet_services::weather::{WeatherKind, WeatherSnapshot};
@@ -64,6 +65,7 @@ struct HitRegions {
     hub_apps_btn: Option<RectF>,
     power_btns: Vec<(PowerAction, RectF)>,
     power_close_btn: Option<RectF>,
+    recording_stop_btn: Option<RectF>,
 }
 
 impl HitRegions {
@@ -85,6 +87,7 @@ impl HitRegions {
             || self.hub_peek_toggle.is_some_and(|r| r.contains(x, y))
             || self.power_close_btn.is_some_and(|r| r.contains(x, y))
             || self.power_btns.iter().any(|(_, r)| r.contains(x, y))
+            || self.recording_stop_btn.is_some_and(|r| r.contains(x, y))
     }
 }
 
@@ -92,6 +95,7 @@ type MediaCmdCallback = Rc<dyn Fn(MediaCommand)>;
 type HubCmdCallback = Rc<dyn Fn(HubCommand)>;
 type ClockStyleCallback = Rc<dyn Fn(ClockStyle)>;
 type PowerActionCallback = Rc<dyn Fn(PowerAction)>;
+type StopRecordingCallback = Rc<dyn Fn()>;
 
 struct IslandRuntime {
     epoch: Instant,
@@ -112,6 +116,7 @@ struct IslandRuntime {
     on_hub_cmd: Option<HubCmdCallback>,
     on_clock_style: Option<ClockStyleCallback>,
     on_power_action: Option<PowerActionCallback>,
+    on_stop_recording: Option<StopRecordingCallback>,
 }
 
 impl IslandRuntime {
@@ -179,6 +184,7 @@ impl DynamicIslandSurface {
             on_hub_cmd: None,
             on_clock_style: None,
             on_power_action: None,
+            on_stop_recording: None,
         }));
 
         let rt_draw = runtime.clone();
@@ -319,12 +325,17 @@ impl DynamicIslandSurface {
                 let mut media_action: Option<(MediaCmdCallback, MediaCommand)> = None;
                 let mut hub_action: Option<(HubCmdCallback, HubCommand)> = None;
                 let mut power_action: Option<(PowerActionCallback, PowerAction)> = None;
+                let mut stop_rec_action: Option<StopRecordingCallback> = None;
                 {
                     let mut rt = handle.runtime.borrow_mut();
                     let now_ms = rt.now_ms();
 
-                    // 0. Notch Power Menu buttons (Lock / Sleep / Reboot / Shut Down)
-                    if rt.state.power_menu_open {
+                    // 0a. Active Recording Stop button in notch
+                    if rt.hits.recording_stop_btn.is_some_and(|r| r.contains(x, y)) {
+                        stop_rec_action = rt.on_stop_recording.clone();
+                    }
+                    // 0b. Notch Power Menu buttons (Lock / Sleep / Reboot / Shut Down)
+                    else if rt.state.power_menu_open {
                         if rt.hits.power_close_btn.is_some_and(|r| r.contains(x, y)) {
                             rt.state.power_menu_open = false;
                             rt.state.power_confirm = None;
@@ -499,6 +510,9 @@ impl DynamicIslandSurface {
                 if let Some((cb, act)) = power_action {
                     cb(act);
                 }
+                if let Some(cb) = stop_rec_action {
+                    cb();
+                }
                 handle.wake();
             });
         }
@@ -535,6 +549,31 @@ impl DynamicIslandSurface {
 
     pub fn set_power_action_handler(&self, handler: impl Fn(PowerAction) + 'static) {
         self.runtime.borrow_mut().on_power_action = Some(Rc::new(handler));
+    }
+
+    pub fn set_stop_recording_handler(&self, handler: impl Fn() + 'static) {
+        self.runtime.borrow_mut().on_stop_recording = Some(Rc::new(handler));
+    }
+
+    pub fn on_recording_started(&self, kind: RecordingKind, audio_enabled: bool) {
+        self.runtime
+            .borrow_mut()
+            .state
+            .set_recording(kind, audio_enabled);
+        self.wake();
+    }
+
+    pub fn on_recording_tick(&self, kind: RecordingKind, elapsed_secs: u64, level: f64) {
+        self.runtime
+            .borrow_mut()
+            .state
+            .update_recording_tick(kind, elapsed_secs, level);
+        self.wake();
+    }
+
+    pub fn on_recording_stopped(&self) {
+        self.runtime.borrow_mut().state.clear_recording();
+        self.wake();
     }
 
     /// Expands the top-center notch into the interactive AMOLED Power Menu.
@@ -961,6 +1000,20 @@ fn draw_notch_and_stack(
                 content_alpha,
                 pointer_xy,
                 cache,
+                hits,
+            );
+        } else if let Some(ref rec) = state.recording {
+            draw_recording_content(
+                cr,
+                notch_x,
+                0.0,
+                notch_w - dots_reserved_w,
+                notch_h,
+                rec.kind,
+                rec.elapsed_secs,
+                rec.level,
+                content_alpha,
+                pointer_xy,
                 hits,
             );
         } else if let Some(ref media) = state.persistent_media {
@@ -1445,23 +1498,50 @@ fn draw_integrated_notch_slots(
         .as_ref()
         .map(|o| integrated_osd_width(o.kind))
         .unwrap_or(0.0);
-    let want_media = if state.persistent_media.is_some() {
-        (avail_w - want_ws - want_charge - want_osd).max(160.0)
+    let want_rec = if state.recording.is_some() {
+        148.0
     } else {
         0.0
     };
-    let want_sum = (want_ws + want_media + want_charge + want_osd).max(1.0);
+    let want_media = if state.persistent_media.is_some() {
+        (avail_w - want_ws - want_charge - want_osd - want_rec).max(160.0)
+    } else {
+        0.0
+    };
+    let want_sum = (want_ws + want_media + want_charge + want_osd + want_rec).max(1.0);
     let scale = (avail_w / want_sum).min(1.0);
 
     let ws_w = want_ws * scale;
     let media_w = want_media * scale;
     let charge_w = want_charge * scale;
     let osd_w = want_osd * scale;
+    let rec_w = want_rec * scale;
 
     let mut cur_x = x;
     let mut drew_any = false;
 
+    if let Some(ref rec) = state.recording {
+        draw_recording_content(
+            cr,
+            cur_x,
+            y,
+            rec_w,
+            row_h,
+            rec.kind,
+            rec.elapsed_secs,
+            rec.level,
+            alpha,
+            pointer_xy,
+            hits,
+        );
+        cur_x += rec_w;
+        drew_any = true;
+    }
+
     if let Some(ref ws) = state.workspace {
+        if drew_any {
+            draw_slot_divider(cr, cur_x, y, row_h, alpha);
+        }
         let a = alpha * frame.ws_presence.max(0.15);
         draw_compact_workspace_slot(cr, cur_x, y, ws_w, row_h, ws.id, &ws.name, a);
         cur_x += ws_w;
@@ -3679,4 +3759,104 @@ fn draw_dnd_osd_icon(cr: &cairo::Context, cx: f64, cy: f64, active: bool, alpha:
     cr.line_to(cx + 3.2, cy);
     let _ = cr.stroke();
     cr.restore().ok();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_recording_content(
+    cr: &cairo::Context,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    kind: RecordingKind,
+    elapsed_secs: u64,
+    level: f64,
+    alpha: f64,
+    pointer_xy: Option<(f64, f64)>,
+    hits: &mut HitRegions,
+) {
+    if alpha < 0.03 || w < 60.0 {
+        return;
+    }
+    let cy = y + h * 0.5;
+    let pulse = 0.55 + 0.45 * level.clamp(0.0, 1.0);
+
+    // Pulsing coral-red REC dot on the left
+    let dot_x = x + 18.0;
+    cr.set_source_rgba(1.0, 0.271, 0.227, 0.24 * pulse * alpha);
+    cr.arc(dot_x, cy, 8.5, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+    cr.set_source_rgba(1.0, 0.271, 0.227, (0.72 + 0.28 * pulse) * alpha);
+    cr.arc(dot_x, cy, 4.4, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+
+    // Mini animated waveform bars for Voice or crisp REC label for Screen/Region
+    let mut text_x = dot_x + 12.0;
+    if kind == RecordingKind::Voice {
+        let bar_offsets = [0.65, 1.0, 0.80, 0.55];
+        for (i, mult) in bar_offsets.iter().enumerate() {
+            let bh = (4.0 + 11.0 * level * mult).clamp(3.0, 16.0);
+            let bx = text_x + i as f64 * 4.5;
+            rounded_rect_path(cr, bx, cy - bh * 0.5, 2.6, bh, 1.3);
+            cr.set_source_rgba(1.0, 0.36, 0.32, 0.90 * alpha);
+            let _ = cr.fill();
+        }
+        text_x += 22.0;
+    } else if w >= 180.0 {
+        let tag = kind.label();
+        draw_pango_text(
+            cr,
+            tag,
+            text_x,
+            cy - 7.5,
+            54.0,
+            "Inter SemiBold 11px",
+            pango::Alignment::Left,
+            (0.92, 0.92, 0.96, 0.86 * alpha),
+        );
+        text_x += 48.0;
+    }
+
+    // Live MM:SS timer
+    let timer = format_duration(elapsed_secs);
+    let stop_sz = 24.0;
+    let stop_x = x + w - stop_sz - 12.0;
+    let stop_y = cy - stop_sz * 0.5;
+    let timer_w = (stop_x - text_x - 6.0).max(36.0);
+    draw_pango_text(
+        cr,
+        &timer,
+        text_x,
+        cy - 8.5,
+        timer_w,
+        "Inter Bold 13px",
+        pango::Alignment::Left,
+        (1.0, 0.97, 0.97, 0.98 * alpha),
+    );
+
+    // Clickable red Stop button (■)
+    let stop_rect = RectF {
+        x: stop_x,
+        y: stop_y,
+        w: stop_sz,
+        h: stop_sz,
+    };
+    let hovered = pointer_xy.is_some_and(|(px, py)| stop_rect.contains(px, py));
+    hits.recording_stop_btn = Some(stop_rect);
+    rounded_rect_path(cr, stop_x, stop_y, stop_sz, stop_sz, 8.0);
+    cr.set_source_rgba(
+        1.0,
+        0.271,
+        0.227,
+        (if hovered { 0.95 } else { 0.28 }) * alpha,
+    );
+    let _ = cr.fill();
+    rounded_rect_path(cr, stop_x + 7.5, stop_y + 7.5, 9.0, 9.0, 2.0);
+    cr.set_source_rgba(
+        1.0,
+        if hovered { 1.0 } else { 0.36 },
+        if hovered { 1.0 } else { 0.32 },
+        0.96 * alpha,
+    );
+    let _ = cr.fill();
 }

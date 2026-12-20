@@ -87,6 +87,8 @@ pub enum SystemControlCommand {
     ToggleMicMute,
     CyclePowerProfile,
     TakeScreenshot,
+    ToggleScreenRecord,
+    ToggleVoiceRecord,
     OpenWallpapers,
     OpenPowerMenu,
     OpenSettings,
@@ -228,6 +230,7 @@ async fn execute_single_cmd(
         SystemControlCommand::TakeScreenshot => {
             spawn_screenshot();
         }
+        SystemControlCommand::ToggleScreenRecord | SystemControlCommand::ToggleVoiceRecord => {}
         SystemControlCommand::OpenWallpapers
         | SystemControlCommand::OpenPowerMenu
         | SystemControlCommand::OpenSettings

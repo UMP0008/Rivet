@@ -47,6 +47,12 @@ pub enum IpcRequest {
     SetWallpaper {
         path: String,
     },
+    ToggleScreenRecord {
+        region: bool,
+        with_audio: bool,
+    },
+    ToggleVoiceRecord,
+    StopRecording,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -621,6 +621,14 @@ impl SystemControlsSurface {
                                     rt.emit(SystemControlCommand::TakeScreenshot);
                                     should_close = true;
                                 }
+                                ControlTileId::ScreenRecord => {
+                                    rt.emit(SystemControlCommand::ToggleScreenRecord);
+                                    should_close = true;
+                                }
+                                ControlTileId::VoiceRecord => {
+                                    rt.emit(SystemControlCommand::ToggleVoiceRecord);
+                                    should_close = true;
+                                }
                                 ControlTileId::Wallpapers => {
                                     open_wallpapers_after_close = true;
                                     should_close = true;
@@ -958,6 +966,15 @@ impl SystemControlsSurface {
 
     pub fn set_osd_handler(&self, handler: impl Fn(OsdEvent) + 'static) {
         self.runtime.borrow_mut().on_osd = Some(Rc::new(handler));
+    }
+
+    pub fn set_recording_state(&self, screen: bool, voice: bool) {
+        let mut rt = self.runtime.borrow_mut();
+        rt.model.screen_recording = screen;
+        rt.model.voice_recording = voice;
+        if self.window.is_visible() {
+            self.area.queue_draw();
+        }
     }
 
     pub fn set_accent_rgb(&self, rgb: [u8; 3]) {
@@ -2415,11 +2432,25 @@ fn draw_tile_icon(
         ControlTileId::DoNotDisturb => draw_dnd_icon(cr, cx, cy, rgba),
         ControlTileId::TabletMode => draw_tablet_icon(cr, cx, cy, rgba),
         ControlTileId::Screenshot => draw_camera_icon(cr, cx, cy, rgba),
+        ControlTileId::ScreenRecord => draw_record_icon(cr, cx, cy, rgba),
+        ControlTileId::VoiceRecord => draw_mic_icon(cr, cx, cy, rgba),
         ControlTileId::Wallpapers => draw_wallpaper_icon(cr, cx, cy, rgba),
         ControlTileId::VolumeSlider => draw_speaker_icon(cr, cx, cy, false, rgba),
         ControlTileId::BrightnessSlider => draw_sun_icon(cr, cx, cy, rgba),
         ControlTileId::NightLightSlider => draw_night_light_icon(cr, cx, cy, rgba),
     }
+}
+
+fn draw_record_icon(cr: &cairo::Context, cx: f64, cy: f64, rgba: (f64, f64, f64, f64)) {
+    cr.save().ok();
+    cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
+    cr.set_line_width(1.7);
+    cr.arc(cx, cy, 7.6, 0.0, 2.0 * PI);
+    let _ = cr.stroke();
+    cr.set_source_rgba(1.0, 0.271, 0.227, rgba.3);
+    cr.arc(cx, cy, 3.8, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+    cr.restore().ok();
 }
 
 fn draw_tablet_icon(cr: &cairo::Context, cx: f64, cy: f64, rgba: (f64, f64, f64, f64)) {

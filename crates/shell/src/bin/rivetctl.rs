@@ -81,6 +81,20 @@ pub fn parse_cli_args(args: &[&str]) -> Result<IpcRequest, String> {
         ["wallpaper", "set", path] => Ok(IpcRequest::SetWallpaper {
             path: (*path).into(),
         }),
+        ["record", "screen"] => Ok(IpcRequest::ToggleScreenRecord {
+            region: false,
+            with_audio: true,
+        }),
+        ["record", "screen", "--region"] => Ok(IpcRequest::ToggleScreenRecord {
+            region: true,
+            with_audio: true,
+        }),
+        ["record", "screen", "--no-audio"] => Ok(IpcRequest::ToggleScreenRecord {
+            region: false,
+            with_audio: false,
+        }),
+        ["record", "voice"] => Ok(IpcRequest::ToggleVoiceRecord),
+        ["record", "stop"] => Ok(IpcRequest::StopRecording),
         _ => Err(
             "usage: rivetctl <ping|status|close-all|reload|lock|wallpaper set <path>|toggle <region>|open <region>|close <region>|notify <summary> [body]|island <charge <pct>|workspace <id> [name]|media <title> <artist>|clear>>"
                 .into(),

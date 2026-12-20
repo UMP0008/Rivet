@@ -2,6 +2,7 @@ use rivet_core::state::ClockStyle;
 use rivet_services::audio_viz::VIZ_BANDS;
 use rivet_services::lyrics::SyncedLyrics;
 use rivet_services::osd::{OsdEvent, OsdKind};
+use rivet_services::recorder::RecordingKind;
 use rivet_services::system_controls::PowerAction;
 use rivet_services::weather::WeatherSnapshot;
 
@@ -97,6 +98,14 @@ pub struct ChargingSlot {
     pub wave_until_ms: u64,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecordingSlot {
+    pub kind: RecordingKind,
+    pub elapsed_secs: u64,
+    pub audio_enabled: bool,
+    pub level: f64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OsdSlot {
     pub kind: OsdKind,
@@ -177,6 +186,7 @@ pub struct IslandState {
     pub workspace: Option<WorkspaceSlot>,
     pub charging: Option<ChargingSlot>,
     pub osd: Option<OsdSlot>,
+    pub recording: Option<RecordingSlot>,
     pub notifications: Vec<NotificationToast>,
     pub collected_notifications: Vec<CollectedNotification>,
     /// True when the user hovers the top-middle screen edge while idle to peek at
@@ -218,6 +228,35 @@ impl IslandState {
             + usize::from(self.workspace.is_some())
             + usize::from(self.charging.is_some())
             + usize::from(self.osd.is_some())
+            + usize::from(self.recording.is_some())
+    }
+
+    pub fn set_recording(&mut self, kind: RecordingKind, audio_enabled: bool) {
+        self.recording = Some(RecordingSlot {
+            kind,
+            elapsed_secs: 0,
+            audio_enabled,
+            level: 0.5,
+        });
+    }
+
+    pub fn update_recording_tick(&mut self, kind: RecordingKind, elapsed_secs: u64, level: f64) {
+        if let Some(ref mut slot) = self.recording {
+            slot.kind = kind;
+            slot.elapsed_secs = elapsed_secs;
+            slot.level = level.clamp(0.0, 1.0);
+        } else {
+            self.recording = Some(RecordingSlot {
+                kind,
+                elapsed_secs,
+                audio_enabled: true,
+                level: level.clamp(0.0, 1.0),
+            });
+        }
+    }
+
+    pub fn clear_recording(&mut self) {
+        self.recording = None;
     }
 
     pub fn has_main_activity(&self) -> bool {
