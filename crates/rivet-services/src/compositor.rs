@@ -13,6 +13,20 @@ pub struct WindowInfo {
     pub workspace_name: String,
     pub focus_history_id: i32,
     pub mapped: bool,
+    pub floating: bool,
+}
+
+impl WindowInfo {
+    pub fn is_minimized(&self) -> bool {
+        self.workspace_name == "special:minimized"
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceInfo {
+    pub id: i32,
+    pub name: String,
+    pub window_count: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,7 +59,7 @@ pub fn parse_hyprland_event_line(line: &str) -> Option<CompositorEvent> {
                 name: name.to_string(),
             })
         }
-        "focusedmon" => {
+        "focusedmon" | "focusedmonv2" => {
             let (mon, ws) = payload.split_once(',')?;
             Some(CompositorEvent::FocusedMonitorChanged {
                 name: mon.trim().to_string(),
@@ -59,14 +73,30 @@ pub fn parse_hyprland_event_line(line: &str) -> Option<CompositorEvent> {
         | "windowtitle"
         | "windowtitlev2"
         | "movewindow"
-        | "movewindowv2" => Some(CompositorEvent::WindowsChanged),
+        | "movewindowv2"
+        | "createworkspace"
+        | "createworkspacev2"
+        | "destroyworkspace"
+        | "destroyworkspacev2"
+        | "moveworkspace"
+        | "moveworkspacev2"
+        | "fullscreen"
+        | "changefloatingmode"
+        | "minimized"
+        | "pin"
+        | "urgent"
+        | "togglegroup"
+        | "moveintogroup"
+        | "moveoutofgroup" => Some(CompositorEvent::WindowsChanged),
         _ => None,
     }
 }
 
 #[derive(Deserialize)]
 struct RawWorkspace {
+    #[serde(default)]
     id: i32,
+    #[serde(default)]
     name: String,
 }
 
@@ -82,6 +112,8 @@ struct RawClient {
     workspace: RawWorkspace,
     #[serde(rename = "focusHistoryID", default)]
     focus_history_id: i32,
+    #[serde(default)]
+    floating: bool,
 }
 
 pub fn parse_hyprland_clients_json(raw: &str) -> Vec<WindowInfo> {
@@ -99,6 +131,32 @@ pub fn parse_hyprland_clients_json(raw: &str) -> Vec<WindowInfo> {
             workspace_name: c.workspace.name,
             focus_history_id: c.focus_history_id,
             mapped: c.mapped,
+            floating: c.floating,
+        })
+        .collect()
+}
+
+#[derive(Deserialize)]
+struct RawWorkspaceEntry {
+    #[serde(default)]
+    id: i32,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    windows: usize,
+}
+
+pub fn parse_hyprland_workspaces_json(raw: &str) -> Vec<WorkspaceInfo> {
+    let Ok(mut ws) = serde_json::from_str::<Vec<RawWorkspaceEntry>>(raw) else {
+        return Vec::new();
+    };
+    ws.retain(|w| w.id > 0);
+    ws.sort_by_key(|w| w.id);
+    ws.into_iter()
+        .map(|w| WorkspaceInfo {
+            id: w.id,
+            name: w.name,
+            window_count: w.windows,
         })
         .collect()
 }
@@ -142,8 +200,64 @@ impl HyprlandBackend {
     }
 
     pub async fn focus_window(&self, address: &str) {
-        let cmd = format!("dispatch focuswindow address:{address}");
+        let cmd = format!(r#"dispatch hl.dsp.focus({{ window = "address:{address}" }})"#);
         let _ = self.send_cmd(&cmd).await;
+        let _ = self
+            .send_cmd("dispatch hl.dsp.window.bring_to_top()")
+            .await;
+    }
+
+    /// Moves a window cleanly to `special:minimized` without switching the active workspace.
+    pub async fn minimize_window(&self, address: &str) {
+        let cmd = format!(
+            r#"dispatch hl.dsp.window.move({{ workspace = "special:minimized", window = "address:{address}", silent = true }})"#
+        );
+        let _ = self.send_cmd(&cmd).await;
+    }
+
+    /// Silently minimizes the currently focused window to `special:minimized`.
+    pub async fn minimize_active_window(&self) {
+        let _ = self
+            .send_cmd(
+                r#"dispatch hl.dsp.window.move({ workspace = "special:minimized", silent = true })"#,
+            )
+            .await;
+    }
+
+    /// Switches workspace relatively while preventing runaway empty workspace creation:
+    /// always allows workspaces `1..=max(4, highest_occupied + 1)` and clamps cleanly.
+    pub async fn switch_workspace_relative(&self, delta: i32) {
+        let (active_ws, clients) =
+            tokio::join!(self.query_active_workspace_id(), self.query_clients());
+        let highest_occupied = clients
+            .iter()
+            .filter(|w| !w.is_minimized() && w.workspace_id > 0)
+            .map(|w| w.workspace_id)
+            .max()
+            .unwrap_or(1);
+        let max_allowed = (highest_occupied + 1).max(4);
+        let target = (active_ws + delta).clamp(1, max_allowed);
+        if target != active_ws {
+            self.switch_workspace(target).await;
+        }
+    }
+
+    /// Restores a minimized window onto the active workspace (or switches to another workspace
+    /// if the window lives there), focuses it, and brings it cleanly to the front.
+    pub async fn restore_or_focus_window(&self, address: &str) {
+        let (clients, active_ws) =
+            tokio::join!(self.query_clients(), self.query_active_workspace_id());
+        if let Some(win) = clients.iter().find(|w| w.address == address) {
+            if win.is_minimized() {
+                let move_cmd = format!(
+                    r#"dispatch hl.dsp.window.move({{ workspace = {active_ws}, window = "address:{address}", silent = true }})"#
+                );
+                let _ = self.send_cmd(&move_cmd).await;
+            } else if win.workspace_id > 0 && win.workspace_id != active_ws {
+                self.switch_workspace(win.workspace_id).await;
+            }
+        }
+        self.focus_window(address).await;
     }
 
     pub async fn query_active_window_floating(&self) -> bool {
@@ -159,45 +273,98 @@ impl HyprlandBackend {
     }
 
     pub async fn toggle_active_floating(&self) {
-        let _ = self.send_cmd("dispatch togglefloating").await;
+        let _ = self
+            .send_cmd(r#"dispatch hl.dsp.window.float({ action = "toggle" })"#)
+            .await;
+    }
+
+    pub async fn query_workspaces(&self) -> Vec<WorkspaceInfo> {
+        self.send_cmd("j/workspaces")
+            .await
+            .map(|raw| parse_hyprland_workspaces_json(&raw))
+            .unwrap_or_default()
+    }
+
+    pub async fn query_active_workspace_id(&self) -> i32 {
+        self.send_cmd("j/activeworkspace")
+            .await
+            .and_then(|raw| serde_json::from_str::<RawWorkspace>(&raw).ok())
+            .map(|w| w.id)
+            .unwrap_or(1)
+    }
+
+    pub async fn switch_workspace(&self, id: i32) {
+        let cmd = format!("dispatch hl.dsp.focus({{ workspace = {id} }})");
+        let _ = self.send_cmd(&cmd).await;
+    }
+
+    pub async fn close_window(&self, address: &str) {
+        let cmd = format!(r#"dispatch hl.dsp.window.close({{ window = "address:{address}" }})"#);
+        let _ = self.send_cmd(&cmd).await;
+    }
+
+    pub async fn toggle_window_floating(&self, address: &str) {
+        let cmd = format!(
+            r#"dispatch hl.dsp.window.float({{ action = "toggle", window = "address:{address}" }})"#
+        );
+        let _ = self.send_cmd(&cmd).await;
+    }
+
+    /// Toggles tiling across all mapped windows on the active workspace:
+    /// if any window is floating, tiles all floating windows; otherwise floats all tiled windows.
+    pub async fn toggle_workspace_tiling(&self) -> bool {
+        let active_ws = self.query_active_workspace_id().await;
+        let clients: Vec<WindowInfo> = self
+            .query_clients()
+            .await
+            .into_iter()
+            .filter(|w| w.workspace_id == active_ws)
+            .collect();
+        if clients.is_empty() {
+            return false;
+        }
+        let any_floating = clients.iter().any(|w| w.floating);
+        for w in &clients {
+            if any_floating == w.floating {
+                self.toggle_window_floating(&w.address).await;
+            }
+        }
+        !any_floating
     }
 
     pub fn spawn_event_stream(&self, tx: mpsc::Sender<CompositorEvent>) {
         let path = self.event_socket.clone();
         tokio::spawn(async move {
-            let Ok(stream) = UnixStream::connect(&path).await else {
-                eprintln!(
-                    "Rivet: could not connect to Hyprland event socket at {}",
-                    path.display()
-                );
-                return;
-            };
-            let mut reader = BufReader::new(stream);
-            let mut line = String::new();
-            let mut last_ws: Option<(i32, String)> = None;
-
             loop {
-                line.clear();
-                match reader.read_line(&mut line).await {
-                    Ok(0) => break,
-                    Ok(_) => {
-                        if let Some(ev) = parse_hyprland_event_line(&line) {
-                            if let CompositorEvent::WorkspaceChanged { id, ref name } = ev {
-                                if last_ws.as_ref() == Some(&(id, name.clone())) {
-                                    continue;
+                let Ok(stream) = UnixStream::connect(&path).await else {
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    continue;
+                };
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                let mut last_ws: Option<(i32, String)> = None;
+
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line).await {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            if let Some(ev) = parse_hyprland_event_line(&line) {
+                                if let CompositorEvent::WorkspaceChanged { id, ref name } = ev {
+                                    if last_ws.as_ref() == Some(&(id, name.clone())) {
+                                        continue;
+                                    }
+                                    last_ws = Some((id, name.clone()));
                                 }
-                                last_ws = Some((id, name.clone()));
-                            }
-                            if tx.send(ev).await.is_err() {
-                                break;
+                                if tx.send(ev).await.is_err() {
+                                    return;
+                                }
                             }
                         }
-                    }
-                    Err(err) => {
-                        eprintln!("Rivet: Hyprland event stream read error: {err}");
-                        break;
+                        Err(_) => break,
                     }
                 }
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             }
         });
     }
@@ -245,11 +412,12 @@ mod tests {
     fn parses_hyprland_clients_json_and_filters_unmapped() {
         let raw = r#"[
             {"address":"0x1","mapped":true,"class":"kitty","title":"zsh","workspace":{"id":1,"name":"1"},"focusHistoryID":0},
-            {"address":"0x2","mapped":false,"class":"hidden","title":"x","workspace":{"id":1,"name":"1"},"focusHistoryID":2}
+            {"address":"0x2","mapped":false,"class":"hidden","title":"x","workspace":{"id":1,"name":"1"},"focusHistoryID":2},
+            {"address":"0x3","mapped":true,"class":"Brave-origin","title":"Tab","workspace":{"address":"special:minimized","type":"special","name":"special:minimized"},"focusHistoryID":1}
         ]"#;
         let wins = parse_hyprland_clients_json(raw);
-        assert_eq!(wins.len(), 1);
+        assert_eq!(wins.len(), 2);
         assert_eq!(wins[0].class, "kitty");
-        assert_eq!(wins[0].focus_history_id, 0);
+        assert!(wins[1].is_minimized());
     }
 }

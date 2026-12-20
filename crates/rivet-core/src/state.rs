@@ -116,10 +116,42 @@ fn default_state_path() -> Option<PathBuf> {
     Some(PathBuf::from(home).join(".local/state/rivet/finder-state"))
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClockStyle {
+    #[default]
+    Modern,
+    DualTone,
+    Editorial,
+    Pro24,
+}
+
+impl ClockStyle {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Modern => Self::DualTone,
+            Self::DualTone => Self::Editorial,
+            Self::Editorial => Self::Pro24,
+            Self::Pro24 => Self::Modern,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Modern => "Modern",
+            Self::DualTone => "Dual Tone",
+            Self::Editorial => "Editorial",
+            Self::Pro24 => "24H Pro",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ThemeState {
     pub active_wallpaper: Option<String>,
     pub accent_rgb: Option<[u8; 3]>,
+    pub clock_style: ClockStyle,
 }
 
 impl ThemeState {

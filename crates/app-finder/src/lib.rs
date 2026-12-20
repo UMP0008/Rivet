@@ -144,7 +144,8 @@ impl LifecycleGuard {
     }
 }
 
-type OpenFn = Rc<dyn Fn(OpenTriggerSource, Option<&gdk::Monitor>)>;
+type OpenFn = Rc<dyn Fn(OpenTriggerSource, Option<&gdk::Monitor>, bool)>;
+type CloseHook = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 
 #[derive(Clone)]
 pub struct AppFinderSurface {
@@ -153,6 +154,7 @@ pub struct AppFinderSurface {
     open_fn: OpenFn,
     close_fn: Rc<dyn Fn()>,
     lifecycle: Rc<RefCell<LifecycleGuard>>,
+    on_close: CloseHook,
 }
 
 impl AppFinderSurface {
@@ -241,6 +243,7 @@ impl AppFinderSurface {
             state: state.clone(),
         };
 
+        let on_close: CloseHook = Rc::new(RefCell::new(None));
         let close_fn: Rc<dyn Fn()> = {
             let fluid = fluid.clone();
             let window = window.clone();
@@ -248,6 +251,7 @@ impl AppFinderSurface {
             let backdrop = backdrop.clone();
             let auto_retract = auto_retract_on_leave.clone();
             let leave_gen = leave_generation.clone();
+            let on_close_cb = on_close.clone();
             Rc::new(move || {
                 let Some(close_token) = lifecycle.borrow_mut().begin_close() else {
                     return;
@@ -255,6 +259,9 @@ impl AppFinderSurface {
                 auto_retract.set(false);
                 leave_gen.set(leave_gen.get().wrapping_add(1));
                 backdrop.hide();
+                if let Some(cb) = on_close_cb.borrow().clone() {
+                    cb();
+                }
                 let win = window.clone();
                 let lifecycle_done = lifecycle.clone();
                 fluid.close(move || {
@@ -279,7 +286,7 @@ impl AppFinderSurface {
             let close_for_backdrop = close_fn.clone();
             let auto_retract = auto_retract_on_leave.clone();
             let leave_gen = leave_generation.clone();
-            Rc::new(move |source, monitor| {
+            Rc::new(move |source, monitor, use_backdrop| {
                 lifecycle.borrow_mut().begin_open();
                 auto_retract.set(source == OpenTriggerSource::EdgeDwell);
                 leave_gen.set(leave_gen.get().wrapping_add(1));
@@ -299,7 +306,9 @@ impl AppFinderSurface {
                     refresh_ctx.populate();
                 }
 
-                backdrop.show(monitor, close_for_backdrop.clone());
+                if use_backdrop {
+                    backdrop.show(monitor, close_for_backdrop.clone());
+                }
                 fluid.open();
                 window.present();
                 apply_settled_input_region(&window, spec, WINDOW_WIDTH, WINDOW_HEIGHT);
@@ -410,6 +419,9 @@ impl AppFinderSurface {
             }
             _ => glib::Propagation::Proceed,
         });
+        // Capture phase: the search Entry would otherwise swallow Enter/Up/Down before the
+        // window-level handler sees them, so Enter never launched the selected app.
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         window.add_controller(keys);
 
         Self {
@@ -418,11 +430,21 @@ impl AppFinderSurface {
             open_fn,
             close_fn,
             lifecycle,
+            on_close,
         }
     }
 
+    pub fn set_on_close_handler(&self, handler: impl Fn() + 'static) {
+        *self.on_close.borrow_mut() = Some(Rc::new(handler));
+    }
+
     pub fn open(&self, source: OpenTriggerSource, monitor: Option<&gdk::Monitor>) {
-        (self.open_fn)(source, monitor);
+        (self.open_fn)(source, monitor, true);
+    }
+
+    /// Opens the Finder alongside the Workspace Overview without claiming the shared backdrop.
+    pub fn open_for_overview(&self, monitor: Option<&gdk::Monitor>) {
+        (self.open_fn)(OpenTriggerSource::Shortcut, monitor, false);
     }
 
     pub fn close(&self) {

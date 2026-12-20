@@ -73,6 +73,8 @@ pub fn parse_cli_args(args: &[&str]) -> Result<IpcRequest, String> {
             artist: (*artist).into(),
         }),
         ["island", "clear"] => Ok(IpcRequest::IslandClear),
+        ["window", "toggle-tile"] => Ok(IpcRequest::WindowToggleTile),
+        ["workspace", "toggle-tile"] => Ok(IpcRequest::WorkspaceToggleTile),
         _ => Err(
             "usage: rivetctl <ping|status|close-all|reload|toggle <region>|open <region>|close <region>|notify <summary> [body]|island <charge <pct>|workspace <id> [name]|media <title> <artist>|clear>>"
                 .into(),
@@ -209,6 +211,14 @@ mod tests {
         assert_eq!(
             parse_cli_args(&["island", "clear"]).unwrap(),
             IpcRequest::IslandClear
+        );
+        assert_eq!(
+            parse_cli_args(&["window", "toggle-tile"]).unwrap(),
+            IpcRequest::WindowToggleTile
+        );
+        assert_eq!(
+            parse_cli_args(&["workspace", "toggle-tile"]).unwrap(),
+            IpcRequest::WorkspaceToggleTile
         );
     }
 

@@ -2,4 +2,4 @@ pub mod model;
 pub mod physics;
 pub mod surface;
 
-pub use surface::DockSurface;
+pub use surface::{DockAction, DockSurface};

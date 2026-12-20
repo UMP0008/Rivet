@@ -1,0 +1,18 @@
+[package]
+name = "rivet-overview"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[features]
+default = ["layer-shell"]
+layer-shell = ["rivet-ui/layer-shell", "dep:gtk4-layer-shell"]
+
+[dependencies]
+gtk.workspace = true
+gtk4-layer-shell = { version = "0.7", optional = true }
+pangocairo.workspace = true
+rivet-core.workspace = true
+rivet-dynamic-island.workspace = true
+rivet-services.workspace = true
+rivet-ui.workspace = true

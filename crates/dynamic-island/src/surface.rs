@@ -13,6 +13,7 @@ use gtk::prelude::*;
 use gtk::{Application, ApplicationWindow, DrawingArea, EventControllerMotion, GestureClick};
 use rivet_core::config::{AnimationMode, RivetConfig};
 use rivet_core::fluid::AnchorOrigin;
+use rivet_core::state::ClockStyle;
 use rivet_services::audio_viz::VIZ_BANDS;
 use rivet_services::lyrics::SyncedLyrics;
 use rivet_services::media::MediaCommand;
@@ -52,6 +53,7 @@ struct HitRegions {
     media_next: Option<RectF>,
     media_progress: Option<RectF>,
     hub_peek_toggle: Option<RectF>,
+    hub_clock_style_btn: Option<RectF>,
     hub_mute_btn: Option<RectF>,
     hub_vol_bar: Option<RectF>,
     hub_bl_bar: Option<RectF>,
@@ -75,12 +77,14 @@ impl HitRegions {
             || self.hub_dnd_btn.is_some_and(|r| r.contains(x, y))
             || self.hub_night_btn.is_some_and(|r| r.contains(x, y))
             || self.hub_apps_btn.is_some_and(|r| r.contains(x, y))
+            || self.hub_clock_style_btn.is_some_and(|r| r.contains(x, y))
             || self.hub_peek_toggle.is_some_and(|r| r.contains(x, y))
     }
 }
 
 type MediaCmdCallback = Rc<dyn Fn(MediaCommand)>;
 type HubCmdCallback = Rc<dyn Fn(HubCommand)>;
+type ClockStyleCallback = Rc<dyn Fn(ClockStyle)>;
 
 struct IslandRuntime {
     epoch: Instant,
@@ -98,6 +102,7 @@ struct IslandRuntime {
     last_input_rects: Vec<(i32, i32, i32, i32)>,
     on_media_cmd: Option<MediaCmdCallback>,
     on_hub_cmd: Option<HubCmdCallback>,
+    on_clock_style: Option<ClockStyleCallback>,
 }
 
 impl IslandRuntime {
@@ -112,6 +117,7 @@ pub struct DynamicIslandSurface {
     area: DrawingArea,
     runtime: Rc<RefCell<IslandRuntime>>,
     ticking: Rc<Cell<bool>>,
+    collect_timer_gen: Rc<Cell<u64>>,
 }
 
 impl DynamicIslandSurface {
@@ -159,6 +165,7 @@ impl DynamicIslandSurface {
             last_input_rects: Vec::new(),
             on_media_cmd: None,
             on_hub_cmd: None,
+            on_clock_style: None,
         }));
 
         let rt_draw = runtime.clone();
@@ -196,6 +203,7 @@ impl DynamicIslandSurface {
             area: area.clone(),
             runtime: runtime.clone(),
             ticking: Rc::new(Cell::new(false)),
+            collect_timer_gen: Rc::new(Cell::new(0)),
         };
 
         // Interactive hover: smoothly expands details only while hovering the notch itself,
@@ -402,6 +410,20 @@ impl DynamicIslandSurface {
                             media_action = Some((cb, MediaCommand::SeekRatio(ratio)));
                         }
                     }
+                    // 5b. Clicking the clock or style pill in the expanded idle hub cycles modern clock styles!
+                    else if rt.state.peek_open
+                        && rt.state.peek_expanded
+                        && rt.hits.hub_clock_style_btn.is_some_and(|r| r.contains(x, y))
+                    {
+                        let next = rt.state.clock_style.next();
+                        rt.state.clock_style = next;
+                        if let Some(cb) = rt.on_clock_style.clone() {
+                            drop(rt);
+                            cb(next);
+                            handle.wake();
+                            return;
+                        }
+                    }
                     // 6. Clicking idle peek notch expands/collapses the full Control & Activity Hub!
                     else if rt.state.peek_open && rt.hits.notch.is_some_and(|r| r.contains(x, y)) {
                         rt.state.peek_expanded = !rt.state.peek_expanded;
@@ -445,6 +467,17 @@ impl DynamicIslandSurface {
 
     pub fn set_hub_command_handler(&self, handler: impl Fn(HubCommand) + 'static) {
         self.runtime.borrow_mut().on_hub_cmd = Some(Rc::new(handler));
+    }
+
+    pub fn set_clock_style(&self, style: ClockStyle) {
+        self.runtime.borrow_mut().state.clock_style = style;
+        if self.window.is_visible() {
+            self.area.queue_draw();
+        }
+    }
+
+    pub fn set_clock_style_handler(&self, handler: impl Fn(ClockStyle) + 'static) {
+        self.runtime.borrow_mut().on_clock_style = Some(Rc::new(handler));
     }
 
     pub fn on_peek_open(&self) {
@@ -634,6 +667,28 @@ impl DynamicIslandSurface {
         self.ensure_ticking();
     }
 
+    fn schedule_collected_expiry(&self) {
+        let delay_ms = {
+            let rt = self.runtime.borrow();
+            let now_ms = rt.now_ms();
+            rt.state
+                .next_collected_expiry_ms()
+                .map(|exp| exp.saturating_sub(now_ms).max(50))
+        };
+        let token = self.collect_timer_gen.get().wrapping_add(1);
+        self.collect_timer_gen.set(token);
+        let Some(delay_ms) = delay_ms else {
+            return;
+        };
+        let gen_ref = self.collect_timer_gen.clone();
+        let this = self.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(delay_ms), move || {
+            if gen_ref.get() == token {
+                this.wake();
+            }
+        });
+    }
+
     fn ensure_ticking(&self) {
         if self.ticking.replace(true) {
             return;
@@ -641,6 +696,7 @@ impl DynamicIslandSurface {
         let runtime = self.runtime.clone();
         let ticking = self.ticking.clone();
         let window = self.window.clone();
+        let this = self.clone();
         self.area.add_tick_callback(move |widget, frame_clock| {
             let (visible, keep_ticking, region_rects) = {
                 let mut rt = runtime.borrow_mut();
@@ -710,6 +766,8 @@ impl DynamicIslandSurface {
                     glib::idle_add_local_once(move || {
                         win.set_visible(false);
                     });
+                } else {
+                    this.schedule_collected_expiry();
                 }
                 glib::ControlFlow::Break
             }
@@ -1870,9 +1928,14 @@ fn draw_notification_content(
     icon_pixbuf: Option<&Pixbuf>,
     alpha: f64,
 ) {
+    // Subtle vertical app-accent bar on the far left for instant visual identity.
+    pill_path(cr, x + 5.0, y + 12.0, 2.8, (h - 24.0).max(12.0));
+    cr.set_source_rgba(accent_rgb.0, accent_rgb.1, accent_rgb.2, 0.85 * alpha);
+    let _ = cr.fill();
+
     // Real app icon rendered cleanly in a rounded squircle on the left.
-    let icon_size = 36.0;
-    let ix = x + 12.0;
+    let icon_size = 38.0;
+    let ix = x + 14.0;
     let iy = y + (h - icon_size) * 0.5;
     if let Some(pb) = icon_pixbuf {
         draw_rounded_pixbuf_or_placeholder(
@@ -1882,12 +1945,12 @@ fn draw_notification_content(
             iy,
             icon_size,
             icon_size,
-            9.0,
+            10.0,
             accent_rgb,
             alpha,
         );
     } else {
-        rounded_rect_path(cr, ix, iy, icon_size, icon_size, 9.0);
+        rounded_rect_path(cr, ix, iy, icon_size, icon_size, 10.0);
         cr.set_source_rgba(accent_rgb.0, accent_rgb.1, accent_rgb.2, 0.92 * alpha);
         let _ = cr.fill();
         let initial = app_name
@@ -1901,7 +1964,7 @@ fn draw_notification_content(
             cr,
             &initial,
             ix,
-            iy + 8.0,
+            iy + 8.5,
             icon_size,
             "Inter Bold 12",
             pango::Alignment::Center,
@@ -1911,16 +1974,103 @@ fn draw_notification_content(
 
     let text_x = ix + icon_size + 12.0;
     let max_w = (w - (text_x - x) - 16.0).max(20.0);
+    let clean_app = app_name.trim();
+    let has_app = !clean_app.is_empty() && !clean_app.eq_ignore_ascii_case(summary.trim());
+
     if body.trim().is_empty() {
-        draw_pango_label_centered_y(
+        if has_app {
+            draw_pango_text(
+                cr,
+                clean_app,
+                text_x,
+                y + 13.0,
+                max_w - 34.0,
+                "Inter SemiBold 7.8",
+                pango::Alignment::Left,
+                (
+                    (accent_rgb.0 * 0.7 + 0.3).min(1.0),
+                    (accent_rgb.1 * 0.7 + 0.3).min(1.0),
+                    (accent_rgb.2 * 0.7 + 0.3).min(1.0),
+                    0.92 * alpha,
+                ),
+            );
+            draw_pango_text(
+                cr,
+                "now",
+                text_x + max_w - 32.0,
+                y + 13.0,
+                32.0,
+                "Inter Medium 7.5",
+                pango::Alignment::Right,
+                (0.50, 0.50, 0.56, alpha),
+            );
+            draw_pango_text(
+                cr,
+                summary,
+                text_x,
+                y + 29.0,
+                max_w,
+                "Inter SemiBold 9.8",
+                pango::Alignment::Left,
+                (0.97, 0.97, 0.99, alpha),
+            );
+        } else {
+            draw_pango_label_centered_y(
+                cr,
+                summary,
+                text_x,
+                y + h * 0.5,
+                max_w,
+                "Inter SemiBold 10",
+                pango::Alignment::Left,
+                (0.97, 0.97, 0.99, alpha),
+            );
+        }
+    } else if has_app {
+        draw_pango_text(
+            cr,
+            clean_app,
+            text_x,
+            y + 8.0,
+            max_w - 34.0,
+            "Inter SemiBold 7.5",
+            pango::Alignment::Left,
+            (
+                (accent_rgb.0 * 0.7 + 0.3).min(1.0),
+                (accent_rgb.1 * 0.7 + 0.3).min(1.0),
+                (accent_rgb.2 * 0.7 + 0.3).min(1.0),
+                0.92 * alpha,
+            ),
+        );
+        draw_pango_text(
+            cr,
+            "now",
+            text_x + max_w - 32.0,
+            y + 8.0,
+            32.0,
+            "Inter Medium 7.3",
+            pango::Alignment::Right,
+            (0.50, 0.50, 0.56, alpha),
+        );
+        draw_pango_text(
             cr,
             summary,
             text_x,
-            y + h * 0.5,
+            y + 21.5,
             max_w,
-            "Inter SemiBold 10",
+            "Inter SemiBold 9.5",
             pango::Alignment::Left,
             (0.97, 0.97, 0.99, alpha),
+        );
+        draw_pango_text(
+            cr,
+            body,
+            text_x,
+            y + 39.5,
+            max_w,
+            "Inter Regular 8.6",
+            pango::Alignment::Left,
+            (0.68, 0.68, 0.74, alpha),
         );
     } else {
         draw_pango_text(
@@ -1941,7 +2091,7 @@ fn draw_notification_content(
             max_w,
             "Inter Regular 8.8",
             pango::Alignment::Left,
-            (0.66, 0.66, 0.72, alpha),
+            (0.68, 0.68, 0.74, alpha),
         );
     }
 }
@@ -1986,18 +2136,19 @@ fn draw_peek_hub_notch(
     expand: f64,
     dots_reserved_w: f64,
     alpha: f64,
-    _pointer_xy: Option<(f64, f64)>,
+    pointer_xy: Option<(f64, f64)>,
     sys_res: Option<SysResourceSnapshot>,
     hits: &mut HitRegions,
 ) {
     if alpha <= 0.02 {
         return;
     }
-    let header_h = 48.0_f64.min(h);
+    let header_h = if state.peek_expanded { 46.0_f64.min(h) } else { 54.0_f64.min(h) };
     let cy = y + header_h * 0.5;
     if !state.peek_expanded {
         hits.hub_peek_toggle = Some(RectF { x, y, w, h: header_h });
     }
+    let accent = state.theme_accent_rgb.unwrap_or((0.40, 0.68, 1.0));
     let mut cursor_x = x + 12.0;
 
     // 1. Active workspace badge on far left.
@@ -2014,43 +2165,181 @@ fn draw_peek_hub_notch(
     draw_compact_workspace_slot(cr, cursor_x - 4.0, y, 34.0, header_h, ws_id, &ws_name, alpha);
     cursor_x += 36.0;
 
-    // 2. Live local clock & date.
-    let (time_str, date_str) = glib::DateTime::now_local()
-        .ok()
-        .map(|dt| {
-            let t = dt
-                .format("%I:%M %p")
-                .map(|s| s.to_string())
-                .unwrap_or_default();
-            let d = dt
-                .format("%a, %d %b")
-                .map(|s| s.to_string())
-                .unwrap_or_default();
-            (t.trim_start_matches('0').to_string(), d)
-        })
-        .unwrap_or_else(|| ("--:--".into(), String::new()));
+    // 2. Live local clock parts for all 4 customizable modern styles.
+    let now_dt = glib::DateTime::now_local().ok();
+    let hour_12 = now_dt
+        .as_ref()
+        .and_then(|dt| dt.format("%I").ok())
+        .map(|s| s.trim_start_matches('0').to_string())
+        .unwrap_or_else(|| "12".into());
+    let hour_24 = now_dt
+        .as_ref()
+        .and_then(|dt| dt.format("%H").ok())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "00".into());
+    let minute = now_dt
+        .as_ref()
+        .and_then(|dt| dt.format("%M").ok())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "00".into());
+    let second = now_dt
+        .as_ref()
+        .and_then(|dt| dt.format("%S").ok())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "00".into());
+    let ampm = now_dt
+        .as_ref()
+        .and_then(|dt| dt.format("%p").ok())
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+    let date_short = now_dt
+        .as_ref()
+        .and_then(|dt| dt.format("%a, %d %b").ok())
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+    let date_full = now_dt
+        .as_ref()
+        .and_then(|dt| dt.format("%A, %d %B").ok())
+        .map(|s| s.to_string())
+        .unwrap_or_default();
 
-    draw_pango_text(
-        cr,
-        &time_str,
-        cursor_x,
-        y + 8.0,
-        96.0,
-        "Inter SemiBold 10",
-        pango::Alignment::Left,
-        (0.98, 0.98, 0.99, alpha),
-    );
-    draw_pango_text(
-        cr,
-        &date_str,
-        cursor_x,
-        y + 24.5,
-        96.0,
-        "Inter Regular 8",
-        pango::Alignment::Left,
-        (0.58, 0.58, 0.64, alpha),
-    );
-    cursor_x += 98.0;
+    // Compact header clock (bigger & modern!) when collapsed; clean header title when expanded.
+    if expand < 0.35 {
+        let compact_w = 136.0;
+        match state.clock_style {
+            ClockStyle::Modern => {
+                draw_pango_text(
+                    cr,
+                    &format!("{hour_12}:{minute}"),
+                    cursor_x,
+                    y + 7.0,
+                    66.0,
+                    "Inter Bold 14",
+                    pango::Alignment::Left,
+                    (0.99, 0.99, 1.0, alpha),
+                );
+                draw_pango_text(
+                    cr,
+                    &ampm,
+                    cursor_x + 62.0,
+                    y + 12.0,
+                    28.0,
+                    "Inter SemiBold 8",
+                    pango::Alignment::Left,
+                    (accent.0, accent.1, accent.2, alpha),
+                );
+                draw_pango_text(
+                    cr,
+                    &date_short,
+                    cursor_x,
+                    y + 30.0,
+                    compact_w,
+                    "Inter Medium 8",
+                    pango::Alignment::Left,
+                    (0.60, 0.62, 0.68, alpha),
+                );
+            }
+            ClockStyle::DualTone => {
+                draw_pango_text(
+                    cr,
+                    &hour_12,
+                    cursor_x,
+                    y + 7.0,
+                    32.0,
+                    "Inter ExtraBold 14.5",
+                    pango::Alignment::Left,
+                    (0.99, 0.99, 1.0, alpha),
+                );
+                draw_pango_text(
+                    cr,
+                    ":",
+                    cursor_x + 27.0,
+                    y + 6.5,
+                    10.0,
+                    "Inter Bold 13.5",
+                    pango::Alignment::Center,
+                    (0.55, 0.56, 0.62, alpha),
+                );
+                draw_pango_text(
+                    cr,
+                    &minute,
+                    cursor_x + 36.0,
+                    y + 7.0,
+                    36.0,
+                    "Inter ExtraBold 14.5",
+                    pango::Alignment::Left,
+                    (accent.0, accent.1, accent.2, alpha),
+                );
+                draw_pango_text(
+                    cr,
+                    &date_short,
+                    cursor_x,
+                    y + 30.5,
+                    compact_w,
+                    "Inter Medium 8",
+                    pango::Alignment::Left,
+                    (0.60, 0.62, 0.68, alpha),
+                );
+            }
+            ClockStyle::Editorial => {
+                draw_pango_text(
+                    cr,
+                    &format!("{hour_12} · {minute}"),
+                    cursor_x,
+                    y + 7.0,
+                    86.0,
+                    "Inter Light 14",
+                    pango::Alignment::Left,
+                    (0.98, 0.98, 1.0, alpha),
+                );
+                draw_pango_text(
+                    cr,
+                    &date_short.to_uppercase(),
+                    cursor_x,
+                    y + 30.5,
+                    compact_w,
+                    "Inter Medium 7.5",
+                    pango::Alignment::Left,
+                    (0.60, 0.62, 0.68, alpha),
+                );
+            }
+            ClockStyle::Pro24 => {
+                draw_pango_text(
+                    cr,
+                    &format!("{hour_24}:{minute}:{second}"),
+                    cursor_x,
+                    y + 8.0,
+                    118.0,
+                    "Inter Bold 13",
+                    pango::Alignment::Left,
+                    (0.99, 0.99, 1.0, alpha),
+                );
+                draw_pango_text(
+                    cr,
+                    &date_short,
+                    cursor_x,
+                    y + 30.5,
+                    compact_w,
+                    "Inter Medium 8",
+                    pango::Alignment::Left,
+                    (0.60, 0.62, 0.68, alpha),
+                );
+            }
+        }
+        cursor_x += compact_w;
+    } else {
+        draw_pango_text(
+            cr,
+            &date_full,
+            cursor_x,
+            cy - 7.5,
+            190.0,
+            "Inter Medium 8.8",
+            pango::Alignment::Left,
+            (0.72, 0.74, 0.80, alpha),
+        );
+        cursor_x += 188.0;
+    }
 
     // 3. Notifications summary (right side before clickable collected dots).
     let right_limit = x + w - dots_reserved_w - 14.0;
@@ -2087,22 +2376,191 @@ fn draw_peek_hub_notch(
         );
     }
 
-    // 4. Click-expanded Activity & Resource Details drawer (no volume/brightness/settings here;
-    //    those live in the Bottom-Right System Controls panel).
+    // 4. Click-expanded Hero Clock + Glowing Battery + System Resources drawer.
     if expand > 0.30 {
         let d_alpha = ((expand - 0.30) / 0.70).clamp(0.0, 1.0) * alpha;
         let inner_x = x + 16.0;
         let inner_w = (w - 32.0).max(120.0);
 
-        // Hairline separator below header row.
         cr.set_source_rgba(1.0, 1.0, 1.0, 0.10 * d_alpha);
         cr.set_line_width(1.0);
         cr.move_to(inner_x, (y + header_h).round() + 0.5);
         cr.line_to(inner_x + inner_w, (y + header_h).round() + 0.5);
         let _ = cr.stroke();
 
+        // Row 0: Expressive Big Modern Clock + clickable Style switcher pill!
+        let clock_y = y + header_h + 8.0;
+        let clock_h = 54.0;
+        let clock_rect = RectF {
+            x: inner_x,
+            y: clock_y,
+            w: inner_w,
+            h: clock_h,
+        };
+        hits.hub_clock_style_btn = Some(clock_rect);
+
+        match state.clock_style {
+            ClockStyle::Modern => {
+                draw_pango_text(
+                    cr,
+                    &format!("{hour_12}:{minute}"),
+                    inner_x,
+                    clock_y + 2.0,
+                    160.0,
+                    "Inter Bold 26",
+                    pango::Alignment::Left,
+                    (0.99, 0.99, 1.0, d_alpha),
+                );
+                draw_pango_text(
+                    cr,
+                    &ampm,
+                    inner_x + 114.0,
+                    clock_y + 18.0,
+                    48.0,
+                    "Inter SemiBold 10",
+                    pango::Alignment::Left,
+                    (accent.0, accent.1, accent.2, d_alpha),
+                );
+            }
+            ClockStyle::DualTone => {
+                draw_pango_text(
+                    cr,
+                    &hour_12,
+                    inner_x,
+                    clock_y + 1.0,
+                    66.0,
+                    "Inter ExtraBold 27",
+                    pango::Alignment::Left,
+                    (0.99, 0.99, 1.0, d_alpha),
+                );
+                draw_pango_text(
+                    cr,
+                    ":",
+                    inner_x + 52.0,
+                    clock_y + 1.0,
+                    16.0,
+                    "Inter Bold 25",
+                    pango::Alignment::Center,
+                    (0.45, 0.46, 0.52, d_alpha),
+                );
+                draw_pango_text(
+                    cr,
+                    &minute,
+                    inner_x + 68.0,
+                    clock_y + 1.0,
+                    72.0,
+                    "Inter ExtraBold 27",
+                    pango::Alignment::Left,
+                    (accent.0, accent.1, accent.2, d_alpha),
+                );
+                draw_pango_text(
+                    cr,
+                    &ampm,
+                    inner_x + 132.0,
+                    clock_y + 19.0,
+                    40.0,
+                    "Inter SemiBold 9.5",
+                    pango::Alignment::Left,
+                    (0.68, 0.70, 0.76, d_alpha),
+                );
+            }
+            ClockStyle::Editorial => {
+                draw_pango_text(
+                    cr,
+                    &hour_12,
+                    inner_x,
+                    clock_y + 2.0,
+                    58.0,
+                    "Inter Light 26",
+                    pango::Alignment::Left,
+                    (0.98, 0.98, 1.0, d_alpha),
+                );
+                cr.arc(inner_x + 58.0, clock_y + 25.0, 3.6, 0.0, 2.0 * PI);
+                cr.set_source_rgba(accent.0, accent.1, accent.2, d_alpha);
+                let _ = cr.fill();
+                draw_pango_text(
+                    cr,
+                    &minute,
+                    inner_x + 68.0,
+                    clock_y + 2.0,
+                    66.0,
+                    "Inter Light 26",
+                    pango::Alignment::Left,
+                    (0.98, 0.98, 1.0, d_alpha),
+                );
+                draw_pango_text(
+                    cr,
+                    &ampm.to_uppercase(),
+                    inner_x + 128.0,
+                    clock_y + 19.0,
+                    40.0,
+                    "Inter Medium 8.5",
+                    pango::Alignment::Left,
+                    (0.62, 0.64, 0.70, d_alpha),
+                );
+            }
+            ClockStyle::Pro24 => {
+                draw_pango_text(
+                    cr,
+                    &format!("{hour_24}:{minute}"),
+                    inner_x,
+                    clock_y + 3.0,
+                    126.0,
+                    "Inter Bold 25",
+                    pango::Alignment::Left,
+                    (0.99, 0.99, 1.0, d_alpha),
+                );
+                draw_pango_text(
+                    cr,
+                    &format!(":{second}"),
+                    inner_x + 114.0,
+                    clock_y + 14.0,
+                    54.0,
+                    "Inter SemiBold 13",
+                    pango::Alignment::Left,
+                    (accent.0, accent.1, accent.2, 0.92 * d_alpha),
+                );
+                pill_path(cr, inner_x, clock_y + 46.0, 48.0, 2.6);
+                cr.set_source_rgba(accent.0, accent.1, accent.2, 0.85 * d_alpha);
+                let _ = cr.fill();
+            }
+        }
+
+        // Clickable clock style switcher pill on the right of the Hero Clock.
+        let pill_w = 104.0;
+        let pill_h = 24.0;
+        let pill_x = inner_x + inner_w - pill_w;
+        let pill_y = clock_y + 14.0;
+        let pill_hov = pointer_xy.is_some_and(|(mx, my)| {
+            RectF {
+                x: pill_x,
+                y: pill_y,
+                w: pill_w,
+                h: pill_h,
+            }
+            .contains(mx, my)
+        });
+        pill_path(cr, pill_x, pill_y, pill_w, pill_h);
+        cr.set_source_rgba(
+            1.0,
+            1.0,
+            1.0,
+            (if pill_hov { 0.16 } else { 0.08 }) * d_alpha,
+        );
+        let _ = cr.fill();
+        draw_pango_label_centered_y(
+            cr,
+            &format!("Style · {}", state.clock_style.label()),
+            pill_x,
+            pill_y + pill_h * 0.5,
+            pill_w,
+            "Inter Medium 8",
+            pango::Alignment::Center,
+            (0.88, 0.90, 0.95, d_alpha),
+        );
+
         // Row A: Clean Glowing Battery Bar (no lightning icon).
-        let bat_y = y + header_h + 10.0;
+        let bat_y = clock_y + clock_h + 6.0;
         let bat_h = 26.0;
         let bat_cy = bat_y + bat_h * 0.5;
         let bat_pct = state.ambient_battery_percent.unwrap_or(100);

@@ -75,7 +75,13 @@ impl DockHitRegions {
     }
 }
 
-type FocusWindowCallback = Rc<dyn Fn(String)>;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DockAction {
+    FocusOrRestore(String),
+    Minimize(String),
+}
+
+type DockActionCallback = Rc<dyn Fn(DockAction)>;
 
 struct DockRuntime {
     model: DockModel,
@@ -90,7 +96,7 @@ struct DockRuntime {
     pointer_cursor: bool,
     last_input_rects: Vec<(i32, i32, i32, i32)>,
     dragging_class: Option<String>,
-    on_focus_window: Option<FocusWindowCallback>,
+    on_action: Option<DockActionCallback>,
 }
 
 impl DockRuntime {
@@ -240,7 +246,7 @@ impl DockSurface {
             pointer_cursor: false,
             last_input_rects: Vec::new(),
             dragging_class: None,
-            on_focus_window: None,
+            on_action: None,
         }));
 
         let rt_draw = runtime.clone();
@@ -447,6 +453,7 @@ impl DockSurface {
                 // Check preview card or dock app icon.
                 enum IconAction {
                     Focus { addr: String, close_dock: bool },
+                    Minimize { addr: String },
                     Launch { group: DockAppGroup, apps: Vec<AppRecord> },
                     None,
                 }
@@ -466,9 +473,17 @@ impl DockSurface {
                         if let Some(group) = rt.model.slots.iter().find(|s| s.class_key == class_key)
                         {
                             if let Some(win) = group.windows.first() {
-                                IconAction::Focus {
-                                    addr: win.address.clone(),
-                                    close_dock: false,
+                                // Clicking the currently focused active app minimizes it cleanly;
+                                // clicking any background or minimized app restores & focuses it!
+                                if group.is_active && !win.is_minimized() {
+                                    IconAction::Minimize {
+                                        addr: win.address.clone(),
+                                    }
+                                } else {
+                                    IconAction::Focus {
+                                        addr: win.address.clone(),
+                                        close_dock: false,
+                                    }
                                 }
                             } else {
                                 IconAction::Launch {
@@ -486,12 +501,18 @@ impl DockSurface {
 
                 match action {
                     IconAction::Focus { addr, close_dock } => {
-                        let cb = h.runtime.borrow().on_focus_window.clone();
+                        let cb = h.runtime.borrow().on_action.clone();
                         if let Some(f) = cb {
-                            f(addr);
+                            f(DockAction::FocusOrRestore(addr));
                         }
                         if close_dock {
                             h.close();
+                        }
+                    }
+                    IconAction::Minimize { addr } => {
+                        let cb = h.runtime.borrow().on_action.clone();
+                        if let Some(f) = cb {
+                            f(DockAction::Minimize(addr));
                         }
                     }
                     IconAction::Launch { group, apps } => {
@@ -591,8 +612,8 @@ impl DockSurface {
         handle
     }
 
-    pub fn set_focus_window_handler(&self, handler: impl Fn(String) + 'static) {
-        self.runtime.borrow_mut().on_focus_window = Some(Rc::new(handler));
+    pub fn set_action_handler(&self, handler: impl Fn(DockAction) + 'static) {
+        self.runtime.borrow_mut().on_action = Some(Rc::new(handler));
     }
 
     pub fn update_windows(&self, windows: Vec<WindowInfo>) {
@@ -868,17 +889,26 @@ fn draw_dock_and_shelves(
                     cr.set_source_rgba(ar, ag, ab, 0.96 * content_alpha);
                     let _ = cr.fill();
                 } else if is_running {
-                    let win_count = group.map(|g| g.windows.len()).unwrap_or(1);
+                    let all_minimized = group
+                        .is_some_and(|g| g.windows.iter().all(|w| w.is_minimized()));
                     let py = (view_h - 6.0).round();
-                    cr.set_source_rgba(1.0, 1.0, 1.0, 0.45 * content_alpha);
-                    if win_count > 1 {
-                        cr.arc(icon.cx - 3.2, py, 1.7, 0.0, 2.0 * PI);
-                        let _ = cr.fill();
-                        cr.arc(icon.cx + 3.2, py, 1.7, 0.0, 2.0 * PI);
+                    if all_minimized {
+                        // Subtle amber dash under minimized apps so you know clicking restores them.
+                        pill_path(cr, (icon.cx - 6.0).round(), (py - 1.2).round(), 12.0, 2.4);
+                        cr.set_source_rgba(1.0, 0.62, 0.04, 0.78 * content_alpha);
                         let _ = cr.fill();
                     } else {
-                        cr.arc(icon.cx, py, 1.7, 0.0, 2.0 * PI);
-                        let _ = cr.fill();
+                        let win_count = group.map(|g| g.windows.len()).unwrap_or(1);
+                        cr.set_source_rgba(1.0, 1.0, 1.0, 0.45 * content_alpha);
+                        if win_count > 1 {
+                            cr.arc(icon.cx - 3.2, py, 1.7, 0.0, 2.0 * PI);
+                            let _ = cr.fill();
+                            cr.arc(icon.cx + 3.2, py, 1.7, 0.0, 2.0 * PI);
+                            let _ = cr.fill();
+                        } else {
+                            cr.arc(icon.cx, py, 1.7, 0.0, 2.0 * PI);
+                            let _ = cr.fill();
+                        }
                     }
                 }
             }

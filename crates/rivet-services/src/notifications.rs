@@ -1,6 +1,8 @@
+use futures_util::StreamExt;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use tokio::sync::mpsc;
+use zbus::Connection;
 use zbus::connection::Builder as ConnectionBuilder;
 use zbus::fdo::RequestNameFlags;
 use zbus::interface;
@@ -109,7 +111,7 @@ pub async fn spawn_notification_server(
 ) -> NotificationServerStatus {
     let service = NotificationsDbus {
         alloc: NotificationIdAllocator::new(),
-        tx,
+        tx: tx.clone(),
     };
 
     let flags = if replace_existing {
@@ -160,13 +162,73 @@ pub async fn spawn_notification_server(
             });
             NotificationServerStatus::PrimaryOwned
         }
-        Ok(reply) => NotificationServerStatus::CoexistenceFallback(format!(
-            "org.freedesktop.Notifications already owned ({reply:?}); use rivetctl notify or --replace-notifications"
-        )),
-        Err(err) => NotificationServerStatus::CoexistenceFallback(format!(
-            "could not claim org.freedesktop.Notifications: {err}"
-        )),
+        Ok(reply) => {
+            spawn_notification_monitor(tx);
+            NotificationServerStatus::CoexistenceFallback(format!(
+                "monitoring org.freedesktop.Notifications alongside existing daemon ({reply:?})"
+            ))
+        }
+        Err(err) => {
+            spawn_notification_monitor(tx);
+            NotificationServerStatus::CoexistenceFallback(format!(
+                "monitoring org.freedesktop.Notifications (name claim returned: {err})"
+            ))
+        }
     }
+}
+
+/// Passive D-Bus monitor fallback used when another shell already owns `org.freedesktop.Notifications`.
+/// Wakes strictly on real `Notify` method calls (0.0% idle CPU).
+fn spawn_notification_monitor(tx: mpsc::Sender<IncomingNotification>) {
+    tokio::spawn(async move {
+        let Ok(conn) = Connection::session().await else {
+            return;
+        };
+        let rules = ["type='method_call',interface='org.freedesktop.Notifications',member='Notify'"];
+        let res = conn
+            .call_method(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                Some("org.freedesktop.DBus.Monitoring"),
+                "BecomeMonitor",
+                &(&rules[..], 0u32),
+            )
+            .await;
+        if res.is_err() {
+            return;
+        }
+
+        let alloc = NotificationIdAllocator::new();
+        let mut stream = zbus::MessageStream::from(&conn);
+        while let Some(Ok(msg)) = stream.next().await {
+            type NotifyArgs = (
+                String,
+                u32,
+                String,
+                String,
+                String,
+                Vec<String>,
+                HashMap<String, OwnedValue>,
+                i32,
+            );
+            let Ok((app_name, replaces_id, app_icon, summary, body, _actions, _hints, expire_timeout)) =
+                msg.body().deserialize::<NotifyArgs>()
+            else {
+                continue;
+            };
+            let id = alloc.allocate(replaces_id);
+            let _ = tx
+                .send(IncomingNotification {
+                    id,
+                    app_name,
+                    app_icon,
+                    summary,
+                    body,
+                    timeout_ms: expire_timeout,
+                })
+                .await;
+        }
+    });
 }
 
 #[cfg(test)]

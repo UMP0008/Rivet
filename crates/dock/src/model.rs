@@ -135,10 +135,14 @@ impl DockModel {
             list.sort_by_key(|w| w.focus_history_id);
         }
 
-        // Active application is the running app holding the lowest focus_history_id (0 = focused).
+        // Active application is the non-minimized running app holding the lowest focus_history_id.
         let active_key = by_class
             .iter()
-            .filter_map(|(k, wins)| wins.first().map(|w| (k.clone(), w.focus_history_id)))
+            .filter_map(|(k, wins)| {
+                wins.iter()
+                    .find(|w| !w.is_minimized())
+                    .map(|w| (k.clone(), w.focus_history_id))
+            })
             .min_by_key(|(_, fh)| *fh)
             .map(|(k, _)| k);
         self.active_class = active_key.clone();
@@ -328,6 +332,7 @@ mod tests {
             workspace_name: "1".into(),
             focus_history_id: fh,
             mapped: true,
+            floating: false,
         }
     }
 
