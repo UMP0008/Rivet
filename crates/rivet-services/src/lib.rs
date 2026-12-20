@@ -10,4 +10,5 @@ pub mod osd;
 pub mod power;
 pub mod sysmon;
 pub mod system_controls;
+pub mod touch;
 pub mod wallpaper;

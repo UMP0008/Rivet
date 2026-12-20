@@ -114,6 +114,63 @@ pub fn apply_wallpaper(path: &Path) {
     });
 }
 
+/// Restores the persisted wallpaper on shell startup, retrying until `awww-daemon` is ready.
+/// Skips re-applying if `awww` is already displaying the exact same wallpaper.
+pub fn restore_wallpaper_on_startup(path: &Path) {
+    if !path.exists() {
+        return;
+    }
+    let path_buf = path.to_path_buf();
+    let path_str = path.to_string_lossy().into_owned();
+    std::thread::spawn(move || {
+        let _ = Command::new("pkill")
+            .args(["-x", "skwd-wall-still"])
+            .status();
+
+        // Wait up to ~5s for `awww-daemon` to initialize its Wayland socket on cold boot.
+        for attempt in 0..16 {
+            if let Some(current) = query_current_wallpaper()
+                && current == path_buf
+            {
+                return;
+            }
+            let ok = Command::new("awww")
+                .args([
+                    "img",
+                    &path_str,
+                    "--transition-type",
+                    "fade",
+                    "--transition-fps",
+                    "60",
+                    "--transition-duration",
+                    "0.35",
+                ])
+                .status()
+                .is_ok_and(|s| s.success());
+            if ok {
+                return;
+            }
+            if attempt == 2 {
+                // Ensure `awww-daemon` is running if Hyprland hasn't spawned it yet.
+                let _ = Command::new("awww-daemon")
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+
+        // Final fallback to hyprpaper if `awww` is unavailable.
+        let _ = Command::new("/usr/bin/hyprctl")
+            .args(["hyprpaper", "preload", &path_str])
+            .status();
+        let _ = Command::new("/usr/bin/hyprctl")
+            .args(["hyprpaper", "wallpaper", &format!(",{path_str}")])
+            .status();
+    });
+}
+
 /// Extracts up to `count` distinct, vibrant representative RGB colors from raw image bytes.
 /// Uses 18 hue buckets weighted by saturation & luminance, ensuring visually distinct swatches.
 pub fn extract_palette_from_rgb(pixels: &[u8], channels: usize, count: usize) -> Vec<[u8; 3]> {

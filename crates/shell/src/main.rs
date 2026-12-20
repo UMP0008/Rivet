@@ -21,9 +21,11 @@ use rivet_services::notifications::{NotificationServerStatus, spawn_notification
 use rivet_services::osd::{OsdEvent, OsdKind, spawn_osd_watchers};
 use rivet_services::power::{PowerEvent, spawn_upower_watcher};
 use rivet_services::system_controls::{SystemControlCommand, spawn_system_controls_worker};
+use rivet_services::touch::{TouchGesture, TouchPhase, TouchSignal, spawn_touch_monitor};
 use rivet_ui::edge_trigger::spawn_edge_triggers_all_monitors;
 use rivet_ui::fluid_surface::{BackdropCatcher, OpenTriggerSource};
 use rivet_ui::tokens::{install_accent_css, install_base_css};
+use rivet_ui::touch_ripple::TouchRippleOverlay;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -38,6 +40,7 @@ struct ShellState {
     overview: OverviewSurface,
     system_controls: SystemControlsSurface,
     wallpaper_switcher: WallpaperSwitcherSurface,
+    touch_ripple: TouchRippleOverlay,
     overview_cmd_tx: tokio::sync::mpsc::Sender<OverviewAction>,
 }
 
@@ -291,6 +294,100 @@ fn start_background_services(
 
             // 1. Hyprland compositor event stream (.socket2.sock) -> Workspace switching, Dock & Overview.
             let hypr_backend = HyprlandBackend::from_env();
+
+            // Touchscreen evdev monitor -> live touch-point ripple overlay + multi-finger/edge gestures.
+            let mut touch_rx = spawn_touch_monitor();
+            let hypr_touch = hypr_backend.clone();
+            tokio::spawn(async move {
+                while let Some(signal) = touch_rx.recv().await {
+                    match signal {
+                        TouchSignal::Point(pt) => {
+                            glib::MainContext::default().invoke(move || {
+                                SHELL.with(|cell| {
+                                    if let Some(shell) = cell.borrow().as_ref() {
+                                        match pt.phase {
+                                            TouchPhase::Down => shell
+                                                .touch_ripple
+                                                .on_touch_down(pt.slot, pt.x_norm, pt.y_norm),
+                                            TouchPhase::Move => shell
+                                                .touch_ripple
+                                                .on_touch_move(pt.slot, pt.x_norm, pt.y_norm),
+                                            TouchPhase::Up => shell
+                                                .touch_ripple
+                                                .on_touch_up(pt.slot, pt.x_norm, pt.y_norm),
+                                        }
+                                    }
+                                });
+                            });
+                        }
+                        TouchSignal::Gesture(gesture) => match gesture {
+                            TouchGesture::ThreeFingerLeft => {
+                                if let Some(ref h) = hypr_touch {
+                                    h.switch_workspace_relative(1).await;
+                                }
+                            }
+                            TouchGesture::ThreeFingerRight => {
+                                if let Some(ref h) = hypr_touch {
+                                    h.switch_workspace_relative(-1).await;
+                                }
+                            }
+                            TouchGesture::ThreeFingerDown => {
+                                let (closed_tx, closed_rx) = tokio::sync::oneshot::channel();
+                                glib::MainContext::default().invoke(move || {
+                                    let mut closed_overview = false;
+                                    SHELL.with(|cell| {
+                                        if let Some(shell) = cell.borrow().as_ref()
+                                            && shell.overview.is_open()
+                                        {
+                                            shell.overview.close();
+                                            closed_overview = true;
+                                        }
+                                    });
+                                    let _ = closed_tx.send(closed_overview);
+                                });
+                                if let Ok(false) = closed_rx.await
+                                    && let Some(ref h) = hypr_touch
+                                {
+                                    h.minimize_active_window().await;
+                                }
+                            }
+                            other => {
+                                glib::MainContext::default().invoke(move || {
+                                    SHELL.with(|cell| {
+                                        if let Some(shell) = cell.borrow().as_ref() {
+                                            match other {
+                                                TouchGesture::ThreeFingerUp => {
+                                                    if shell.overview.is_open() {
+                                                        shell.overview.close();
+                                                    } else {
+                                                        shell.overview.open();
+                                                    }
+                                                }
+                                                TouchGesture::FourFingerUp => {
+                                                    shell.app_finder.toggle(None);
+                                                }
+                                                TouchGesture::FourFingerDown => {
+                                                    shell.system_controls.toggle(None);
+                                                }
+                                                TouchGesture::TopEdgeDown => {
+                                                    shell.dynamic_island.on_peek_open();
+                                                }
+                                                TouchGesture::BottomEdgeUp
+                                                    if !shell.dock.is_open() =>
+                                                {
+                                                    shell.dock.open();
+                                                }
+                                                _ => {}
+                                            }
+                                        }
+                                    });
+                                });
+                            }
+                        },
+                    }
+                }
+            });
+
             if let Some(hypr) = hypr_backend.clone() {
                 let (initial_clients, initial_ws, initial_active_ws) = tokio::join!(
                     hypr.query_clients(),
@@ -739,11 +836,18 @@ fn main() -> glib::ExitCode {
         let dock = DockSurface::mount(app, config.clone());
         let overview = OverviewSurface::mount(app, config.clone());
         let system_controls = SystemControlsSurface::mount(app, config.clone(), backdrop.clone());
+        let touch_ripple = TouchRippleOverlay::mount(app);
         dynamic_island.set_clock_style(theme_state.clock_style);
+        if let Some(ref saved_wall) = theme_state.active_wallpaper {
+            rivet_services::wallpaper::restore_wallpaper_on_startup(std::path::Path::new(
+                saved_wall,
+            ));
+        }
         if let Some(rgb) = theme_state.accent_rgb {
             dynamic_island.set_accent_rgb(rgb);
             overview.set_accent_rgb(rgb);
             system_controls.set_accent_rgb(rgb);
+            touch_ripple.set_accent_rgb(rgb);
         }
 
         dynamic_island.set_clock_style_handler(|style| {
@@ -755,6 +859,7 @@ fn main() -> glib::ExitCode {
         let island_for_accent = dynamic_island.clone();
         let overview_for_accent = overview.clone();
         let controls_for_accent = system_controls.clone();
+        let touch_for_accent = touch_ripple.clone();
         let wallpaper_switcher = WallpaperSwitcherSurface::mount(
             app,
             config.clone(),
@@ -765,6 +870,7 @@ fn main() -> glib::ExitCode {
                 island_for_accent.set_accent_rgb(accent_rgb);
                 overview_for_accent.set_accent_rgb(accent_rgb);
                 controls_for_accent.set_accent_rgb(accent_rgb);
+                touch_for_accent.set_accent_rgb(accent_rgb);
                 let mut saved = ThemeState::load();
                 saved.active_wallpaper = wall_path;
                 saved.accent_rgb = Some(accent_rgb);
@@ -881,6 +987,7 @@ fn main() -> glib::ExitCode {
                 overview,
                 system_controls,
                 wallpaper_switcher,
+                touch_ripple,
                 overview_cmd_tx,
             });
         });

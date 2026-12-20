@@ -192,6 +192,23 @@ impl HyprlandBackend {
         let _ = self.send_cmd(&cmd).await;
     }
 
+    /// Silently minimizes the currently focused window to `special:minimized`.
+    pub async fn minimize_active_window(&self) {
+        let _ = self
+            .send_cmd("dispatch movetoworkspacesilent special:minimized")
+            .await;
+    }
+
+    /// Switches workspace relatively (e.g. `+1` for next, `-1` for previous).
+    pub async fn switch_workspace_relative(&self, delta: i32) {
+        let arg = if delta >= 0 {
+            format!("+{delta}")
+        } else {
+            delta.to_string()
+        };
+        let _ = self.send_cmd(&format!("dispatch workspace {arg}")).await;
+    }
+
     /// Restores a minimized window back to the active workspace (if needed) and focuses it.
     pub async fn restore_or_focus_window(&self, address: &str) {
         let clients = self.query_clients().await;
