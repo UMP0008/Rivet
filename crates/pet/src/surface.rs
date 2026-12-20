@@ -1,13 +1,16 @@
-use crate::model::{PetAnchor, PetMood, PetState};
+use crate::model::{PetCharacter, PetMood, PetState};
 use crate::render::draw_pet;
 use gtk::glib;
 use gtk::prelude::*;
 use std::cell::{Cell, RefCell};
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const PET_W: i32 = 160;
-const PET_H: i32 = 124;
+const PET_W: i32 = 180;
+const PET_H: i32 = 190;
 
 struct Runtime {
     window: gtk::ApplicationWindow,
@@ -19,7 +22,13 @@ struct Runtime {
     happy_until: Option<Instant>,
     speech: Option<(String, Instant)>,
     music_playing: bool,
-    charging: bool,
+    bass: f64,
+    energy: f64,
+    look_x: f64,
+    look_y: f64,
+    hypr_socket: Option<PathBuf>,
+    drag_origin: Option<(i32, i32)>,
+    drag_moved: bool,
 }
 
 #[derive(Clone)]
@@ -33,7 +42,7 @@ impl PetOverlay {
         let state = PetState::load();
         let window = gtk::ApplicationWindow::builder()
             .application(app)
-            .title("Rivet Pet")
+            .title("Rivet Companion")
             .decorated(false)
             .resizable(false)
             .default_width(PET_W)
@@ -43,18 +52,21 @@ impl PetOverlay {
 
         #[cfg(feature = "layer-shell")]
         {
-            use gtk4_layer_shell::{KeyboardMode, Layer, LayerShell};
+            use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
             window.init_layer_shell();
             window.set_namespace(Some("rivet-pet"));
             window.set_layer(Layer::Top);
             window.set_exclusive_zone(-1);
             window.set_keyboard_mode(KeyboardMode::None);
-            apply_anchor(&window, state.anchor);
+            window.set_anchor(Edge::Top, true);
+            window.set_anchor(Edge::Left, true);
+            apply_position(&window, state.x, state.y);
         }
 
         let canvas = gtk::DrawingArea::new();
         canvas.set_content_width(PET_W);
         canvas.set_content_height(PET_H);
+        canvas.set_cursor_from_name(Some("grab"));
         window.set_child(Some(&canvas));
 
         let now = Instant::now();
@@ -68,7 +80,13 @@ impl PetOverlay {
             happy_until: None,
             speech: None,
             music_playing: false,
-            charging: false,
+            bass: 0.0,
+            energy: 0.0,
+            look_x: 0.0,
+            look_y: 0.0,
+            hypr_socket: detect_hypr_socket(),
+            drag_origin: None,
+            drag_moved: false,
         }));
 
         let overlay = Self {
@@ -100,11 +118,9 @@ impl PetOverlay {
 
                 let mood = if r.happy_until.is_some() {
                     PetMood::Happy
-                } else if r.music_playing {
+                } else if r.energy > 0.06 || r.music_playing {
                     PetMood::Vibing
-                } else if r.charging {
-                    PetMood::Charging
-                } else if r.last_interaction.elapsed().as_secs() > 45 {
+                } else if r.last_interaction.elapsed().as_secs() > 75 {
                     PetMood::Sleepy
                 } else {
                     PetMood::Idle
@@ -115,9 +131,13 @@ impl PetOverlay {
                     cr,
                     w as f64,
                     h as f64,
-                    r.state.species,
+                    r.state.character,
                     mood,
                     t,
+                    r.bass,
+                    r.energy,
+                    r.look_x,
+                    r.look_y,
                     r.accent,
                     speech,
                     heart_alpha,
@@ -125,30 +145,66 @@ impl PetOverlay {
             });
         }
 
-        // Left-click: pet the companion (hearts + reaction bubble)
+        // Left-button drag anywhere on screen (or short click to pet!)
         {
-            let click = gtk::GestureClick::new();
-            click.set_button(1);
-            let rt_c = rt.clone();
-            click.connect_pressed(move |_, _, _, _| {
-                let mut r = rt_c.borrow_mut();
-                let now = Instant::now();
-                r.last_interaction = now;
-                r.happy_until = Some(now + Duration::from_millis(2200));
-                let lines = match r.state.species {
-                    crate::model::PetSpecies::Neko => ["Purr~", "Nya!", "Headpats!"],
-                    crate::model::PetSpecies::Kitsune => ["Kon~", "Cozy!", "Ready!"],
-                    crate::model::PetSpecies::Slime => ["Boing!", "Squish~", "Happy!"],
-                    crate::model::PetSpecies::Ghost => ["Boo~", "Floaty!", "Hehe~"],
-                };
-                let pick = lines[(now.elapsed().subsec_nanos() as usize + r.epoch.elapsed().as_secs() as usize) % lines.len()];
-                r.speech = Some((pick.into(), now + Duration::from_secs(3)));
-                r.canvas.queue_draw();
+            let drag = gtk::GestureDrag::new();
+            drag.set_button(1);
+
+            let rt_b = rt.clone();
+            drag.connect_drag_begin(move |_, _, _| {
+                let mut r = rt_b.borrow_mut();
+                r.drag_origin = Some((r.state.x, r.state.y));
+                r.drag_moved = false;
+                r.last_interaction = Instant::now();
+                r.canvas.set_cursor_from_name(Some("grabbing"));
             });
-            canvas.add_controller(click);
+
+            let rt_u = rt.clone();
+            drag.connect_drag_update(move |_, dx, dy| {
+                let mut r = rt_u.borrow_mut();
+                if dx.hypot(dy) >= 6.0 {
+                    r.drag_moved = true;
+                }
+                if r.drag_moved
+                    && let Some((ox, oy)) = r.drag_origin
+                {
+                    let (max_x, max_y) = monitor_bounds(&r.window);
+                    let nx = (ox + dx.round() as i32).clamp(0, (max_x - PET_W).max(0));
+                    let ny = (oy + dy.round() as i32).clamp(0, (max_y - PET_H).max(0));
+                    r.state.x = nx;
+                    r.state.y = ny;
+                    #[cfg(feature = "layer-shell")]
+                    apply_position(&r.window, nx, ny);
+                }
+            });
+
+            let rt_e = rt.clone();
+            drag.connect_drag_end(move |_, _, _| {
+                let mut r = rt_e.borrow_mut();
+                r.canvas.set_cursor_from_name(Some("grab"));
+                r.drag_origin = None;
+                if r.drag_moved {
+                    r.state.save();
+                } else {
+                    // Short click = headpat!
+                    let now = Instant::now();
+                    r.last_interaction = now;
+                    r.happy_until = Some(now + Duration::from_millis(2200));
+                    let lines = match r.state.character {
+                        PetCharacter::Robin => ["Fufufu~", "Nice to see you~", "Vibing nicely~"],
+                        PetCharacter::Nami => ["Hey there!", "Got any berries?", "Let's vibe!"],
+                    };
+                    let idx = (r.epoch.elapsed().as_millis() as usize) % lines.len();
+                    r.speech = Some((lines[idx].into(), now + Duration::from_secs(3)));
+                    r.canvas.queue_draw();
+                }
+                r.drag_moved = false;
+            });
+
+            canvas.add_controller(drag);
         }
 
-        // Right-click: cycle pet species (Neko -> Kitsune -> Slime -> Ghost)
+        // Right-click: switch between Nico Robin & Nami!
         {
             let rclick = gtk::GestureClick::new();
             rclick.set_button(3);
@@ -157,36 +213,13 @@ impl PetOverlay {
                 let mut r = rt_r.borrow_mut();
                 let now = Instant::now();
                 r.last_interaction = now;
-                r.state.species = r.state.species.next();
+                r.state.character = r.state.character.next();
                 r.state.save();
-                let label = format!("Switched to {}", r.state.species.label());
-                r.speech = Some((label, now + Duration::from_secs(3)));
+                let msg = format!("Hi, I'm {}!", r.state.character.label());
+                r.speech = Some((msg, now + Duration::from_secs(3)));
                 r.canvas.queue_draw();
             });
             canvas.add_controller(rclick);
-        }
-
-        // Middle-click: toggle perch between Desktop bottom-right & Top Notch
-        {
-            let mclick = gtk::GestureClick::new();
-            mclick.set_button(2);
-            let rt_m = rt.clone();
-            mclick.connect_pressed(move |_, _, _, _| {
-                let mut r = rt_m.borrow_mut();
-                let now = Instant::now();
-                r.last_interaction = now;
-                r.state.anchor = r.state.anchor.toggle();
-                r.state.save();
-                #[cfg(feature = "layer-shell")]
-                apply_anchor(&r.window, r.state.anchor);
-                let msg = match r.state.anchor {
-                    PetAnchor::Notch => "Perched on Notch!",
-                    PetAnchor::Desktop => "Back on Desktop!",
-                };
-                r.speech = Some((msg.into(), now + Duration::from_secs(3)));
-                r.canvas.queue_draw();
-            });
-            canvas.add_controller(mclick);
         }
 
         if state.enabled {
@@ -238,8 +271,22 @@ impl PetOverlay {
         self.rt.borrow_mut().music_playing = playing;
     }
 
-    pub fn set_charging(&self, charging: bool) {
-        self.rt.borrow_mut().charging = charging;
+    /// Feeds live PipeWire FFT spectrum bars into her head-bobbing & vibing physics.
+    pub fn on_audio_bars(&self, bars: &[f64]) {
+        let mut r = self.rt.borrow_mut();
+        if bars.is_empty() {
+            return;
+        }
+        let low_n = (bars.len() / 3).max(1);
+        let bass_raw: f64 = bars[..low_n].iter().sum::<f64>() / low_n as f64;
+        let energy_raw: f64 = bars.iter().sum::<f64>() / bars.len() as f64;
+        // Snappy attack, smooth release
+        r.bass = if bass_raw > r.bass {
+            r.bass * 0.35 + bass_raw * 0.65
+        } else {
+            r.bass * 0.80 + bass_raw * 0.20
+        };
+        r.energy = r.energy * 0.65 + energy_raw * 0.35;
     }
 
     pub fn say(&self, text: impl Into<String>, secs: u64) {
@@ -259,8 +306,28 @@ impl PetOverlay {
         let running = self.timer_running.clone();
         glib::timeout_add_local(Duration::from_millis(33), move || {
             let enabled = {
-                let r = rt.borrow();
+                let mut r = rt.borrow_mut();
                 if r.state.enabled {
+                    // Decay audio energy smoothly when quiet
+                    r.bass *= 0.90;
+                    r.energy *= 0.92;
+
+                    // Global cursor-tracking eyes via ultra-fast Hyprland Unix socket read
+                    if let Some(ref sock) = r.hypr_socket
+                        && let Some((cx, cy)) = query_hypr_cursor(sock)
+                    {
+                        let eye_x = r.state.x as f64 + (PET_W as f64 * 0.5);
+                        let eye_y = r.state.y as f64 + (PET_H as f64 - 94.0);
+                        let dx = cx - eye_x;
+                        let dy = cy - eye_y;
+                        let dist = dx.hypot(dy).max(1.0);
+                        let norm = (dist / 260.0).min(1.0);
+                        let target_x = (dx / dist) * norm;
+                        let target_y = (dy / dist) * norm;
+                        r.look_x += (target_x - r.look_x) * 0.28;
+                        r.look_y += (target_y - r.look_y) * 0.28;
+                    }
+
                     r.canvas.queue_draw();
                     true
                 } else {
@@ -277,25 +344,45 @@ impl PetOverlay {
     }
 }
 
-#[cfg(feature = "layer-shell")]
-fn apply_anchor(window: &gtk::ApplicationWindow, anchor: PetAnchor) {
-    use gtk4_layer_shell::{Edge, LayerShell};
-    match anchor {
-        PetAnchor::Desktop => {
-            window.set_anchor(Edge::Top, false);
-            window.set_anchor(Edge::Bottom, true);
-            window.set_anchor(Edge::Left, false);
-            window.set_anchor(Edge::Right, true);
-            window.set_margin(Edge::Bottom, 18);
-            window.set_margin(Edge::Right, 26);
-        }
-        PetAnchor::Notch => {
-            window.set_anchor(Edge::Top, true);
-            window.set_anchor(Edge::Bottom, false);
-            window.set_anchor(Edge::Left, false);
-            window.set_anchor(Edge::Right, false);
-            window.set_margin(Edge::Top, 4);
-            window.set_margin(Edge::Right, 0);
-        }
+fn detect_hypr_socket() -> Option<PathBuf> {
+    let sig = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
+    if sig.is_empty() {
+        return None;
     }
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    Some(runtime_dir.join("hypr").join(sig).join(".socket.sock"))
+}
+
+fn query_hypr_cursor(socket: &PathBuf) -> Option<(f64, f64)> {
+    let mut stream = UnixStream::connect(socket).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(8)));
+    stream.write_all(b"cursorpos").ok()?;
+    let mut buf = [0u8; 64];
+    let n = stream.read(&mut buf).ok()?;
+    let s = std::str::from_utf8(&buf[..n]).ok()?;
+    let (xs, ys) = s.trim().split_once(',')?;
+    let x = xs.trim().parse::<f64>().ok()?;
+    let y = ys.trim().parse::<f64>().ok()?;
+    Some((x, y))
+}
+
+fn monitor_bounds(window: &gtk::ApplicationWindow) -> (i32, i32) {
+    if let Some(display) = gtk::gdk::Display::default()
+        && let Some(surf) = window.surface()
+        && let Some(mon) = display.monitor_at_surface(&surf)
+    {
+        let g = mon.geometry();
+        return (g.width(), g.height());
+    }
+    (1920, 1080)
+}
+
+#[cfg(feature = "layer-shell")]
+fn apply_position(window: &gtk::ApplicationWindow, x: i32, y: i32) {
+    use gtk4_layer_shell::{Edge, LayerShell};
+    window.set_margin(Edge::Left, x);
+    window.set_margin(Edge::Top, y);
 }

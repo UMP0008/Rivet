@@ -3,47 +3,24 @@ use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
-pub enum PetSpecies {
+pub enum PetCharacter {
     #[default]
-    Neko,
-    Kitsune,
-    Slime,
-    Ghost,
+    Robin,
+    Nami,
 }
 
-impl PetSpecies {
+impl PetCharacter {
     pub fn next(self) -> Self {
         match self {
-            Self::Neko => Self::Kitsune,
-            Self::Kitsune => Self::Slime,
-            Self::Slime => Self::Ghost,
-            Self::Ghost => Self::Neko,
+            Self::Robin => Self::Nami,
+            Self::Nami => Self::Robin,
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Neko => "Neko",
-            Self::Kitsune => "Kitsune",
-            Self::Slime => "Slime",
-            Self::Ghost => "Ghost",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "kebab-case")]
-pub enum PetAnchor {
-    #[default]
-    Desktop,
-    Notch,
-}
-
-impl PetAnchor {
-    pub fn toggle(self) -> Self {
-        match self {
-            Self::Desktop => Self::Notch,
-            Self::Notch => Self::Desktop,
+            Self::Robin => "Nico Robin",
+            Self::Nami => "Nami",
         }
     }
 }
@@ -54,25 +31,24 @@ pub enum PetMood {
     Happy,
     Vibing,
     Sleepy,
-    Charging,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PetState {
     pub enabled: bool,
-    pub name: String,
-    pub species: PetSpecies,
-    pub anchor: PetAnchor,
+    pub character: PetCharacter,
+    pub x: i32,
+    pub y: i32,
 }
 
 impl Default for PetState {
     fn default() -> Self {
         Self {
-            enabled: false,
-            name: "Kuro".into(),
-            species: PetSpecies::Neko,
-            anchor: PetAnchor::Desktop,
+            enabled: true,
+            character: PetCharacter::Robin,
+            x: 1690,
+            y: 840,
         }
     }
 }
@@ -119,10 +95,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cycles_pet_species_and_anchors() {
-        assert_eq!(PetSpecies::Neko.next(), PetSpecies::Kitsune);
-        assert_eq!(PetSpecies::Ghost.next(), PetSpecies::Neko);
-        assert_eq!(PetAnchor::Desktop.toggle(), PetAnchor::Notch);
-        assert_eq!(PetAnchor::Notch.toggle(), PetAnchor::Desktop);
+    fn cycles_anime_girl_characters() {
+        assert_eq!(PetCharacter::Robin.next(), PetCharacter::Nami);
+        assert_eq!(PetCharacter::Nami.next(), PetCharacter::Robin);
+        assert_eq!(PetCharacter::Robin.label(), "Nico Robin");
+        assert_eq!(PetCharacter::Nami.label(), "Nami");
     }
 }

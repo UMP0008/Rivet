@@ -116,6 +116,14 @@ fn with_overview(f: impl FnOnce(&OverviewSurface)) {
     });
 }
 
+fn with_pet(f: impl FnOnce(&PetOverlay)) {
+    SHELL.with(|cell| {
+        if let Some(shell) = cell.borrow().as_ref() {
+            f(&shell.pet);
+        }
+    });
+}
+
 fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
     SHELL.with(|cell| {
         let borrow = cell.borrow();
@@ -868,7 +876,7 @@ fn start_background_services(
             // 4. Live MPRIS2 media watcher + on-demand PipeWire audio visualizer + synced lyrics.
             {
                 let (media_tx, mut media_rx) = tokio::sync::mpsc::channel(16);
-                let (viz_active_tx, viz_active_rx) = tokio::sync::watch::channel(false);
+                let (viz_active_tx, viz_active_rx) = tokio::sync::watch::channel(true);
                 let (viz_levels_tx, mut viz_levels_rx) = tokio::sync::mpsc::channel(4);
 
                 spawn_mpris_watcher(media_tx, media_cmd_rx);
@@ -878,6 +886,7 @@ fn start_background_services(
                     while let Some(bars) = viz_levels_rx.recv().await {
                         glib::MainContext::default().invoke(move || {
                             with_island(|island| island.on_viz_bars(bars));
+                            with_pet(|pet| pet.on_audio_bars(&bars));
                         });
                     }
                 });
@@ -890,7 +899,10 @@ fn start_background_services(
                         match maybe_snap {
                             Some(snap) => {
                                 let playing = snap.status == MediaPlaybackStatus::Playing;
-                                let _ = viz_active_tx.send(playing);
+                                let _ = viz_active_tx.send(true);
+                                glib::MainContext::default().invoke(move || {
+                                    with_pet(|pet| pet.set_music_playing(playing));
+                                });
 
                                 // Detect Play / Pause / Next / Fast-Forward / Rewind Fn-key actions
                                 // and flash a crisp transient OSD in the notch.
