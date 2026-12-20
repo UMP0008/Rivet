@@ -1,8 +1,11 @@
-//! Zero-idle-CPU Linux `evdev` multi-touchscreen monitor and gesture recognizer.
+//! Zero-idle-CPU Linux `evdev` touchscreen & trackpad multi-touch monitor.
 //!
-//! Opens the system's direct multi-touch screen (e.g. `ELAN Touchscreen`) in a dedicated
-//! blocking OS thread so it consumes 0% CPU when untouched. Emits normalized touch points
-//! for live ripple animations and recognizes multi-finger / edge gestures cleanly.
+//! - Opens the direct touchscreen (e.g. `ELAN Touchscreen`) in a blocking OS thread:
+//!   emits exact normalized touch points for the ripple overlay + multi-finger/edge gestures.
+//! - Opens the multi-touch touchpad (e.g. `DLL06FE Touchpad`) in a blocking OS thread:
+//!   recognizes 3-finger vertical and 4-finger gestures directly with zero Hyprland Lua quirks.
+//!
+//! Both threads block in `read(2)` and consume 0.0% CPU when idle.
 
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -16,6 +19,8 @@ const EV_SYN: u16 = 0x00;
 const EV_ABS: u16 = 0x03;
 const SYN_REPORT: u16 = 0x00;
 
+const ABS_X: u16 = 0x00;
+const ABS_Y: u16 = 0x01;
 const ABS_MT_SLOT: u16 = 0x2f;
 const ABS_MT_POSITION_X: u16 = 0x35;
 const ABS_MT_POSITION_Y: u16 = 0x36;
@@ -68,7 +73,7 @@ pub struct TouchPointEvent {
     pub y_norm: f64,
 }
 
-/// Recognized multi-finger or edge touchscreen gestures.
+/// Recognized multi-finger or edge gestures (from touchscreen or trackpad).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TouchGesture {
     ThreeFingerUp,
@@ -81,11 +86,17 @@ pub enum TouchGesture {
     BottomEdgeUp,
 }
 
-/// Unified event emitted by the touchscreen monitor.
+/// Unified event emitted by the touchscreen & trackpad monitors.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TouchSignal {
     Point(TouchPointEvent),
     Gesture(TouchGesture),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputKind {
+    Touchscreen,
+    Touchpad,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -99,35 +110,69 @@ struct ActiveSlot {
 }
 
 /// Pure, testable multi-touch state machine & gesture recognizer.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct TouchTracker {
+    kind: InputKind,
     current_slot: i32,
     slots: HashMap<i32, ActiveSlot>,
+    /// Remembers last known `(x, y)` per slot so kernel `evdev` coordinate deduplication
+    /// never falls back to a bogus default like `(0.5, 0.5)`.
+    last_slot_pos: HashMap<i32, (f64, f64)>,
     peak_fingers: usize,
     gesture_fired: bool,
     multi_start_centroid: Option<(f64, f64)>,
+    multi_last_centroid: Option<(f64, f64)>,
     multi_finger_count: usize,
 }
 
+impl Default for TouchTracker {
+    fn default() -> Self {
+        Self::new(InputKind::Touchscreen)
+    }
+}
+
 impl TouchTracker {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(kind: InputKind) -> Self {
+        Self {
+            kind,
+            current_slot: 0,
+            slots: HashMap::new(),
+            last_slot_pos: HashMap::new(),
+            peak_fingers: 0,
+            gesture_fired: false,
+            multi_start_centroid: None,
+            multi_last_centroid: None,
+            multi_finger_count: 0,
+        }
     }
 
-    /// Processes a single normalized `evdev` field update; call [`Self::flush_syn`] on `SYN_REPORT`.
-    pub fn handle_abs(&mut self, code: u16, value: i32, min_x: i32, max_x: i32, min_y: i32, max_y: i32) {
+    /// Processes a single `EV_ABS` event; call [`Self::flush_syn`] on `SYN_REPORT`.
+    pub fn handle_abs(
+        &mut self,
+        code: u16,
+        value: i32,
+        min_x: i32,
+        max_x: i32,
+        min_y: i32,
+        max_y: i32,
+    ) {
         match code {
             ABS_MT_SLOT => {
                 self.current_slot = value;
             }
             ABS_MT_TRACKING_ID => {
                 if value >= 0 {
+                    let (lx, ly) = self
+                        .last_slot_pos
+                        .get(&self.current_slot)
+                        .copied()
+                        .unwrap_or((0.5, 0.5));
                     let entry = self.slots.entry(self.current_slot).or_insert(ActiveSlot {
                         tracking_id: value,
-                        start_x: 0.5,
-                        start_y: 0.5,
-                        x: 0.5,
-                        y: 0.5,
+                        start_x: lx,
+                        start_y: ly,
+                        x: lx,
+                        y: ly,
                         dirty_phase: Some(TouchPhase::Down),
                     });
                     entry.tracking_id = value;
@@ -139,12 +184,15 @@ impl TouchTracker {
             }
             ABS_MT_POSITION_X => {
                 let norm = normalize_axis(value, min_x, max_x);
+                let pos = self.last_slot_pos.entry(self.current_slot).or_insert((norm, 0.5));
+                pos.0 = norm;
+                let ly = pos.1;
                 let entry = self.slots.entry(self.current_slot).or_insert(ActiveSlot {
                     tracking_id: 0,
                     start_x: norm,
-                    start_y: 0.5,
+                    start_y: ly,
                     x: norm,
-                    y: 0.5,
+                    y: ly,
                     dirty_phase: Some(TouchPhase::Down),
                 });
                 if entry.dirty_phase == Some(TouchPhase::Down) {
@@ -156,11 +204,14 @@ impl TouchTracker {
             }
             ABS_MT_POSITION_Y => {
                 let norm = normalize_axis(value, min_y, max_y);
+                let pos = self.last_slot_pos.entry(self.current_slot).or_insert((0.5, norm));
+                pos.1 = norm;
+                let lx = pos.0;
                 let entry = self.slots.entry(self.current_slot).or_insert(ActiveSlot {
                     tracking_id: 0,
-                    start_x: 0.5,
+                    start_x: lx,
                     start_y: norm,
-                    x: 0.5,
+                    x: lx,
                     y: norm,
                     dirty_phase: Some(TouchPhase::Down),
                 });
@@ -171,23 +222,33 @@ impl TouchTracker {
                 }
                 entry.y = norm;
             }
+            ABS_X => {
+                let norm = normalize_axis(value, min_x, max_x);
+                self.last_slot_pos.entry(0).or_insert((norm, 0.5)).0 = norm;
+            }
+            ABS_Y => {
+                let norm = normalize_axis(value, min_y, max_y);
+                self.last_slot_pos.entry(0).or_insert((0.5, norm)).1 = norm;
+            }
             _ => {}
         }
     }
 
-    /// Commits a `SYN_REPORT` frame, returning all point events and any recognized gesture.
+    /// Commits a `SYN_REPORT` frame, returning point events (touchscreen only) and any gesture.
     pub fn flush_syn(&mut self) -> Vec<TouchSignal> {
         let mut out = Vec::new();
         let mut to_remove = Vec::new();
 
         for (&slot_id, slot) in &mut self.slots {
             if let Some(phase) = slot.dirty_phase.take() {
-                out.push(TouchSignal::Point(TouchPointEvent {
-                    slot: slot_id,
-                    phase,
-                    x_norm: slot.x,
-                    y_norm: slot.y,
-                }));
+                if self.kind == InputKind::Touchscreen {
+                    out.push(TouchSignal::Point(TouchPointEvent {
+                        slot: slot_id,
+                        phase,
+                        x_norm: slot.x,
+                        y_norm: slot.y,
+                    }));
+                }
                 if phase == TouchPhase::Up {
                     to_remove.push(slot_id);
                 }
@@ -200,9 +261,20 @@ impl TouchTracker {
 
         let active_count = self.slots.len();
         if active_count == 0 {
+            // Fast-flick fallback: if 3+ fingers swiped and lifted before the continuous threshold,
+            // evaluate the final displacement on release.
+            if !self.gesture_fired
+                && self.peak_fingers >= 3
+                && let (Some((sx, sy)), Some((lx, ly))) =
+                    (self.multi_start_centroid, self.multi_last_centroid)
+                && let Some(g) = self.classify_multi_swipe(self.peak_fingers, lx - sx, ly - sy, 0.055)
+            {
+                out.push(TouchSignal::Gesture(g));
+            }
             self.peak_fingers = 0;
             self.gesture_fired = false;
             self.multi_start_centroid = None;
+            self.multi_last_centroid = None;
             self.multi_finger_count = 0;
             return out;
         }
@@ -214,52 +286,56 @@ impl TouchTracker {
         if !self.gesture_fired {
             if active_count >= 3 {
                 let (cx, cy) = self.centroid();
-                if self.multi_finger_count != active_count {
-                    // Anchor centroid when the 3rd or 4th finger lands.
-                    self.multi_finger_count = active_count;
-                    self.multi_start_centroid = Some((cx, cy));
-                } else if let Some((sx, sy)) = self.multi_start_centroid {
-                    let dx = cx - sx;
-                    let dy = cy - sy;
-                    let threshold = if active_count >= 4 { 0.11 } else { 0.13 };
-                    if dy.abs() > dx.abs() * 1.25 && dy.abs() >= threshold {
-                        let gesture = match (active_count >= 4, dy < 0.0) {
-                            (true, true) => TouchGesture::FourFingerUp,
-                            (true, false) => TouchGesture::FourFingerDown,
-                            (false, true) => TouchGesture::ThreeFingerUp,
-                            (false, false) => TouchGesture::ThreeFingerDown,
-                        };
-                        self.gesture_fired = true;
-                        out.push(TouchSignal::Gesture(gesture));
-                    } else if active_count == 3 && dx.abs() > dy.abs() * 1.25 && dx.abs() >= threshold
-                    {
-                        let gesture = if dx < 0.0 {
-                            TouchGesture::ThreeFingerLeft
+                match self.multi_start_centroid {
+                    None => {
+                        self.multi_start_centroid = Some((cx, cy));
+                        self.multi_last_centroid = Some((cx, cy));
+                        self.multi_finger_count = active_count;
+                    }
+                    Some((sx, sy)) => {
+                        // If a 4th finger lands before much movement, upgrade finger count & re-anchor.
+                        if active_count > self.multi_finger_count
+                            && (cx - sx).hypot(cy - sy) < 0.04
+                        {
+                            self.multi_finger_count = active_count;
+                            self.multi_start_centroid = Some((cx, cy));
+                            self.multi_last_centroid = Some((cx, cy));
                         } else {
-                            TouchGesture::ThreeFingerRight
-                        };
-                        self.gesture_fired = true;
-                        out.push(TouchSignal::Gesture(gesture));
+                            self.multi_last_centroid = Some((cx, cy));
+                            let thresh = match self.kind {
+                                InputKind::Touchpad => 0.075,
+                                InputKind::Touchscreen => 0.070,
+                            };
+                            if let Some(g) = self.classify_multi_swipe(
+                                self.peak_fingers,
+                                cx - sx,
+                                cy - sy,
+                                thresh,
+                            ) {
+                                self.gesture_fired = true;
+                                out.push(TouchSignal::Gesture(g));
+                            }
+                        }
                     }
                 }
-            } else if active_count == 1
+            } else if self.kind == InputKind::Touchscreen
+                && active_count == 1
                 && self.peak_fingers == 1
                 && let Some(slot) = self.slots.values().next()
             {
                 let dy = slot.y - slot.start_y;
                 let dx = (slot.x - slot.start_x).abs();
-                // Top-center edge swipe down -> Dynamic Island Hub
-                if slot.start_y <= 0.035
-                    && (0.28..=0.72).contains(&slot.start_x)
-                    && dy >= 0.085
-                    && dy > dx * 1.3
+                if slot.start_y <= 0.04
+                    && (0.25..=0.75).contains(&slot.start_x)
+                    && dy >= 0.07
+                    && dy > dx * 1.15
                 {
                     self.gesture_fired = true;
                     out.push(TouchSignal::Gesture(TouchGesture::TopEdgeDown));
-                } else if slot.start_y >= 0.965
-                    && (0.22..=0.78).contains(&slot.start_x)
-                    && dy <= -0.085
-                    && (-dy) > dx * 1.3
+                } else if slot.start_y >= 0.96
+                    && (0.20..=0.80).contains(&slot.start_x)
+                    && dy <= -0.07
+                    && (-dy) > dx * 1.15
                 {
                     self.gesture_fired = true;
                     out.push(TouchSignal::Gesture(TouchGesture::BottomEdgeUp));
@@ -268,6 +344,37 @@ impl TouchTracker {
         }
 
         out
+    }
+
+    fn classify_multi_swipe(
+        &self,
+        fingers: usize,
+        dx: f64,
+        dy: f64,
+        threshold: f64,
+    ) -> Option<TouchGesture> {
+        if dy.abs() > dx.abs() * 1.15 && dy.abs() >= threshold {
+            return Some(match (fingers >= 4, dy < 0.0) {
+                (true, true) => TouchGesture::FourFingerUp,
+                (true, false) => TouchGesture::FourFingerDown,
+                (false, true) => TouchGesture::ThreeFingerUp,
+                (false, false) => TouchGesture::ThreeFingerDown,
+            });
+        }
+        // Horizontal 3-finger workspace swipe on touchscreen only (trackpad horizontal is
+        // handled natively by Hyprland's 1:1 `action = "workspace"` gesture).
+        if self.kind == InputKind::Touchscreen
+            && fingers == 3
+            && dx.abs() > dy.abs() * 1.15
+            && dx.abs() >= threshold
+        {
+            return Some(if dx < 0.0 {
+                TouchGesture::ThreeFingerLeft
+            } else {
+                TouchGesture::ThreeFingerRight
+            });
+        }
+        None
     }
 
     fn centroid(&self) -> (f64, f64) {
@@ -285,7 +392,8 @@ fn normalize_axis(value: i32, min: i32, max: i32) -> f64 {
     ((value - min) as f64 / span).clamp(0.0, 1.0)
 }
 
-struct DiscoveredTouchscreen {
+struct DiscoveredDevice {
+    kind: InputKind,
     path: PathBuf,
     min_x: i32,
     max_x: i32,
@@ -303,26 +411,44 @@ fn query_abs_info(file: &File, req: u64) -> Option<InputAbsInfo> {
     }
 }
 
-fn discover_touchscreen() -> Option<DiscoveredTouchscreen> {
-    let entries = fs::read_dir("/sys/class/input").ok()?;
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !name.starts_with("event") {
-            continue;
-        }
-        let dev_name_path = entry.path().join("device/name");
+fn discover_devices() -> Vec<DiscoveredDevice> {
+    let mut found = Vec::new();
+    let mut has_touchscreen = false;
+    let mut has_touchpad = false;
+
+    let Ok(entries) = fs::read_dir("/sys/class/input") else {
+        return found;
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("event"))
+        .collect();
+    names.sort();
+
+    for name in names {
+        let dev_name_path = Path::new("/sys/class/input").join(&name).join("device/name");
         let Ok(dev_name) = fs::read_to_string(&dev_name_path) else {
             continue;
         };
         let lower = dev_name.trim().to_ascii_lowercase();
-        let looks_like_touchscreen = lower.contains("touchscreen")
-            || lower.contains("touch screen")
-            || (lower.contains("elan") && !lower.contains("touchpad") && !lower.contains("unknown"))
-            || (lower.contains("goodix") && !lower.contains("touchpad"))
-            || (lower.contains("wacom") && lower.contains("finger"));
-        if !looks_like_touchscreen || lower.contains("unknown") {
+        if lower.contains("unknown") {
             continue;
         }
+
+        let kind = if !has_touchpad && lower.contains("touchpad") {
+            InputKind::Touchpad
+        } else if !has_touchscreen
+            && (lower.contains("touchscreen")
+                || lower.contains("touch screen")
+                || (lower.contains("elan") && !lower.contains("touchpad"))
+                || (lower.contains("goodix") && !lower.contains("touchpad"))
+                || (lower.contains("wacom") && lower.contains("finger")))
+        {
+            InputKind::Touchscreen
+        } else {
+            continue;
+        };
 
         let dev_path = Path::new("/dev/input").join(&name);
         let Ok(file) = File::open(&dev_path) else {
@@ -332,7 +458,12 @@ fn discover_touchscreen() -> Option<DiscoveredTouchscreen> {
             query_abs_info(&file, EVIOCGABS_MT_X),
             query_abs_info(&file, EVIOCGABS_MT_Y),
         ) {
-            return Some(DiscoveredTouchscreen {
+            match kind {
+                InputKind::Touchscreen => has_touchscreen = true,
+                InputKind::Touchpad => has_touchpad = true,
+            }
+            found.push(DiscoveredDevice {
+                kind,
                 path: dev_path,
                 min_x: ax.minimum,
                 max_x: ax.maximum,
@@ -341,56 +472,66 @@ fn discover_touchscreen() -> Option<DiscoveredTouchscreen> {
             });
         }
     }
-    None
+    found
 }
 
-/// Spawns a blocking OS thread reading the system touchscreen (if present & readable).
-/// Returns a receiver for live touch points and recognized touchscreen gestures.
+/// Spawns blocking OS threads reading the system touchscreen & touchpad (if present & readable).
+/// Returns a unified receiver for live touchscreen points and recognized gestures.
 pub fn spawn_touch_monitor() -> mpsc::Receiver<TouchSignal> {
     let (tx, rx) = mpsc::channel(256);
 
-    std::thread::Builder::new()
-        .name("rivet-touch".to_string())
-        .spawn(move || {
-            let Some(dev) = discover_touchscreen() else {
-                return;
-            };
-            let Ok(mut file) = File::open(&dev.path) else {
-                return;
-            };
+    for dev in discover_devices() {
+        let tx_dev = tx.clone();
+        let thread_name = match dev.kind {
+            InputKind::Touchscreen => "rivet-touch",
+            InputKind::Touchpad => "rivet-pad",
+        };
+        std::thread::Builder::new()
+            .name(thread_name.to_string())
+            .spawn(move || {
+                let Ok(mut file) = File::open(&dev.path) else {
+                    return;
+                };
+                let mut tracker = TouchTracker::new(dev.kind);
+                let ev_size = std::mem::size_of::<RawInputEvent>();
+                let mut buf = vec![0u8; ev_size * 32];
 
-            let mut tracker = TouchTracker::new();
-            let ev_size = std::mem::size_of::<RawInputEvent>();
-            let mut buf = vec![0u8; ev_size * 32];
-
-            while let Ok(n) = file.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-                let count = n / ev_size;
-                for i in 0..count {
-                    let offset = i * ev_size;
-                    // Safety: `RawInputEvent` is `#[repr(C)]` plain integers and `offset + ev_size <= n`.
-                    let ev = unsafe {
-                        std::ptr::read_unaligned(buf.as_ptr().add(offset).cast::<RawInputEvent>())
-                    };
-                    match (ev.type_, ev.code) {
-                        (EV_ABS, code) => {
-                            tracker.handle_abs(code, ev.value, dev.min_x, dev.max_x, dev.min_y, dev.max_y);
-                        }
-                        (EV_SYN, SYN_REPORT) => {
-                            for sig in tracker.flush_syn() {
-                                if tx.blocking_send(sig).is_err() {
-                                    return;
+                while let Ok(n) = file.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    let count = n / ev_size;
+                    for i in 0..count {
+                        let offset = i * ev_size;
+                        // Safety: `RawInputEvent` is `#[repr(C)]` plain integers and `offset + ev_size <= n`.
+                        let ev = unsafe {
+                            std::ptr::read_unaligned(buf.as_ptr().add(offset).cast::<RawInputEvent>())
+                        };
+                        match (ev.type_, ev.code) {
+                            (EV_ABS, code) => {
+                                tracker.handle_abs(
+                                    code,
+                                    ev.value,
+                                    dev.min_x,
+                                    dev.max_x,
+                                    dev.min_y,
+                                    dev.max_y,
+                                );
+                            }
+                            (EV_SYN, SYN_REPORT) => {
+                                for sig in tracker.flush_syn() {
+                                    if tx_dev.blocking_send(sig).is_err() {
+                                        return;
+                                    }
                                 }
                             }
+                            _ => {}
                         }
-                        _ => {}
                     }
                 }
-            }
-        })
-        .ok();
+            })
+            .ok();
+    }
 
     rx
 }
@@ -416,34 +557,58 @@ mod tests {
 
     #[test]
     fn recognizes_three_finger_swipe_up_once_per_gesture() {
-        let mut t = TouchTracker::new();
+        let mut t = TouchTracker::new(InputKind::Touchpad);
         push_finger(&mut t, 0, 10, 400, 600);
         push_finger(&mut t, 1, 11, 500, 600);
         push_finger(&mut t, 2, 12, 600, 600);
         let s1 = t.flush_syn();
         assert!(!s1.iter().any(|s| matches!(s, TouchSignal::Gesture(_))));
 
-        move_finger(&mut t, 0, 400, 400);
-        move_finger(&mut t, 1, 500, 400);
-        move_finger(&mut t, 2, 600, 400);
+        move_finger(&mut t, 0, 400, 500);
+        move_finger(&mut t, 1, 500, 500);
+        move_finger(&mut t, 2, 600, 500);
         let s2 = t.flush_syn();
         assert!(s2.contains(&TouchSignal::Gesture(TouchGesture::ThreeFingerUp)));
 
         // Continuing upward should not re-trigger until fingers lift.
-        move_finger(&mut t, 0, 400, 200);
-        move_finger(&mut t, 1, 500, 200);
-        move_finger(&mut t, 2, 600, 200);
+        move_finger(&mut t, 0, 400, 300);
+        move_finger(&mut t, 1, 500, 300);
+        move_finger(&mut t, 2, 600, 300);
         let s3 = t.flush_syn();
         assert!(!s3.iter().any(|s| matches!(s, TouchSignal::Gesture(_))));
     }
 
     #[test]
+    fn preserves_last_slot_position_when_evdev_deduplicates_axis() {
+        let mut t = TouchTracker::new(InputKind::Touchscreen);
+        push_finger(&mut t, 0, 1, 200, 800);
+        let _ = t.flush_syn();
+        push_finger(&mut t, 0, -1, 0, 0);
+        let _ = t.flush_syn();
+
+        // Second tap at exact same X (kernel omits ABS_MT_POSITION_X, sends only Y)
+        t.handle_abs(ABS_MT_SLOT, 0, 0, 1000, 0, 1000);
+        t.handle_abs(ABS_MT_TRACKING_ID, 2, 0, 1000, 0, 1000);
+        t.handle_abs(ABS_MT_POSITION_Y, 820, 0, 1000, 0, 1000);
+        let sigs = t.flush_syn();
+        assert_eq!(
+            sigs,
+            vec![TouchSignal::Point(TouchPointEvent {
+                slot: 0,
+                phase: TouchPhase::Down,
+                x_norm: 0.2,
+                y_norm: 0.82,
+            })]
+        );
+    }
+
+    #[test]
     fn recognizes_top_edge_swipe_down() {
-        let mut t = TouchTracker::new();
+        let mut t = TouchTracker::new(InputKind::Touchscreen);
         push_finger(&mut t, 0, 1, 500, 10);
         let _ = t.flush_syn();
 
-        move_finger(&mut t, 0, 505, 140);
+        move_finger(&mut t, 0, 505, 110);
         let sigs = t.flush_syn();
         assert!(sigs.contains(&TouchSignal::Gesture(TouchGesture::TopEdgeDown)));
     }

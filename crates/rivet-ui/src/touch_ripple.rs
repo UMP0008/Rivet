@@ -1,5 +1,5 @@
-//! Click-through Wayland Layer-Shell overlay that renders tactile AMOLED ripple
-//! animations at the exact screen coordinates touched on a touchscreen.
+//! Click-through Wayland Layer-Shell overlay that renders pure expanding AMOLED
+//! ripples at the exact screen coordinates touched on a touchscreen.
 //!
 //! Hidden (`set_visible(false)`) whenever idle so it uses 0% CPU and 0 GPU frames.
 
@@ -14,7 +14,7 @@ use gtk::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 const RIPPLE_DURATION_SECS: f64 = 0.34;
-const TRAIL_DISTANCE_PX: f64 = 34.0;
+const TRAIL_DISTANCE_PX: f64 = 38.0;
 
 #[derive(Debug, Clone)]
 struct Ripple {
@@ -25,22 +25,20 @@ struct Ripple {
     is_trail: bool,
 }
 
-#[derive(Debug, Clone)]
-struct ActiveContact {
-    x_norm: f64,
-    y_norm: f64,
-    last_trail_x: f64,
-    last_trail_y: f64,
+#[derive(Debug, Clone, Copy)]
+struct TrailAnchor {
+    last_x: f64,
+    last_y: f64,
 }
 
 struct RippleInner {
     ripples: Vec<Ripple>,
-    contacts: HashMap<i32, ActiveContact>,
+    trails: HashMap<i32, TrailAnchor>,
     accent_rgb: [u8; 3],
     ticking: bool,
 }
 
-/// Click-through fullscreen overlay rendering live touch-point ripples.
+/// Click-through fullscreen overlay rendering pure expanding touch-point ripples.
 #[derive(Clone)]
 pub struct TouchRippleOverlay {
     window: gtk::ApplicationWindow,
@@ -87,7 +85,7 @@ impl TouchRippleOverlay {
 
         let inner = Rc::new(RefCell::new(RippleInner {
             ripples: Vec::with_capacity(24),
-            contacts: HashMap::new(),
+            trails: HashMap::new(),
             accent_rgb: [235, 240, 255],
             ticking: false,
         }));
@@ -106,14 +104,13 @@ impl TouchRippleOverlay {
                 st.accent_rgb[1] as f64 / 255.0,
                 st.accent_rgb[2] as f64 / 255.0,
             );
-            // Brighten accent slightly so it reads cleanly on pure AMOLED black and bright wallpapers.
             let rr = (ar * 0.68 + 0.32).clamp(0.0, 1.0);
             let rg = (ag * 0.68 + 0.32).clamp(0.0, 1.0);
             let rb = (ab * 0.68 + 0.32).clamp(0.0, 1.0);
 
-            // 1. Expanding ripples
             for r in &st.ripples {
-                let t = (now.duration_since(r.born).as_secs_f64() / RIPPLE_DURATION_SECS).clamp(0.0, 1.0);
+                let t = (now.duration_since(r.born).as_secs_f64() / RIPPLE_DURATION_SECS)
+                    .clamp(0.0, 1.0);
                 if t >= 1.0 {
                     continue;
                 }
@@ -121,50 +118,25 @@ impl TouchRippleOverlay {
                 let fade = (1.0 - t).powi(2);
                 let cx = r.x_norm * w;
                 let cy = r.y_norm * h;
-                let rad = 7.0 + r.max_radius * ease;
+                let rad = 5.0 + r.max_radius * ease;
 
-                // Soft inner wash
-                let wash_alpha = if r.is_trail { 0.08 * fade } else { 0.16 * fade };
+                // Soft radial inner wash
+                let wash_alpha = if r.is_trail { 0.07 * fade } else { 0.16 * fade };
                 let grad = cairo::RadialGradient::new(cx, cy, 0.0, cx, cy, rad);
-                grad.add_color_stop_rgba(0.0, rr, rg, rb, wash_alpha);
-                grad.add_color_stop_rgba(0.72, rr, rg, rb, wash_alpha * 0.45);
+                grad.add_color_stop_rgba(0.0, rr, rg, rb, wash_alpha * 0.25);
+                grad.add_color_stop_rgba(0.74, rr, rg, rb, wash_alpha);
                 grad.add_color_stop_rgba(1.0, rr, rg, rb, 0.0);
                 let _ = cr.set_source(&grad);
                 cr.arc(cx, cy, rad, 0.0, std::f64::consts::TAU);
                 let _ = cr.fill();
 
-                // Crisp outer ring
-                let ring_alpha = if r.is_trail { 0.34 * fade } else { 0.72 * fade };
+                // Crisp expanding outer ripple ring (no central pointer dot)
+                let ring_alpha = if r.is_trail { 0.36 * fade } else { 0.78 * fade };
                 let ring_w = if r.is_trail { 1.25 } else { 2.0 * (1.0 - 0.35 * t) };
                 cr.set_source_rgba(rr, rg, rb, ring_alpha);
                 cr.set_line_width(ring_w);
                 cr.arc(cx, cy, rad, 0.0, std::f64::consts::TAU);
                 let _ = cr.stroke();
-            }
-
-            // 2. Live held finger contact halos
-            for c in st.contacts.values() {
-                let cx = c.x_norm * w;
-                let cy = c.y_norm * h;
-
-                // Soft accent halo
-                let halo = cairo::RadialGradient::new(cx, cy, 0.0, cx, cy, 22.0);
-                halo.add_color_stop_rgba(0.0, rr, rg, rb, 0.28);
-                halo.add_color_stop_rgba(0.6, rr, rg, rb, 0.10);
-                halo.add_color_stop_rgba(1.0, rr, rg, rb, 0.0);
-                let _ = cr.set_source(&halo);
-                cr.arc(cx, cy, 22.0, 0.0, std::f64::consts::TAU);
-                let _ = cr.fill();
-
-                // Crisp white-tinted core contact ring
-                cr.set_source_rgba(1.0, 1.0, 1.0, 0.85);
-                cr.set_line_width(1.6);
-                cr.arc(cx, cy, 8.5, 0.0, std::f64::consts::TAU);
-                let _ = cr.stroke();
-
-                cr.set_source_rgba(1.0, 1.0, 1.0, 0.92);
-                cr.arc(cx, cy, 2.6, 0.0, std::f64::consts::TAU);
-                let _ = cr.fill();
             }
         });
 
@@ -186,13 +158,11 @@ impl TouchRippleOverlay {
     pub fn on_touch_down(&self, slot: i32, x_norm: f64, y_norm: f64) {
         {
             let mut st = self.inner.borrow_mut();
-            st.contacts.insert(
+            st.trails.insert(
                 slot,
-                ActiveContact {
-                    x_norm,
-                    y_norm,
-                    last_trail_x: x_norm,
-                    last_trail_y: y_norm,
+                TrailAnchor {
+                    last_x: x_norm,
+                    last_y: y_norm,
                 },
             );
             st.ripples.push(Ripple {
@@ -214,15 +184,13 @@ impl TouchRippleOverlay {
     pub fn on_touch_move(&self, slot: i32, x_norm: f64, y_norm: f64) {
         let w = self.drawing_area.width().max(1) as f64;
         let h = self.drawing_area.height().max(1) as f64;
-        {
+        let spawned = {
             let mut st = self.inner.borrow_mut();
-            let spawn_trail = if let Some(c) = st.contacts.get_mut(&slot) {
-                c.x_norm = x_norm;
-                c.y_norm = y_norm;
-                let dist = ((x_norm - c.last_trail_x) * w).hypot((y_norm - c.last_trail_y) * h);
+            let should_spawn = if let Some(anchor) = st.trails.get_mut(&slot) {
+                let dist = ((x_norm - anchor.last_x) * w).hypot((y_norm - anchor.last_y) * h);
                 if dist >= TRAIL_DISTANCE_PX {
-                    c.last_trail_x = x_norm;
-                    c.last_trail_y = y_norm;
+                    anchor.last_x = x_norm;
+                    anchor.last_y = y_norm;
                     true
                 } else {
                     false
@@ -230,7 +198,7 @@ impl TouchRippleOverlay {
             } else {
                 false
             };
-            if spawn_trail {
+            if should_spawn {
                 st.ripples.push(Ripple {
                     x_norm,
                     y_norm,
@@ -239,24 +207,16 @@ impl TouchRippleOverlay {
                     is_trail: true,
                 });
             }
+            should_spawn
+        };
+        if spawned {
+            self.ensure_animating();
         }
-        self.ensure_animating();
     }
 
     /// Feeds a finger-up event at normalized `(x_norm, y_norm)`.
-    pub fn on_touch_up(&self, slot: i32, x_norm: f64, y_norm: f64) {
-        {
-            let mut st = self.inner.borrow_mut();
-            st.contacts.remove(&slot);
-            st.ripples.push(Ripple {
-                x_norm,
-                y_norm,
-                born: Instant::now(),
-                max_radius: 26.0,
-                is_trail: true,
-            });
-        }
-        self.ensure_animating();
+    pub fn on_touch_up(&self, slot: i32, _x_norm: f64, _y_norm: f64) {
+        self.inner.borrow_mut().trails.remove(&slot);
     }
 
     fn ensure_animating(&self) {
@@ -282,7 +242,7 @@ impl TouchRippleOverlay {
                 let mut st = inner_tick.borrow_mut();
                 st.ripples
                     .retain(|r| now.duration_since(r.born).as_secs_f64() < RIPPLE_DURATION_SECS);
-                let empty = st.ripples.is_empty() && st.contacts.is_empty();
+                let empty = st.ripples.is_empty();
                 if empty {
                     st.ticking = false;
                 }
