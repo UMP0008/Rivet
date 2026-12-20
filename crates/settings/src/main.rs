@@ -747,7 +747,7 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
     let tb_c = targets_box.clone();
     g3.append(&switch_row(
         "Auto-Sync System Apps",
-        "Push Rivet's AMOLED palette and live accent to apps whenever wallpaper or accent changes",
+        "Push your live accent color and translucent tint to apps whenever wallpaper or accent changes",
         cur_sync,
         move |v| {
             tb_c.set_visible(v);
@@ -757,6 +757,23 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
             } else {
                 "System-wide theme sync paused"
             });
+        },
+    ));
+
+    targets_box.append(&row_sep());
+    let cur_sop = (ctx.cfg.borrow().theme.system_opacity * 100.0).round();
+    let ctx_sop = ctx.clone();
+    targets_box.append(&slider_row(
+        "App & Terminal Transparency",
+        "Background opacity for GTK windows, Kitty, and Foot terminals",
+        60.0,
+        100.0,
+        2.0,
+        cur_sop,
+        "%",
+        move |v| {
+            ctx_sop.cfg.borrow_mut().theme.system_opacity = (v / 100.0).clamp(0.60, 1.0);
+            ctx_sop.save_and_reload("System transparency updated");
         },
     ));
 

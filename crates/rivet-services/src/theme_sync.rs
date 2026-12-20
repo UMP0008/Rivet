@@ -9,13 +9,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Calibrated pure-AMOLED palette derived from the active Rivet accent.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Accent-tinted translucent palette derived from the active Rivet accent.
+#[derive(Clone, Debug, PartialEq)]
 pub struct RivetPalette {
     pub bg_void: String,
     pub bg_rail: String,
     pub bg_surface: String,
     pub bg_elevated: String,
+    pub bg_void_rgb: [u8; 3],
+    pub bg_rail_rgb: [u8; 3],
+    pub bg_surface_rgb: [u8; 3],
     pub fg_primary: String,
     pub fg_muted: String,
     pub accent: String,
@@ -23,6 +26,7 @@ pub struct RivetPalette {
     pub accent_soft: String,
     pub accent_fg: String,
     pub accent_rgb: [u8; 3],
+    pub opacity: f64,
 }
 
 /// Summary of which system targets were updated during a sync pass.
@@ -33,7 +37,7 @@ pub struct ThemeSyncReport {
 }
 
 impl RivetPalette {
-    /// Builds a pure-AMOLED palette from either the wallpaper's extracted RGB or
+    /// Builds an accent-tinted translucent palette from either the wallpaper's extracted RGB or
     /// the user's custom accent hex depending on `theme_cfg.use_wallpaper_accent`.
     pub fn resolve(theme_cfg: &ThemeConfig, wallpaper_rgb: Option<[u8; 3]>) -> Self {
         let rgb = if theme_cfg.use_wallpaper_accent {
@@ -45,13 +49,23 @@ impl RivetPalette {
         } else {
             hex_to_u8(&theme_cfg.accent_color, [217, 119, 69])
         };
-        Self::from_rgb(rgb)
+        Self::from_rgb_with_opacity(rgb, theme_cfg.system_opacity)
     }
 
-    pub fn from_rgb([r, g, b]: [u8; 3]) -> Self {
+    pub fn from_rgb(rgb: [u8; 3]) -> Self {
+        Self::from_rgb_with_opacity(rgb, 0.86)
+    }
+
+    pub fn from_rgb_with_opacity([r, g, b]: [u8; 3], opacity: f64) -> Self {
+        let opacity = opacity.clamp(0.60, 1.0);
         let accent = fmt_hex(r, g, b);
         let hover = lift_rgb([r, g, b], 0.14);
-        let soft = blend_rgb([r, g, b], [15, 15, 20], 0.22);
+        // Subtle accent-tinted dark glass tones (never harsh flat #000000)
+        let bg_void_rgb = blend_rgb([r, g, b], [14, 15, 20], 0.05);
+        let bg_rail_rgb = blend_rgb([r, g, b], [20, 21, 28], 0.07);
+        let bg_surface_rgb = blend_rgb([r, g, b], [27, 28, 37], 0.09);
+        let bg_elev_rgb = blend_rgb([r, g, b], [37, 38, 49], 0.11);
+        let soft = blend_rgb([r, g, b], bg_surface_rgb, 0.26);
         // WCAG relative luminance check for readable foreground on accent
         let lum = 0.2126 * (r as f64 / 255.0)
             + 0.7152 * (g as f64 / 255.0)
@@ -59,17 +73,21 @@ impl RivetPalette {
         let accent_fg = if lum > 0.52 { "#050507" } else { "#ffffff" };
 
         Self {
-            bg_void: "#000000".to_string(),
-            bg_rail: "#07070a".to_string(),
-            bg_surface: "#0f0f14".to_string(),
-            bg_elevated: "#17171f".to_string(),
+            bg_void: fmt_hex(bg_void_rgb[0], bg_void_rgb[1], bg_void_rgb[2]),
+            bg_rail: fmt_hex(bg_rail_rgb[0], bg_rail_rgb[1], bg_rail_rgb[2]),
+            bg_surface: fmt_hex(bg_surface_rgb[0], bg_surface_rgb[1], bg_surface_rgb[2]),
+            bg_elevated: fmt_hex(bg_elev_rgb[0], bg_elev_rgb[1], bg_elev_rgb[2]),
+            bg_void_rgb,
+            bg_rail_rgb,
+            bg_surface_rgb,
             fg_primary: "#f5f5f8".to_string(),
-            fg_muted: "#9a9ca8".to_string(),
+            fg_muted: "#a2a4b2".to_string(),
             accent,
             accent_hover: fmt_hex(hover[0], hover[1], hover[2]),
             accent_soft: fmt_hex(soft[0], soft[1], soft[2]),
             accent_fg: accent_fg.to_string(),
             accent_rgb: [r, g, b],
+            opacity,
         }
     }
 }
@@ -163,37 +181,39 @@ fn apply_gtk(config_dir: &Path, pal: &RivetPalette, font_family: &str) -> Result
 }
 
 pub fn render_gtk_css(pal: &RivetPalette) -> String {
+    let [vr, vg, vb] = pal.bg_void_rgb;
+    let [rr, rg, rb] = pal.bg_rail_rgb;
+    let [sr, sg, sb] = pal.bg_surface_rgb;
+    let op = pal.opacity;
+    let pop_op = (op + 0.08).min(0.98);
     format!(
         "/* Generated automatically by Rivet System-Wide Theming */\n\
          @define-color accent_color {accent};\n\
          @define-color accent_bg_color {accent};\n\
          @define-color accent_fg_color {accent_fg};\n\
-         @define-color window_bg_color {bg_void};\n\
+         @define-color window_bg_color rgba({vr}, {vg}, {vb}, {op:.2});\n\
          @define-color window_fg_color {fg_primary};\n\
-         @define-color view_bg_color {bg_void};\n\
+         @define-color view_bg_color rgba({vr}, {vg}, {vb}, {op:.2});\n\
          @define-color view_fg_color {fg_primary};\n\
-         @define-color headerbar_bg_color {bg_rail};\n\
+         @define-color headerbar_bg_color rgba({rr}, {rg}, {rb}, {op:.2});\n\
          @define-color headerbar_fg_color {fg_primary};\n\
          @define-color headerbar_border_color transparent;\n\
-         @define-color headerbar_backdrop_color {bg_void};\n\
+         @define-color headerbar_backdrop_color rgba({vr}, {vg}, {vb}, {op:.2});\n\
          @define-color headerbar_shade_color transparent;\n\
-         @define-color sidebar_bg_color {bg_rail};\n\
+         @define-color sidebar_bg_color rgba({rr}, {rg}, {rb}, {op:.2});\n\
          @define-color sidebar_fg_color {fg_primary};\n\
-         @define-color sidebar_backdrop_color {bg_void};\n\
+         @define-color sidebar_backdrop_color rgba({vr}, {vg}, {vb}, {op:.2});\n\
          @define-color sidebar_shade_color transparent;\n\
-         @define-color card_bg_color {bg_surface};\n\
+         @define-color card_bg_color rgba({sr}, {sg}, {sb}, {pop_op:.2});\n\
          @define-color card_fg_color {fg_primary};\n\
          @define-color card_shade_color transparent;\n\
-         @define-color popover_bg_color {bg_surface};\n\
+         @define-color popover_bg_color rgba({sr}, {sg}, {sb}, {pop_op:.2});\n\
          @define-color popover_fg_color {fg_primary};\n\
-         @define-color dialog_bg_color {bg_surface};\n\
+         @define-color dialog_bg_color rgba({sr}, {sg}, {sb}, {pop_op:.2});\n\
          @define-color dialog_fg_color {fg_primary};\n\
-         @define-color shade_color rgba(0, 0, 0, 0.35);\n",
+         @define-color shade_color rgba(0, 0, 0, 0.28);\n",
         accent = pal.accent,
         accent_fg = pal.accent_fg,
-        bg_void = pal.bg_void,
-        bg_rail = pal.bg_rail,
-        bg_surface = pal.bg_surface,
         fg_primary = pal.fg_primary,
     )
 }
@@ -267,31 +287,34 @@ pub fn render_qt_color_scheme(pal: &RivetPalette) -> String {
 
 fn render_kdeglobals(pal: &RivetPalette) -> String {
     let [ar, ag, ab] = pal.accent_rgb;
+    let [vr, vg, vb] = pal.bg_void_rgb;
+    let [rr, rg, rb] = pal.bg_rail_rgb;
+    let [sr, sg, sb] = pal.bg_surface_rgb;
     format!(
         "# Generated automatically by Rivet System-Wide Theming\n\
          [General]\n\
-         ColorScheme=RivetAMOLED\n\
+         ColorScheme=RivetGlass\n\
          AccentColor={ar},{ag},{ab}\n\n\
          [Colors:Window]\n\
-         BackgroundNormal=0,0,0\n\
-         BackgroundAlternate=7,7,10\n\
+         BackgroundNormal={vr},{vg},{vb}\n\
+         BackgroundAlternate={rr},{rg},{rb}\n\
          ForegroundNormal=245,245,248\n\
-         ForegroundInactive=154,156,168\n\
+         ForegroundInactive=162,164,178\n\
          DecorationFocus={ar},{ag},{ab}\n\
          DecorationHover={ar},{ag},{ab}\n\n\
          [Colors:View]\n\
-         BackgroundNormal=0,0,0\n\
-         BackgroundAlternate=15,15,20\n\
+         BackgroundNormal={vr},{vg},{vb}\n\
+         BackgroundAlternate={sr},{sg},{sb}\n\
          ForegroundNormal=245,245,248\n\
-         ForegroundInactive=154,156,168\n\
+         ForegroundInactive=162,164,178\n\
          DecorationFocus={ar},{ag},{ab}\n\
          DecorationHover={ar},{ag},{ab}\n\n\
          [Colors:Selection]\n\
          BackgroundNormal={ar},{ag},{ab}\n\
          ForegroundNormal=5,5,7\n\n\
          [Colors:Button]\n\
-         BackgroundNormal=15,15,20\n\
-         BackgroundAlternate=23,23,31\n\
+         BackgroundNormal={sr},{sg},{sb}\n\
+         BackgroundAlternate={rr},{rg},{rb}\n\
          ForegroundNormal=245,245,248\n\
          DecorationFocus={ar},{ag},{ab}\n\
          DecorationHover={ar},{ag},{ab}\n"
@@ -299,12 +322,14 @@ fn render_kdeglobals(pal: &RivetPalette) -> String {
 }
 
 fn apply_terminals(config_dir: &Path, pal: &RivetPalette) -> Result<(), String> {
-    // 1. Kitty
+    // 1. Kitty (translucent glass + live accent)
     let kitty_dir = config_dir.join("kitty");
     let kitty_theme = format!(
         "# Generated automatically by Rivet System-Wide Theming\n\
          foreground              {fg}\n\
          background              {bg}\n\
+         background_opacity      {op:.2}\n\
+         dynamic_background_opacity yes\n\
          selection_foreground    {acc_fg}\n\
          selection_background    {acc}\n\
          cursor                  {acc}\n\
@@ -335,6 +360,7 @@ fn apply_terminals(config_dir: &Path, pal: &RivetPalette) -> Result<(), String> 
          color15 #f5f5f8\n",
         fg = pal.fg_primary,
         bg = pal.bg_void,
+        op = pal.opacity,
         acc = pal.accent,
         acc_h = pal.accent_hover,
         acc_fg = pal.accent_fg,
@@ -357,11 +383,12 @@ fn apply_terminals(config_dir: &Path, pal: &RivetPalette) -> Result<(), String> 
     // Live-reload any open Kitty terminal instances
     let _ = Command::new("pkill").args(["-USR1", "-x", "kitty"]).status();
 
-    // 2. Foot
+    // 2. Foot (translucent glass + live accent)
     let foot_dir = config_dir.join("foot");
     let foot_theme = format!(
         "# Generated automatically by Rivet System-Wide Theming\n\
          [colors]\n\
+         alpha={op:.2}\n\
          background={bg}\n\
          foreground={fg}\n\
          selection-foreground={acc_fg}\n\
@@ -382,6 +409,7 @@ fn apply_terminals(config_dir: &Path, pal: &RivetPalette) -> Result<(), String> 
          bright5=b2a3de\n\
          bright6=84c5cf\n\
          bright7=f5f5f8\n",
+        op = pal.opacity,
         bg = strip_hash(&pal.bg_void),
         fg = strip_hash(&pal.fg_primary),
         acc = strip_hash(&pal.accent),
@@ -394,9 +422,10 @@ fn apply_terminals(config_dir: &Path, pal: &RivetPalette) -> Result<(), String> 
 }
 
 fn apply_btop(config_dir: &Path, pal: &RivetPalette) -> Result<(), String> {
+    // Empty main_bg lets terminal transparency shine through!
     let btop_theme = format!(
         "# Generated automatically by Rivet System-Wide Theming\n\
-         theme[main_bg]=\"{bg}\"\n\
+         theme[main_bg]=\"\"\n\
          theme[main_fg]=\"{fg}\"\n\
          theme[title]=\"{fg}\"\n\
          theme[hi_fg]=\"{acc}\"\n\
@@ -427,7 +456,6 @@ fn apply_btop(config_dir: &Path, pal: &RivetPalette) -> Result<(), String> {
          theme[used_start]=\"{acc}\"\n\
          theme[used_mid]=\"{acc_h}\"\n\
          theme[used_end]=\"#e06c75\"\n",
-        bg = pal.bg_void,
         fg = pal.fg_primary,
         acc = pal.accent,
         acc_h = pal.accent_hover,
@@ -445,12 +473,14 @@ fn apply_hyprland_colors(config_dir: &Path, pal: &RivetPalette) -> Result<(), St
          $rivet_surface = rgb({surf})\n\
          $rivet_fg = rgb({fg})\n\
          $rivet_accent = rgb({acc})\n\
-         $rivet_accent_hover = rgb({acc_h})\n",
+         $rivet_accent_hover = rgb({acc_h})\n\
+         $rivet_opacity = {op:.2}\n",
         bg = strip_hash(&pal.bg_void),
         surf = strip_hash(&pal.bg_surface),
         fg = strip_hash(&pal.fg_primary),
         acc = strip_hash(&pal.accent),
         acc_h = strip_hash(&pal.accent_hover),
+        op = pal.opacity,
     );
     atomic_write(&config_dir.join("hypr/rivet-colors.conf"), &hypr_colors)
 }
@@ -556,22 +586,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn palette_preserves_amoled_void_and_readable_accent_fg() {
-        let bright = RivetPalette::from_rgb([240, 220, 120]);
-        assert_eq!(bright.bg_void, "#000000");
+    fn palette_derives_tinted_surfaces_and_readable_accent_fg() {
+        let bright = RivetPalette::from_rgb_with_opacity([240, 220, 120], 0.85);
+        assert_ne!(bright.bg_void, "#000000");
         assert_eq!(bright.accent_fg, "#050507");
+        assert!((bright.opacity - 0.85).abs() < 1e-6);
 
-        let deep = RivetPalette::from_rgb([160, 40, 50]);
-        assert_eq!(deep.bg_void, "#000000");
+        let deep = RivetPalette::from_rgb_with_opacity([160, 40, 50], 0.82);
         assert_eq!(deep.accent_fg, "#ffffff");
     }
 
     #[test]
-    fn gtk_and_qt_renderers_contain_accent_and_void_bg() {
-        let pal = RivetPalette::from_rgb([217, 119, 69]);
+    fn gtk_and_qt_renderers_contain_accent_and_translucent_bg() {
+        let pal = RivetPalette::from_rgb_with_opacity([217, 119, 69], 0.84);
         let gtk = render_gtk_css(&pal);
         assert!(gtk.contains("@define-color accent_color #d97745;"));
-        assert!(gtk.contains("@define-color window_bg_color #000000;"));
+        assert!(gtk.contains("rgba("));
+        assert!(gtk.contains("0.84)"));
 
         let qt = render_qt_color_scheme(&pal);
         assert!(qt.contains("[ColorScheme]"));
