@@ -144,6 +144,24 @@ impl ClockStyle {
             Self::Pro24 => "24H Pro",
         }
     }
+
+    pub fn from_str_id(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "dual-tone" | "dualtone" | "dual" => Self::DualTone,
+            "editorial" => Self::Editorial,
+            "pro24" | "24h" | "mono" => Self::Pro24,
+            _ => Self::Modern,
+        }
+    }
+
+    pub fn as_str_id(self) -> &'static str {
+        match self {
+            Self::Modern => "modern",
+            Self::DualTone => "dual-tone",
+            Self::Editorial => "editorial",
+            Self::Pro24 => "pro24",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

@@ -11,7 +11,7 @@ use gtk::glib;
 use gtk::pango;
 use gtk::prelude::*;
 use gtk::{Application, ApplicationWindow, DrawingArea, EventControllerMotion, GestureClick};
-use rivet_core::config::{AnimationMode, RivetConfig};
+use rivet_core::config::{AnimationMode, NotchConfig, RivetConfig, parse_hex_rgb};
 use rivet_core::fluid::AnchorOrigin;
 use rivet_core::state::ClockStyle;
 use rivet_services::audio_viz::VIZ_BANDS;
@@ -99,6 +99,7 @@ struct IslandRuntime {
     last_frame: IslandRenderFrame,
     last_tick_us: Option<i64>,
     anim_mode: AnimationMode,
+    notch_cfg: NotchConfig,
     accent_cache: IconAccentCache,
     notif_icons: std::collections::HashMap<u64, Option<Pixbuf>>,
     sys_sampler: SysResourceSampler,
@@ -152,8 +153,10 @@ impl DynamicIslandSurface {
         window.set_child(Some(&area));
 
         let anim_mode = config.borrow().animation_mode;
+        let notch_cfg = config.borrow().notch.clone();
         let mut physics = IslandPhysics::new();
-        let initial_state = IslandState::default();
+        let mut initial_state = IslandState::default();
+        initial_state.clock_style = ClockStyle::from_str_id(&notch_cfg.clock_style);
         let last_frame = physics.step(&initial_state, 0, 1.0 / 60.0, anim_mode);
 
         let runtime = Rc::new(RefCell::new(IslandRuntime {
@@ -163,6 +166,7 @@ impl DynamicIslandSurface {
             last_frame,
             last_tick_us: None,
             anim_mode,
+            notch_cfg,
             accent_cache: IconAccentCache::default(),
             notif_icons: std::collections::HashMap::new(),
             sys_sampler: SysResourceSampler::default(),
@@ -179,6 +183,7 @@ impl DynamicIslandSurface {
         let rt_draw = runtime.clone();
         area.set_draw_func(move |_, cr, w, h| {
             let mut rt = rt_draw.borrow_mut();
+            ACTIVE_NOTCH_CFG.with(|c| *c.borrow_mut() = rt.notch_cfg.clone());
             let now_ms = rt.now_ms();
             let state = rt.state.clone();
             let frame = rt.last_frame.clone();
@@ -720,7 +725,11 @@ impl DynamicIslandSurface {
     }
 
     pub fn reload_config(&self, cfg: &RivetConfig) {
-        self.runtime.borrow_mut().anim_mode = cfg.animation_mode;
+        let mut rt = self.runtime.borrow_mut();
+        rt.anim_mode = cfg.animation_mode;
+        rt.notch_cfg = cfg.notch.clone();
+        rt.state.clock_style = ClockStyle::from_str_id(&cfg.notch.clock_style);
+        drop(rt);
         self.area.queue_draw();
     }
 
@@ -1957,12 +1966,17 @@ fn draw_real_visualizer(
     playing: bool,
     alpha: f64,
 ) {
-    cr.set_source_rgba(1.0, 1.0, 1.0, alpha);
+    let (vr, vg, vb, sens) = ACTIVE_NOTCH_CFG.with(|c| {
+        let cfg = c.borrow();
+        let (r, g, b) = parse_hex_rgb(&cfg.visualizer_color, (1.0, 1.0, 1.0));
+        (r, g, b, cfg.visualizer_sensitivity.clamp(0.4, 2.5))
+    });
+    cr.set_source_rgba(vr, vg, vb, alpha);
     for (i, &level) in bars.iter().enumerate() {
         let min_h = 3.5;
         let max_h = 18.0;
         let h = if playing {
-            min_h + (max_h - min_h) * level.clamp(0.0, 1.0)
+            min_h + (max_h - min_h) * (level * sens).clamp(0.0, 1.0)
         } else {
             min_h
         };
@@ -2455,6 +2469,9 @@ fn draw_peek_hub_notch(
         .unwrap_or_default();
 
     // Compact header clock (bigger & modern!) when collapsed; clean header title when expanded.
+    let clock_rgb = ACTIVE_NOTCH_CFG.with(|c| {
+        parse_hex_rgb(&c.borrow().clock_color, (0.99, 0.99, 1.0))
+    });
     if expand < 0.35 {
         let compact_w = 136.0;
         match state.clock_style {
@@ -2467,7 +2484,7 @@ fn draw_peek_hub_notch(
                     66.0,
                     "Inter Bold 14",
                     pango::Alignment::Left,
-                    (0.99, 0.99, 1.0, alpha),
+                    (clock_rgb.0, clock_rgb.1, clock_rgb.2, alpha),
                 );
                 draw_pango_text(
                     cr,
@@ -2660,7 +2677,7 @@ fn draw_peek_hub_notch(
                     160.0,
                     "Inter Bold 26",
                     pango::Alignment::Left,
-                    (0.99, 0.99, 1.0, d_alpha),
+                    (clock_rgb.0, clock_rgb.1, clock_rgb.2, d_alpha),
                 );
                 draw_pango_text(
                     cr,
@@ -3004,21 +3021,31 @@ thread_local! {
         opts.set_hint_metrics(cairo::HintMetrics::On);
         opts
     };
-    static FONT_CACHE: RefCell<std::collections::HashMap<&'static str, pango::FontDescription>> =
+    static FONT_CACHE: RefCell<std::collections::HashMap<String, pango::FontDescription>> =
         RefCell::new(std::collections::HashMap::new());
+    static ACTIVE_NOTCH_CFG: RefCell<NotchConfig> = RefCell::new(NotchConfig::default());
 }
 
-fn with_cached_font<R>(font_desc: &'static str, f: impl FnOnce(&pango::FontDescription) -> R) -> R {
+fn with_cached_font<R>(font_desc: &str, f: impl FnOnce(&pango::FontDescription) -> R) -> R {
+    let resolved = ACTIVE_NOTCH_CFG.with(|c| {
+        let cfg = c.borrow();
+        let fam = cfg.font_family.trim();
+        if !fam.is_empty() && fam != "Inter" && font_desc.starts_with("Inter ") {
+            format!("{fam}{}", &font_desc["Inter".len()..])
+        } else {
+            font_desc.to_string()
+        }
+    });
     FONT_CACHE.with(|cache| {
         let mut map = cache.borrow_mut();
         let desc = map
-            .entry(font_desc)
-            .or_insert_with(|| pango::FontDescription::from_string(font_desc));
+            .entry(resolved)
+            .or_insert_with_key(|k| pango::FontDescription::from_string(k));
         f(desc)
     })
 }
 
-fn create_crisp_layout(cr: &cairo::Context, font_desc: &'static str) -> pango::Layout {
+fn create_crisp_layout(cr: &cairo::Context, font_desc: &str) -> pango::Layout {
     let layout = pangocairo::functions::create_layout(cr);
     CRISP_FONT_OPTS.with(|opts| {
         pangocairo::functions::context_set_font_options(&layout.context(), Some(opts));
@@ -3035,7 +3062,7 @@ fn draw_pango_text(
     x: f64,
     y: f64,
     max_w: f64,
-    font_desc: &'static str,
+    font_desc: &str,
     align: pango::Alignment,
     rgba: (f64, f64, f64, f64),
 ) {

@@ -11,6 +11,7 @@ use gtk::glib;
 use gtk::pango;
 use gtk::prelude::*;
 use gtk::{Application, ApplicationWindow, DrawingArea, EventControllerKey, GestureClick};
+use rivet_core::config::{LockScreenConfig, RivetConfig, parse_hex_rgb};
 use rivet_services::auth::verify_password;
 use rivet_services::connectivity::ConnectivityEvent;
 use rivet_services::lyrics::LyricLine;
@@ -191,6 +192,7 @@ type MediaCallback = Rc<dyn Fn(MediaCommand)>;
 
 struct LockRuntime {
     app: Application,
+    config: LockScreenConfig,
     model: LockScreenModel,
     anim: LockAnim,
     lock_guard: Option<SessionLockGuard>,
@@ -284,10 +286,11 @@ impl LockRuntime {
         }
 
         // Bake vertical contrast scrim directly into cached surface (zero per-frame gradient work)
+        let scrim_a = self.config.scrim_opacity.clamp(0.0, 0.85);
         let scrim = cairo::LinearGradient::new(0.0, 0.0, 0.0, hf);
-        scrim.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.34);
-        scrim.add_color_stop_rgba(0.45, 0.0, 0.0, 0.0, 0.20);
-        scrim.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.58);
+        scrim.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, (scrim_a * 0.82).min(0.85));
+        scrim.add_color_stop_rgba(0.45, 0.0, 0.0, 0.0, (scrim_a * 0.50).min(0.80));
+        scrim.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, (scrim_a * 1.38).min(0.92));
         let _ = cr.set_source(&scrim);
         cr.rectangle(0.0, 0.0, wf, hf);
         let _ = cr.fill();
@@ -332,9 +335,11 @@ pub struct LockScreenSurface {
 
 impl LockScreenSurface {
     pub fn new(app: &Application) -> Self {
+        let cfg = RivetConfig::load().lock_screen;
         Self {
             runtime: Rc::new(RefCell::new(LockRuntime {
                 app: app.clone(),
+                config: cfg,
                 model: LockScreenModel::default(),
                 anim: LockAnim::default(),
                 lock_guard: None,
@@ -562,6 +567,7 @@ impl LockScreenSurface {
                     cr,
                     w as f64,
                     h as f64,
+                    &rt.config,
                     &rt.model,
                     &rt.anim,
                     bg_ref,
@@ -785,6 +791,13 @@ impl LockScreenSurface {
         rt.anim_ticking = false;
         rt.anim.dots.clear();
     }
+
+    pub fn reload_config(&self, cfg: &RivetConfig) {
+        let mut rt = self.runtime.borrow_mut();
+        rt.config = cfg.lock_screen.clone();
+        rt.cached_bg = None;
+        rt.queue_draw_all();
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -792,6 +805,7 @@ fn draw_lock_screen(
     cr: &cairo::Context,
     w: f64,
     h: f64,
+    cfg: &LockScreenConfig,
     model: &LockScreenModel,
     anim: &LockAnim,
     cached_bg: Option<&cairo::ImageSurface>,
@@ -826,10 +840,12 @@ fn draw_lock_screen(
     }
 
     // 2. Subtle Top-Left Rivet Brand Mark + Minimal Top-Right Status Strip
-    draw_brand_mark(cr, logo, master_alpha);
+    if cfg.show_brand_mark {
+        draw_brand_mark(cr, logo, master_alpha);
+    }
     draw_status_strip(cr, w, model, master_alpha);
 
-    // 3. Monumental Expressive Clock + Date
+    // 3. Monumental Expressive Clock + Date (fully customizable font, size & colors)
     let now_dt = glib::DateTime::now_local().ok();
     let time_str = now_dt
         .as_ref()
@@ -842,13 +858,25 @@ fn draw_lock_screen(
         .map(|s| s.to_string())
         .unwrap_or_default();
 
-    let has_media = is_primary && model.has_active_media();
+    let has_media = is_primary && cfg.show_media_player && model.has_active_media();
     let clock_y = (if has_media { h * 0.11 } else { h * 0.22 }) + glide_y;
-    let clock_font = if has_media {
-        "Inter Display Black 76"
+    let base_clock_size = cfg.clock_size.clamp(64.0, 150.0);
+    let active_clock_size = if has_media {
+        (base_clock_size * 0.66).round()
     } else {
-        "Inter Display Black 116"
+        base_clock_size.round()
     };
+    let clock_family = if cfg.clock_font_family.trim().is_empty() {
+        "Inter Display"
+    } else {
+        cfg.clock_font_family.trim()
+    };
+    let ui_family = if cfg.font_family.trim().is_empty() {
+        "Inter"
+    } else {
+        cfg.font_family.trim()
+    };
+    let clock_font = format!("{clock_family} Black {active_clock_size}");
 
     draw_pango_text(
         cr,
@@ -856,35 +884,52 @@ fn draw_lock_screen(
         0.0,
         clock_y + 4.0,
         w,
-        clock_font,
+        &clock_font,
         pango::Alignment::Center,
         (0.0, 0.0, 0.0, 0.36 * master_alpha),
     );
-    let tr = (ar * 0.22 + 0.78).clamp(0.0, 1.0);
-    let tg = (ag * 0.22 + 0.78).clamp(0.0, 1.0);
-    let tb = (ab * 0.22 + 0.78).clamp(0.0, 1.0);
+    let default_tr = (ar * 0.22 + 0.78).clamp(0.0, 1.0);
+    let default_tg = (ag * 0.22 + 0.78).clamp(0.0, 1.0);
+    let default_tb = (ab * 0.22 + 0.78).clamp(0.0, 1.0);
+    let (cr_r, cr_g, cr_b) = parse_hex_rgb(&cfg.clock_color, (default_tr, default_tg, default_tb));
+    let (tr, tg, tb) = parse_hex_rgb(&cfg.accent_color, (default_tr, default_tg, default_tb));
     draw_pango_text(
         cr,
         &time_str,
         0.0,
         clock_y,
         w,
-        clock_font,
+        &clock_font,
         pango::Alignment::Center,
-        (tr, tg, tb, 0.98 * master_alpha),
+        (cr_r, cr_g, cr_b, 0.98 * master_alpha),
     );
 
-    let date_y = clock_y + if has_media { 112.0 } else { 166.0 };
+    let date_y = clock_y + active_clock_size * 1.42;
+    let date_font = format!("{ui_family} SemiBold 15.5");
+    let (dr, dg, db) = parse_hex_rgb(&cfg.date_color, (0.95, 0.96, 0.99));
     draw_pango_text(
         cr,
         &date_str,
         0.0,
         date_y,
         w,
-        "Inter SemiBold 15.5",
+        &date_font,
         pango::Alignment::Center,
-        (0.95, 0.96, 0.99, 0.88 * master_alpha),
+        (dr, dg, db, 0.88 * master_alpha),
     );
+    if !cfg.greeting.trim().is_empty() {
+        let greet_font = format!("{ui_family} Medium 11.5");
+        draw_pango_text(
+            cr,
+            cfg.greeting.trim(),
+            0.0,
+            date_y + 28.0,
+            w,
+            &greet_font,
+            pango::Alignment::Center,
+            (dr, dg, db, 0.68 * master_alpha),
+        );
+    }
 
     // 4. Privacy-Safe Notification Indicators (dots + count only; NEVER private content)
     if !model.notification_dots.is_empty() {
@@ -931,7 +976,7 @@ fn draw_lock_screen(
     {
         let lyrics_y = date_y + if model.notification_dots.is_empty() { 48.0 } else { 80.0 };
         let (prev_l, curr_l, next_l) = model.active_lyric_window();
-        if curr_l.is_some() {
+        if cfg.show_lyrics && curr_l.is_some() {
             if let Some(prev) = prev_l {
                 draw_pango_text(
                     cr,
@@ -998,21 +1043,23 @@ fn draw_lock_screen(
     let cap_y = (cap_cy - cap_h * 0.5).round();
     let cap_r = cap_h * 0.5;
 
-    let acct_w = 248.0;
-    let acct_h = 54.0;
-    let acct_x = ((w - acct_w) * 0.5).round();
-    let acct_y = (cap_y - acct_h - 14.0 - auth_t * 4.0).round();
-    draw_account_pill(
-        cr,
-        acct_x,
-        acct_y,
-        acct_w,
-        acct_h,
-        model,
-        avatar,
-        (tr, tg, tb),
-        master_alpha,
-    );
+    if cfg.show_account_pill {
+        let acct_w = 248.0;
+        let acct_h = 54.0;
+        let acct_x = ((w - acct_w) * 0.5).round();
+        let acct_y = (cap_y - acct_h - 14.0 - auth_t * 4.0).round();
+        draw_account_pill(
+            cr,
+            acct_x,
+            acct_y,
+            acct_w,
+            acct_h,
+            model,
+            avatar,
+            (tr, tg, tb),
+            master_alpha,
+        );
+    }
 
     // 7. Spring-Morphed Bottom Authentication Capsule
     // Submit arrow hit target on the right end of the password capsule when typing

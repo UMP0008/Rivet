@@ -13,11 +13,165 @@ pub enum AnimationMode {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct ThemeConfig {
+    pub accent_color: String,
+    pub font_family: String,
+    pub corner_radius: f64,
+    pub panel_opacity: f64,
+}
+
+impl Default for ThemeConfig {
+    fn default() -> Self {
+        Self {
+            accent_color: "#d97745".to_string(),
+            font_family: "Inter".to_string(),
+            corner_radius: 16.0,
+            panel_opacity: 0.96,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotchConfig {
+    pub font_family: String,
+    pub clock_font_family: String,
+    pub clock_style: String,
+    pub clock_color: String,
+    pub clock_size_scale: f64,
+    pub visualizer_color: String,
+    pub visualizer_sensitivity: f64,
+    pub notification_dot_timeout_secs: u64,
+    pub show_system_resources: bool,
+    pub show_connectivity_icons: bool,
+    pub show_lyrics_on_hover: bool,
+}
+
+impl Default for NotchConfig {
+    fn default() -> Self {
+        Self {
+            font_family: "Inter".to_string(),
+            clock_font_family: "Inter Display".to_string(),
+            clock_style: "modern".to_string(),
+            clock_color: "#f2f2f7".to_string(),
+            clock_size_scale: 1.0,
+            visualizer_color: "#ffffff".to_string(),
+            visualizer_sensitivity: 1.0,
+            notification_dot_timeout_secs: 25,
+            show_system_resources: true,
+            show_connectivity_icons: true,
+            show_lyrics_on_hover: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LockScreenConfig {
+    pub font_family: String,
+    pub clock_font_family: String,
+    pub clock_color: String,
+    pub clock_size: f64,
+    pub date_color: String,
+    pub accent_color: String,
+    pub scrim_opacity: f64,
+    pub show_media_player: bool,
+    pub show_lyrics: bool,
+    pub show_account_pill: bool,
+    pub show_brand_mark: bool,
+    pub greeting: String,
+}
+
+impl Default for LockScreenConfig {
+    fn default() -> Self {
+        Self {
+            font_family: "Inter".to_string(),
+            clock_font_family: "Inter Display".to_string(),
+            clock_color: "#f7f7fa".to_string(),
+            clock_size: 116.0,
+            date_color: "#d2d2dc".to_string(),
+            accent_color: "#d97745".to_string(),
+            scrim_opacity: 0.42,
+            show_media_player: true,
+            show_lyrics: true,
+            show_account_pill: true,
+            show_brand_mark: true,
+            greeting: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DockConfig {
+    pub icon_size: f64,
+    pub active_scale: f64,
+    pub auto_hide: bool,
+    pub show_running_dots: bool,
+}
+
+impl Default for DockConfig {
+    fn default() -> Self {
+        Self {
+            icon_size: 44.0,
+            active_scale: 1.22,
+            auto_hide: true,
+            show_running_dots: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppFinderConfig {
+    pub font_family: String,
+    pub columns: u32,
+    pub accent_glow: bool,
+}
+
+impl Default for AppFinderConfig {
+    fn default() -> Self {
+        Self {
+            font_family: "Inter".to_string(),
+            columns: 4,
+            accent_glow: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InputConfig {
+    pub touch_ripple_enabled: bool,
+    pub touch_ripple_color: String,
+    pub gestures_enabled: bool,
+    pub two_finger_back: bool,
+}
+
+impl Default for InputConfig {
+    fn default() -> Self {
+        Self {
+            touch_ripple_enabled: true,
+            touch_ripple_color: "#ffffff".to_string(),
+            gestures_enabled: true,
+            two_finger_back: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RivetConfig {
     pub animation_mode: AnimationMode,
     pub high_contrast: bool,
     pub ui_scale: f64,
     pub edge_dwell_ms: u32,
+    pub theme: ThemeConfig,
+    pub notch: NotchConfig,
+    pub lock_screen: LockScreenConfig,
+    pub dock: DockConfig,
+    pub app_finder: AppFinderConfig,
+    pub input: InputConfig,
 }
 
 impl Default for RivetConfig {
@@ -27,6 +181,12 @@ impl Default for RivetConfig {
             high_contrast: false,
             ui_scale: 1.0,
             edge_dwell_ms: 140,
+            theme: ThemeConfig::default(),
+            notch: NotchConfig::default(),
+            lock_screen: LockScreenConfig::default(),
+            dock: DockConfig::default(),
+            app_finder: AppFinderConfig::default(),
+            input: InputConfig::default(),
         }
     }
 }
@@ -35,8 +195,7 @@ impl RivetConfig {
     pub fn parse_or_default(toml_str: &str) -> (Self, Option<String>) {
         match toml::from_str::<Self>(toml_str) {
             Ok(mut cfg) => {
-                cfg.ui_scale = cfg.ui_scale.clamp(0.75, 2.0);
-                cfg.edge_dwell_ms = cfg.edge_dwell_ms.clamp(20, 1000);
+                cfg.clamp_values();
                 (cfg, None)
             }
             Err(err) => (
@@ -44,6 +203,22 @@ impl RivetConfig {
                 Some(format!("invalid rivet config, using defaults: {err}")),
             ),
         }
+    }
+
+    pub fn clamp_values(&mut self) {
+        self.ui_scale = self.ui_scale.clamp(0.75, 2.0);
+        self.edge_dwell_ms = self.edge_dwell_ms.clamp(20, 1000);
+        self.theme.corner_radius = self.theme.corner_radius.clamp(0.0, 32.0);
+        self.theme.panel_opacity = self.theme.panel_opacity.clamp(0.5, 1.0);
+        self.notch.clock_size_scale = self.notch.clock_size_scale.clamp(0.75, 1.4);
+        self.notch.visualizer_sensitivity = self.notch.visualizer_sensitivity.clamp(0.4, 2.5);
+        self.notch.notification_dot_timeout_secs =
+            self.notch.notification_dot_timeout_secs.clamp(5, 300);
+        self.lock_screen.clock_size = self.lock_screen.clock_size.clamp(64.0, 150.0);
+        self.lock_screen.scrim_opacity = self.lock_screen.scrim_opacity.clamp(0.0, 0.85);
+        self.dock.icon_size = self.dock.icon_size.clamp(32.0, 64.0);
+        self.dock.active_scale = self.dock.active_scale.clamp(1.0, 1.45);
+        self.app_finder.columns = self.app_finder.columns.clamp(3, 6);
     }
 
     pub fn load() -> Self {
@@ -80,6 +255,25 @@ impl RivetConfig {
     }
 }
 
+/// Parses `#RRGGBB` or `RRGGBB` into normalized `(r, g, b)` floats in `0.0..=1.0`.
+/// Falls back to `fallback` if invalid.
+pub fn parse_hex_rgb(hex: &str, fallback: (f64, f64, f64)) -> (f64, f64, f64) {
+    let s = hex.trim().trim_start_matches('#');
+    if s.len() != 6 {
+        return fallback;
+    }
+    let Ok(r) = u8::from_str_radix(&s[0..2], 16) else {
+        return fallback;
+    };
+    let Ok(g) = u8::from_str_radix(&s[2..4], 16) else {
+        return fallback;
+    };
+    let Ok(b) = u8::from_str_radix(&s[4..6], 16) else {
+        return fallback;
+    };
+    (r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0)
+}
+
 pub fn default_config_path() -> Option<PathBuf> {
     if let Some(config_home) = std::env::var_os("XDG_CONFIG_HOME")
         && !config_home.is_empty()
@@ -106,11 +300,26 @@ mod tests {
     #[test]
     fn parses_valid_toml_overrides() {
         let (cfg, warn) = RivetConfig::parse_or_default(
-            "animation_mode = \"reduced\"\nhigh_contrast = true\nedge_dwell_ms = 200\n",
+            "animation_mode = \"reduced\"\nhigh_contrast = true\nedge_dwell_ms = 200\n\
+             [notch]\nclock_color = \"#d97745\"\nclock_font_family = \"JetBrains Mono\"\n\
+             [lock_screen]\nclock_size = 96.0\nshow_lyrics = false\n",
         );
         assert!(warn.is_none());
         assert_eq!(cfg.animation_mode, AnimationMode::Reduced);
         assert!(cfg.high_contrast);
         assert_eq!(cfg.edge_dwell_ms, 200);
+        assert_eq!(cfg.notch.clock_color, "#d97745");
+        assert_eq!(cfg.notch.clock_font_family, "JetBrains Mono");
+        assert_eq!(cfg.lock_screen.clock_size, 96.0);
+        assert!(!cfg.lock_screen.show_lyrics);
+    }
+
+    #[test]
+    fn parses_hex_rgb_cleanly() {
+        let (r, g, b) = parse_hex_rgb("#d97745", (1.0, 1.0, 1.0));
+        assert!((r - 0xD9 as f64 / 255.0).abs() < 0.001);
+        assert!((g - 0x77 as f64 / 255.0).abs() < 0.001);
+        assert!((b - 0x45 as f64 / 255.0).abs() < 0.001);
+        assert_eq!(parse_hex_rgb("bad", (0.2, 0.3, 0.4)), (0.2, 0.3, 0.4));
     }
 }

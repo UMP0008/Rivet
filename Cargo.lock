@@ -857,6 +857,7 @@ version = "0.1.0"
 dependencies = [
  "gtk4",
  "rivet-core",
+ "serde_json",
 ]
 
 [[package]]

@@ -229,6 +229,7 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 shell.overview.reload_config(&fresh);
                 shell.system_controls.reload_config(&fresh);
                 shell.wallpaper_switcher.reload_config(&fresh);
+                shell.lock_screen.reload_config(&fresh);
                 *shell.config.borrow_mut() = fresh;
                 IpcResponse::Ok
             }

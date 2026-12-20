@@ -1,0 +1,539 @@
+//! System, Hardware & Hyprland backend for Rivet Settings.
+//! Reads live state and persists Hyprland changes directly into `~/.config/hypr/hyprland.lua`
+//! while applying them immediately via `/usr/bin/hyprctl`.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+#[derive(Clone, Debug)]
+pub struct HyprState {
+    pub monitor_output: String,
+    pub monitor_mode: String,
+    pub monitor_scale: f64,
+    pub available_modes: Vec<String>,
+    pub sensitivity: f64,
+    pub natural_scroll: bool,
+    pub tap_to_click: bool,
+    pub follow_mouse: i32,
+    pub kb_layout: String,
+    pub kb_options: String,
+    pub gaps_in: i32,
+    pub gaps_out: i32,
+    pub rounding: i32,
+    pub blur_enabled: bool,
+    pub shadow_enabled: bool,
+    pub animations_enabled: bool,
+}
+
+impl Default for HyprState {
+    fn default() -> Self {
+        Self {
+            monitor_output: "eDP-1".to_string(),
+            monitor_mode: "1920x1080@60.02".to_string(),
+            monitor_scale: 1.0,
+            available_modes: vec![
+                "1920x1080@60.02".to_string(),
+                "1920x1080@60".to_string(),
+                "1600x900@60".to_string(),
+                "1280x720@60".to_string(),
+            ],
+            sensitivity: 0.0,
+            natural_scroll: true,
+            tap_to_click: true,
+            follow_mouse: 2,
+            kb_layout: "us".to_string(),
+            kb_options: String::new(),
+            gaps_in: 6,
+            gaps_out: 16,
+            rounding: 16,
+            blur_enabled: true,
+            shadow_enabled: true,
+            animations_enabled: true,
+        }
+    }
+}
+
+pub fn hyprland_lua_path() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(PathBuf::from(home).join(".config/hypr/hyprland.lua"))
+}
+
+pub fn load_hypr_state() -> HyprState {
+    let mut st = HyprState::default();
+
+    // 1. Query live monitor info from hyprctl
+    if let Ok(out) = Command::new("/usr/bin/hyprctl")
+        .args(["monitors", "-j"])
+        .output()
+        && out.status.success()
+        && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout)
+        && let Some(first) = val.as_array().and_then(|a| a.first())
+    {
+        if let Some(name) = first.get("name").and_then(|v| v.as_str()) {
+            st.monitor_output = name.to_string();
+        }
+        if let (Some(w), Some(h), Some(rr)) = (
+            first.get("width").and_then(|v| v.as_i64()),
+            first.get("height").and_then(|v| v.as_i64()),
+            first.get("refreshRate").and_then(|v| v.as_f64()),
+        ) {
+            st.monitor_mode = format!("{w}x{h}@{rr:.2}");
+        }
+        if let Some(scale) = first.get("scale").and_then(|v| v.as_f64()) {
+            st.monitor_scale = scale;
+        }
+        if let Some(modes) = first.get("availableModes").and_then(|v| v.as_array()) {
+            let mut list: Vec<String> = modes
+                .iter()
+                .filter_map(|m| m.as_str())
+                .map(|m| m.trim_end_matches("Hz").to_string())
+                .collect();
+            if !list.is_empty() {
+                if !list.contains(&st.monitor_mode) {
+                    list.insert(0, st.monitor_mode.clone());
+                }
+                st.available_modes = list;
+            }
+        }
+    }
+
+    // 2. Parse persisted values from hyprland.lua
+    if let Some(path) = hyprland_lua_path()
+        && let Ok(raw) = fs::read_to_string(&path)
+    {
+        if let Some(v) = extract_lua_number(&raw, "sensitivity") {
+            st.sensitivity = v;
+        }
+        if let Some(v) = extract_lua_bool(&raw, "natural_scroll") {
+            st.natural_scroll = v;
+        }
+        if let Some(v) = extract_lua_bool(&raw, "tap_to_click") {
+            st.tap_to_click = v;
+        }
+        if let Some(v) = extract_lua_number(&raw, "follow_mouse") {
+            st.follow_mouse = v as i32;
+        }
+        if let Some(v) = extract_lua_string(&raw, "kb_layout") {
+            st.kb_layout = v;
+        }
+        if let Some(v) = extract_lua_string(&raw, "kb_options") {
+            st.kb_options = v;
+        }
+        if let Some(v) = extract_lua_number(&raw, "gaps_in") {
+            st.gaps_in = v as i32;
+        }
+        if let Some(v) = extract_lua_number(&raw, "gaps_out") {
+            st.gaps_out = v as i32;
+        }
+        if let Some(v) = extract_lua_number(&raw, "rounding") {
+            st.rounding = v as i32;
+        }
+    }
+
+    st
+}
+
+fn extract_lua_number(src: &str, key: &str) -> Option<f64> {
+    for line in src.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("--") {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix(key) {
+            let rest = rest.trim_start();
+            if let Some(val_part) = rest.strip_prefix('=') {
+                let token = val_part
+                    .split([',', '-', ' '])
+                    .find(|s| !s.is_empty())
+                    .unwrap_or("");
+                // Handle negative numbers like -0.5
+                let raw_val = val_part.trim().split(',').next().unwrap_or("").trim();
+                let raw_val = raw_val.split("--").next().unwrap_or("").trim();
+                if let Ok(n) = raw_val.parse::<f64>() {
+                    return Some(n);
+                }
+                if let Ok(n) = token.parse::<f64>() {
+                    return Some(n);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_lua_bool(src: &str, key: &str) -> Option<bool> {
+    for line in src.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("--") {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix(key) {
+            let rest = rest.trim_start();
+            if let Some(val_part) = rest.strip_prefix('=') {
+                let raw_val = val_part
+                    .split([',', '-'])
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                if raw_val == "true" {
+                    return Some(true);
+                }
+                if raw_val == "false" {
+                    return Some(false);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_lua_string(src: &str, key: &str) -> Option<String> {
+    for line in src.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("--") {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix(key) {
+            let rest = rest.trim_start();
+            if let Some(val_part) = rest.strip_prefix('=') {
+                let v = val_part.trim();
+                if let Some(start) = v.find('"') {
+                    let after = &v[start + 1..];
+                    if let Some(end) = after.find('"') {
+                        return Some(after[..end].to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Replaces the first matching `key = <val>,` assignment line in `~/.config/hypr/hyprland.lua`.
+pub fn update_hyprland_lua_key(key: &str, formatted_value: &str) {
+    let Some(path) = hyprland_lua_path() else {
+        return;
+    };
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return;
+    };
+    let mut replaced = false;
+    let mut out_lines = Vec::new();
+    for line in raw.lines() {
+        if !replaced {
+            let trimmed = line.trim_start();
+            if !trimmed.starts_with("--")
+                && let Some(rest) = trimmed.strip_prefix(key)
+                && rest.trim_start().starts_with('=')
+            {
+                let indent = &line[..line.len() - trimmed.len()];
+                out_lines.push(format!("{indent}{key} = {formatted_value},"));
+                replaced = true;
+                continue;
+            }
+        }
+        out_lines.push(line.to_string());
+    }
+    if replaced {
+        let mut body = out_lines.join("\n");
+        body.push('\n');
+        let _ = fs::write(&path, body);
+    }
+}
+
+pub fn hyprctl_keyword(key: &str, value: &str) {
+    let _ = Command::new("/usr/bin/hyprctl")
+        .args(["keyword", key, value])
+        .spawn();
+}
+
+pub fn apply_monitor(output: &str, mode: &str, scale: f64) {
+    let spec = format!("{output},{mode},0x0,{scale:.2}");
+    hyprctl_keyword("monitor", &spec);
+    update_hyprland_lua_key("mode", &format!("\"{mode}\""));
+    update_hyprland_lua_key("scale", &format!("{scale:.2}"));
+}
+
+pub fn apply_mouse_sensitivity(val: f64) {
+    hyprctl_keyword("input:sensitivity", &format!("{val:.2}"));
+    update_hyprland_lua_key("sensitivity", &format!("{val:.2}"));
+}
+
+pub fn apply_natural_scroll(enabled: bool) {
+    hyprctl_keyword("input:touchpad:natural_scroll", if enabled { "true" } else { "false" });
+    update_hyprland_lua_key("natural_scroll", if enabled { "true" } else { "false" });
+}
+
+pub fn apply_tap_to_click(enabled: bool) {
+    hyprctl_keyword("input:touchpad:tap-to-click", if enabled { "true" } else { "false" });
+    update_hyprland_lua_key("tap_to_click", if enabled { "true" } else { "false" });
+}
+
+pub fn apply_follow_mouse(mode: i32) {
+    hyprctl_keyword("input:follow_mouse", &mode.to_string());
+    update_hyprland_lua_key("follow_mouse", &mode.to_string());
+}
+
+pub fn apply_kb_layout(layout: &str) {
+    hyprctl_keyword("input:kb_layout", layout);
+    update_hyprland_lua_key("kb_layout", &format!("\"{layout}\""));
+}
+
+pub fn apply_kb_options(opts: &str) {
+    hyprctl_keyword("input:kb_options", opts);
+    update_hyprland_lua_key("kb_options", &format!("\"{opts}\""));
+}
+
+pub fn apply_kb_repeat(rate: i32, delay: i32) {
+    hyprctl_keyword("input:repeat_rate", &rate.to_string());
+    hyprctl_keyword("input:repeat_delay", &delay.to_string());
+}
+
+pub fn apply_gaps_in(v: i32) {
+    hyprctl_keyword("general:gaps_in", &v.to_string());
+    update_hyprland_lua_key("gaps_in", &v.to_string());
+}
+
+pub fn apply_gaps_out(v: i32) {
+    hyprctl_keyword("general:gaps_out", &v.to_string());
+    update_hyprland_lua_key("gaps_out", &v.to_string());
+}
+
+pub fn apply_rounding(v: i32) {
+    hyprctl_keyword("decoration:rounding", &v.to_string());
+    update_hyprland_lua_key("rounding", &v.to_string());
+}
+
+pub fn apply_blur(enabled: bool) {
+    hyprctl_keyword("decoration:blur:enabled", if enabled { "true" } else { "false" });
+}
+
+pub fn apply_shadows(enabled: bool) {
+    hyprctl_keyword("decoration:shadow:enabled", if enabled { "true" } else { "false" });
+}
+
+pub fn apply_hypr_animations(enabled: bool) {
+    hyprctl_keyword("animations:enabled", if enabled { "true" } else { "false" });
+}
+
+/// Lists installed system font families via `fc-list`, putting crisp UI fonts first.
+pub fn list_system_fonts() -> Vec<String> {
+    let mut set = BTreeSet::new();
+    for preferred in [
+        "Inter",
+        "Inter Display",
+        "JetBrains Mono",
+        "Noto Sans",
+        "Cantarell",
+        "IBM Plex Sans",
+        "DejaVu Sans",
+        "Monospace",
+    ] {
+        set.insert(preferred.to_string());
+    }
+    if let Ok(out) = Command::new("fc-list").args([":", "family"]).output()
+        && out.status.success()
+    {
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines() {
+            for fam in line.split(',') {
+                let clean = fam.trim();
+                if !clean.is_empty() && clean.len() <= 40 && !clean.starts_with('.') {
+                    set.insert(clean.to_string());
+                }
+            }
+        }
+    }
+    set.into_iter().collect()
+}
+
+pub fn get_wpctl_volume(target: &str) -> (f64, bool) {
+    if let Ok(out) = Command::new("wpctl").args(["get-volume", target]).output()
+        && out.status.success()
+    {
+        let s = String::from_utf8_lossy(&out.stdout);
+        let muted = s.contains("MUTED");
+        let vol = s
+            .split_whitespace()
+            .nth(1)
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(0.5);
+        return ((vol * 100.0).clamp(0.0, 150.0), muted);
+    }
+    (50.0, false)
+}
+
+pub fn set_wpctl_volume(target: &str, pct: f64) {
+    let arg = format!("{}%", pct.round() as i32);
+    let _ = Command::new("wpctl")
+        .args(["set-volume", "-l", "1.5", target, &arg])
+        .spawn();
+}
+
+pub fn toggle_wpctl_mute(target: &str) {
+    let _ = Command::new("wpctl")
+        .args(["set-mute", target, "toggle"])
+        .spawn();
+}
+
+pub fn get_brightness_pct() -> f64 {
+    if let Ok(out) = Command::new("brightnessctl").args(["-m"]).output()
+        && out.status.success()
+    {
+        let s = String::from_utf8_lossy(&out.stdout);
+        if let Some(pct) = s.split(',').nth(3)
+            && let Ok(v) = pct.trim_end_matches('%').parse::<f64>()
+        {
+            return v.clamp(1.0, 100.0);
+        }
+    }
+    65.0
+}
+
+pub fn set_brightness_pct(pct: f64) {
+    let arg = format!("{}%", pct.round().clamp(1.0, 100.0) as i32);
+    let _ = Command::new("brightnessctl").args(["set", &arg]).spawn();
+}
+
+pub fn set_night_light(enabled: bool, kelvin: u32) {
+    let _ = Command::new("pkill").args(["-x", "hyprsunset"]).status();
+    if enabled {
+        let _ = Command::new("hyprsunset")
+            .args(["-t", &kelvin.clamp(2200, 6000).to_string()])
+            .spawn();
+    }
+}
+
+pub fn get_wifi_enabled() -> bool {
+    Command::new("nmcli")
+        .args(["radio", "wifi"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "enabled")
+        .unwrap_or(false)
+}
+
+pub fn set_wifi_enabled(on: bool) {
+    let _ = Command::new("nmcli")
+        .args(["radio", "wifi", if on { "on" } else { "off" }])
+        .spawn();
+}
+
+pub fn get_bluetooth_enabled() -> bool {
+    Command::new("bluetoothctl")
+        .args(["show"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).contains("Powered: yes"))
+        .unwrap_or(false)
+}
+
+pub fn set_bluetooth_enabled(on: bool) {
+    let _ = Command::new("bluetoothctl")
+        .args(["power", if on { "on" } else { "off" }])
+        .spawn();
+}
+
+pub fn get_power_profile() -> String {
+    Command::new("powerprofilesctl")
+        .arg("get")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_else(|| "balanced".to_string())
+}
+
+pub fn set_power_profile(profile: &str) {
+    let _ = Command::new("powerprofilesctl")
+        .args(["set", profile])
+        .spawn();
+}
+
+pub struct SystemInfo {
+    pub hostname: String,
+    pub os_name: String,
+    pub kernel: String,
+    pub cpu: String,
+    pub memory: String,
+    pub uptime: String,
+}
+
+pub fn read_system_info() -> SystemInfo {
+    let hostname = fs::read_to_string("/etc/hostname")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|_| "rivet-host".to_string());
+
+    let os_name = fs::read_to_string("/etc/os-release")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("PRETTY_NAME="))
+                .map(|l| l.trim_start_matches("PRETTY_NAME=").trim_matches('"').to_string())
+        })
+        .unwrap_or_else(|| "Arch Linux".to_string());
+
+    let kernel = Command::new("uname")
+        .arg("-r")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_else(|| "Linux".to_string());
+
+    let cpu = fs::read_to_string("/proc/cpuinfo")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("model name"))
+                .and_then(|l| l.split(':').nth(1))
+                .map(|v| v.trim().to_string())
+        })
+        .unwrap_or_else(|| "Unknown CPU".to_string());
+
+    let memory = fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|s| {
+            let total_kb: f64 = s
+                .lines()
+                .find(|l| l.starts_with("MemTotal:"))?
+                .split_whitespace()
+                .nth(1)?
+                .parse()
+                .ok()?;
+            let avail_kb: f64 = s
+                .lines()
+                .find(|l| l.starts_with("MemAvailable:"))?
+                .split_whitespace()
+                .nth(1)?
+                .parse()
+                .ok()?;
+            let total_gb = total_kb / 1_048_576.0;
+            let used_gb = (total_kb - avail_kb) / 1_048_576.0;
+            Some(format!("{used_gb:.1} GiB / {total_gb:.1} GiB"))
+        })
+        .unwrap_or_else(|| "Unknown".to_string());
+
+    let uptime = fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok())
+        .map(|secs| {
+            let mins = (secs / 60.0) as u64;
+            let hrs = mins / 60;
+            let rem = mins % 60;
+            if hrs > 0 {
+                format!("{hrs}h {rem}m")
+            } else {
+                format!("{rem}m")
+            }
+        })
+        .unwrap_or_else(|| "—".to_string());
+
+    SystemInfo {
+        hostname,
+        os_name,
+        kernel,
+        cpu,
+        memory,
+        uptime,
+    }
+}
