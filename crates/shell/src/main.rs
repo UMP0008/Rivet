@@ -483,13 +483,15 @@ fn start_background_services(
                                 RecordingKind::Voice => "Voice Memo Saved",
                                 _ => "Screen Recording Saved",
                             };
+                            let path_str = path.to_string_lossy().into_owned();
                             with_island(|island| {
                                 island.on_recording_stopped();
-                                island.on_notification(
+                                island.on_notification_with_path(
                                     "Rivet Recorder".into(),
                                     "Rivet Recorder".into(),
                                     title.into(),
-                                    format!("{name} ({dur})"),
+                                    format!("{name} ({dur}) · Click to open"),
+                                    Some(path_str),
                                 );
                             });
                             with_controls(|c| c.set_recording_state(false, false));

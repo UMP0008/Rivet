@@ -136,6 +136,7 @@ pub struct NotificationToast {
     pub app_icon: String,
     pub summary: String,
     pub body: String,
+    pub action_path: Option<String>,
     pub accent_rgb: (f64, f64, f64),
     pub presentation: NotificationPresentation,
     pub started_at_ms: u64,
@@ -173,6 +174,7 @@ pub struct CollectedNotification {
     pub app_icon: String,
     pub summary: String,
     pub body: String,
+    pub action_path: Option<String>,
     pub accent_rgb: (f64, f64, f64),
     pub expires_at_ms: u64,
 }
@@ -445,6 +447,21 @@ impl IslandState {
         accent_rgb: (f64, f64, f64),
         now_ms: u64,
     ) {
+        self.push_notification_with_path(app_name, app_icon, summary, body, None, accent_rgb, now_ms);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_notification_with_path(
+        &mut self,
+        app_name: String,
+        app_icon: String,
+        summary: String,
+        body: String,
+        action_path: Option<String>,
+        accent_rgb: (f64, f64, f64),
+        now_ms: u64,
+    ) {
+        let resolved_path = action_path.or_else(|| extract_existing_path(&body));
         self.next_seq = self.next_seq.wrapping_add(1);
         if self.dnd_enabled {
             self.collected_notifications.insert(
@@ -455,6 +472,7 @@ impl IslandState {
                     app_icon,
                     summary,
                     body,
+                    action_path: resolved_path,
                     accent_rgb,
                     expires_at_ms: now_ms.saturating_add(COLLECTED_DOT_HOLD_MS),
                 },
@@ -477,6 +495,7 @@ impl IslandState {
                 app_icon,
                 summary,
                 body,
+                action_path: resolved_path,
                 accent_rgb,
                 presentation,
                 started_at_ms: now_ms,
@@ -513,6 +532,7 @@ impl IslandState {
                 app_icon: collected.app_icon,
                 summary: collected.summary,
                 body: collected.body,
+                action_path: collected.action_path,
                 accent_rgb: collected.accent_rgb,
                 presentation,
                 started_at_ms: now_ms,
@@ -588,6 +608,7 @@ impl IslandState {
                             app_icon: n.app_icon,
                             summary: n.summary,
                             body: n.body,
+                            action_path: n.action_path,
                             accent_rgb: n.accent_rgb,
                             expires_at_ms: now_ms.saturating_add(COLLECTED_DOT_HOLD_MS),
                         },
@@ -623,6 +644,16 @@ impl IslandState {
             .map(|c| c.expires_at_ms)
             .min()
     }
+}
+
+pub fn extract_existing_path(text: &str) -> Option<String> {
+    for token in text.split_whitespace() {
+        let trimmed = token.trim_matches(|c: char| matches!(c, '"' | '\'' | '(' | ')' | ',' | '.' | ';'));
+        if trimmed.starts_with('/') && std::path::Path::new(trimmed).exists() {
+            return Some(trimmed.to_string());
+        }
+    }
+    None
 }
 
 pub fn format_time_mm_ss(ms: u64) -> String {

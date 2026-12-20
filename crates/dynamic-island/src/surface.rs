@@ -389,7 +389,7 @@ impl DynamicIslandSurface {
                     {
                         rt.state.clear_collected();
                     }
-                    // 3. Active notification card -> smooth dismiss
+                    // 3. Active notification card -> open attached file/folder (if any) & smooth dismiss
                     else if let Some((seq, _)) = rt
                         .hits
                         .notif_cards
@@ -397,6 +397,15 @@ impl DynamicIslandSurface {
                         .find(|(_, r)| r.contains(x, y))
                         .copied()
                     {
+                        let open_target = rt
+                            .state
+                            .notifications
+                            .iter()
+                            .find(|n| n.seq == seq)
+                            .and_then(|n| n.action_path.clone());
+                        if let Some(target) = open_target {
+                            open_notification_path(&target);
+                        }
                         rt.state.dismiss_notification(seq, now_ms);
                     }
                     // 4. Expanded Idle Control Hub interactive controls
@@ -666,15 +675,27 @@ impl DynamicIslandSurface {
         summary: String,
         body: String,
     ) {
+        self.on_notification_with_path(app_name, app_icon, summary, body, None);
+    }
+
+    pub fn on_notification_with_path(
+        &self,
+        app_name: String,
+        app_icon: String,
+        summary: String,
+        body: String,
+        action_path: Option<String>,
+    ) {
         {
             let mut rt = self.runtime.borrow_mut();
             let now = rt.now_ms();
             let resolved = rt.accent_cache.resolve(&app_name, &app_icon);
-            rt.state.push_notification(
+            rt.state.push_notification_with_path(
                 app_name,
                 app_icon,
                 summary,
                 body,
+                action_path,
                 resolved.accent_rgb,
                 now,
             );
@@ -3859,4 +3880,38 @@ fn draw_recording_content(
         0.96 * alpha,
     );
     let _ = cr.fill();
+}
+
+fn open_notification_path(path_str: &str) {
+    let path = std::path::Path::new(path_str);
+    if path.is_file() {
+        // Prefer `dolphin --select <file>` so the containing folder opens with the file highlighted.
+        if std::process::Command::new("dolphin")
+            .args(["--select", path_str])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .is_ok()
+        {
+            return;
+        }
+        let target = path
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path_str.to_string());
+        let _ = std::process::Command::new("xdg-open")
+            .arg(target)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    } else if path.exists() {
+        let _ = std::process::Command::new("xdg-open")
+            .arg(path_str)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
 }
