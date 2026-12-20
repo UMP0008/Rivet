@@ -345,3 +345,18 @@ colorbutton button {
     border-radius: 9px;
     padding: 3px;
 }
+
+progressbar trough {
+    background-color: #1c1c25;
+    border: none;
+    border-radius: 999px;
+    min-height: 7px;
+}
+
+progressbar progress {
+    background-color: @rivet_accent;
+    border: none;
+    border-radius: 999px;
+    min-height: 7px;
+}
+

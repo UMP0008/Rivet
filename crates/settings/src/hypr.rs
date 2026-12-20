@@ -1,10 +1,10 @@
 //! System, Hardware & Hyprland backend for Rivet Settings.
-//! Reads live state and persists Hyprland changes directly into `~/.config/hypr/hyprland.lua`
-//! while applying them immediately via `/usr/bin/hyprctl`.
+//! Reads live OS/hardware state and persists Hyprland changes directly into
+//! `~/.config/hypr/hyprland.lua` while applying them immediately via `/usr/bin/hyprctl`.
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[derive(Clone, Debug)]
@@ -63,7 +63,6 @@ pub fn hyprland_lua_path() -> Option<PathBuf> {
 pub fn load_hypr_state() -> HyprState {
     let mut st = HyprState::default();
 
-    // 1. Query live monitor info from hyprctl
     if let Ok(out) = Command::new("/usr/bin/hyprctl")
         .args(["monitors", "-j"])
         .output()
@@ -99,7 +98,6 @@ pub fn load_hypr_state() -> HyprState {
         }
     }
 
-    // 2. Parse persisted values from hyprland.lua
     if let Some(path) = hyprland_lua_path()
         && let Ok(raw) = fs::read_to_string(&path)
     {
@@ -144,17 +142,9 @@ fn extract_lua_number(src: &str, key: &str) -> Option<f64> {
         if let Some(rest) = trimmed.strip_prefix(key) {
             let rest = rest.trim_start();
             if let Some(val_part) = rest.strip_prefix('=') {
-                let token = val_part
-                    .split([',', '-', ' '])
-                    .find(|s| !s.is_empty())
-                    .unwrap_or("");
-                // Handle negative numbers like -0.5
                 let raw_val = val_part.trim().split(',').next().unwrap_or("").trim();
                 let raw_val = raw_val.split("--").next().unwrap_or("").trim();
                 if let Ok(n) = raw_val.parse::<f64>() {
-                    return Some(n);
-                }
-                if let Ok(n) = token.parse::<f64>() {
                     return Some(n);
                 }
             }
@@ -172,11 +162,7 @@ fn extract_lua_bool(src: &str, key: &str) -> Option<bool> {
         if let Some(rest) = trimmed.strip_prefix(key) {
             let rest = rest.trim_start();
             if let Some(val_part) = rest.strip_prefix('=') {
-                let raw_val = val_part
-                    .split([',', '-'])
-                    .next()
-                    .unwrap_or("")
-                    .trim();
+                let raw_val = val_part.split([',', '-']).next().unwrap_or("").trim();
                 if raw_val == "true" {
                     return Some(true);
                 }
@@ -211,7 +197,6 @@ fn extract_lua_string(src: &str, key: &str) -> Option<String> {
     None
 }
 
-/// Replaces the first matching `key = <val>,` assignment line in `~/.config/hypr/hyprland.lua`.
 pub fn update_hyprland_lua_key(key: &str, formatted_value: &str) {
     let Some(path) = hyprland_lua_path() else {
         return;
@@ -243,6 +228,31 @@ pub fn update_hyprland_lua_key(key: &str, formatted_value: &str) {
     }
 }
 
+pub fn update_hyprland_local_var(var_name: &str, value: &str) {
+    let Some(path) = hyprland_lua_path() else {
+        return;
+    };
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return;
+    };
+    let prefix = format!("local {var_name}");
+    let mut replaced = false;
+    let mut out_lines = Vec::new();
+    for line in raw.lines() {
+        if !replaced && line.trim_start().starts_with(&prefix) && line.contains('=') {
+            out_lines.push(format!("local {var_name} = \"{value}\""));
+            replaced = true;
+            continue;
+        }
+        out_lines.push(line.to_string());
+    }
+    if replaced {
+        let mut body = out_lines.join("\n");
+        body.push('\n');
+        let _ = fs::write(&path, body);
+    }
+}
+
 pub fn hyprctl_keyword(key: &str, value: &str) {
     let _ = Command::new("/usr/bin/hyprctl")
         .args(["keyword", key, value])
@@ -262,12 +272,18 @@ pub fn apply_mouse_sensitivity(val: f64) {
 }
 
 pub fn apply_natural_scroll(enabled: bool) {
-    hyprctl_keyword("input:touchpad:natural_scroll", if enabled { "true" } else { "false" });
+    hyprctl_keyword(
+        "input:touchpad:natural_scroll",
+        if enabled { "true" } else { "false" },
+    );
     update_hyprland_lua_key("natural_scroll", if enabled { "true" } else { "false" });
 }
 
 pub fn apply_tap_to_click(enabled: bool) {
-    hyprctl_keyword("input:touchpad:tap-to-click", if enabled { "true" } else { "false" });
+    hyprctl_keyword(
+        "input:touchpad:tap-to-click",
+        if enabled { "true" } else { "false" },
+    );
     update_hyprland_lua_key("tap_to_click", if enabled { "true" } else { "false" });
 }
 
@@ -307,18 +323,24 @@ pub fn apply_rounding(v: i32) {
 }
 
 pub fn apply_blur(enabled: bool) {
-    hyprctl_keyword("decoration:blur:enabled", if enabled { "true" } else { "false" });
+    hyprctl_keyword(
+        "decoration:blur:enabled",
+        if enabled { "true" } else { "false" },
+    );
 }
 
 pub fn apply_shadows(enabled: bool) {
-    hyprctl_keyword("decoration:shadow:enabled", if enabled { "true" } else { "false" });
+    hyprctl_keyword(
+        "decoration:shadow:enabled",
+        if enabled { "true" } else { "false" },
+    );
 }
 
 pub fn apply_hypr_animations(enabled: bool) {
     hyprctl_keyword("animations:enabled", if enabled { "true" } else { "false" });
 }
 
-/// Lists installed system font families via `fc-list`, putting crisp UI fonts first.
+/// Lists installed system font families via `fc-list`.
 pub fn list_system_fonts() -> Vec<String> {
     let mut set = BTreeSet::new();
     for preferred in [
@@ -347,6 +369,72 @@ pub fn list_system_fonts() -> Vec<String> {
         }
     }
     set.into_iter().collect()
+}
+
+// ── AUDIO (PIPEWIRE / WPCTL) ──────────────────────────────────────────────
+#[derive(Clone, Debug)]
+pub struct AudioDevice {
+    pub id: String,
+    pub label: String,
+    pub is_default: bool,
+}
+
+/// Parses `wpctl status` for Sinks (`is_sink = true`) or Sources (`is_sink = false`).
+pub fn list_audio_devices(is_sink: bool) -> Vec<AudioDevice> {
+    let mut devices = Vec::new();
+    let Ok(out) = Command::new("wpctl").arg("status").output() else {
+        return devices;
+    };
+    if !out.status.success() {
+        return devices;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let target_header = if is_sink { "Sinks:" } else { "Sources:" };
+    let mut in_audio = false;
+    let mut in_section = false;
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed == "Audio" {
+            in_audio = true;
+            continue;
+        }
+        if in_audio && (trimmed == "Video" || trimmed == "Settings") {
+            break;
+        }
+        if !in_audio {
+            continue;
+        }
+        if trimmed.contains(target_header) {
+            in_section = true;
+            continue;
+        }
+        if in_section {
+            // Stop at next sub-header or blank tree separator
+            if trimmed.ends_with(':') || trimmed == "│" || trimmed.is_empty() {
+                break;
+            }
+            let cleaned = trimmed.trim_start_matches(['│', '├', '└', '─', ' ']);
+            let is_default = cleaned.starts_with('*');
+            let body = cleaned.trim_start_matches('*').trim();
+            if let Some((id_part, rest)) = body.split_once('.') {
+                let id = id_part.trim();
+                if id.chars().all(|c| c.is_ascii_digit()) && !id.is_empty() {
+                    let label = rest.split('[').next().unwrap_or(rest).trim();
+                    devices.push(AudioDevice {
+                        id: id.to_string(),
+                        label: label.to_string(),
+                        is_default,
+                    });
+                }
+            }
+        }
+    }
+    devices
+}
+
+pub fn set_default_audio_device(id: &str) {
+    let _ = Command::new("wpctl").args(["set-default", id]).spawn();
 }
 
 pub fn get_wpctl_volume(target: &str) -> (f64, bool) {
@@ -406,6 +494,7 @@ pub fn set_night_light(enabled: bool, kelvin: u32) {
     }
 }
 
+// ── NETWORK & BLUETOOTH ───────────────────────────────────────────────────
 pub fn get_wifi_enabled() -> bool {
     Command::new("nmcli")
         .args(["radio", "wifi"])
@@ -420,6 +509,36 @@ pub fn set_wifi_enabled(on: bool) {
         .spawn();
 }
 
+pub fn get_active_wifi_info() -> (String, String) {
+    let ssid = Command::new("nmcli")
+        .args(["-t", "-f", "ACTIVE,SSID", "dev", "wifi"])
+        .output()
+        .ok()
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .find(|l| l.starts_with("yes:"))
+                .map(|l| l.trim_start_matches("yes:").to_string())
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Not connected".to_string());
+
+    let ip = Command::new("nmcli")
+        .args(["-t", "-f", "IP4.ADDRESS", "dev", "show"])
+        .output()
+        .ok()
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .find(|l| l.starts_with("IP4.ADDRESS") && !l.contains("127.0.0.1"))
+                .and_then(|l| l.split(':').nth(1))
+                .map(|v| v.split('/').next().unwrap_or(v).trim().to_string())
+        })
+        .unwrap_or_else(|| "—".to_string());
+
+    (ssid, ip)
+}
+
 pub fn get_bluetooth_enabled() -> bool {
     Command::new("bluetoothctl")
         .args(["show"])
@@ -432,6 +551,120 @@ pub fn set_bluetooth_enabled(on: bool) {
     let _ = Command::new("bluetoothctl")
         .args(["power", if on { "on" } else { "off" }])
         .spawn();
+}
+
+#[derive(Clone, Debug)]
+pub struct BtDevice {
+    pub mac: String,
+    pub name: String,
+    pub connected: bool,
+}
+
+pub fn list_paired_bt_devices() -> Vec<BtDevice> {
+    let mut list = Vec::new();
+    let Ok(out) = Command::new("bluetoothctl")
+        .args(["devices", "Paired"])
+        .output()
+    else {
+        return list;
+    };
+    if !out.status.success() {
+        return list;
+    }
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        if let Some(rest) = line.strip_prefix("Device ") {
+            let mut parts = rest.splitn(2, ' ');
+            if let (Some(mac), Some(name)) = (parts.next(), parts.next()) {
+                let connected = Command::new("bluetoothctl")
+                    .args(["info", mac])
+                    .output()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).contains("Connected: yes"))
+                    .unwrap_or(false);
+                list.push(BtDevice {
+                    mac: mac.to_string(),
+                    name: name.trim().to_string(),
+                    connected,
+                });
+            }
+        }
+    }
+    list
+}
+
+pub fn set_bt_device_connected(mac: &str, connect: bool) {
+    let verb = if connect { "connect" } else { "disconnect" };
+    let _ = Command::new("bluetoothctl").args([verb, mac]).spawn();
+}
+
+// ── POWER & BATTERY ───────────────────────────────────────────────────────
+pub struct BatteryDetails {
+    pub present: bool,
+    pub percent: u8,
+    pub status: String,
+    pub health_pct: Option<u8>,
+    pub power_watts: Option<f64>,
+    pub cycles: Option<String>,
+}
+
+pub fn read_battery_details() -> BatteryDetails {
+    let base = Path::new("/sys/class/power_supply");
+    let bat_dir = fs::read_dir(base).ok().and_then(|rd| {
+        rd.flatten()
+            .map(|e| e.path())
+            .find(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("BAT"))
+            })
+    });
+
+    let Some(dir) = bat_dir else {
+        return BatteryDetails {
+            present: false,
+            percent: 100,
+            status: "AC Power".to_string(),
+            health_pct: None,
+            power_watts: None,
+            cycles: None,
+        };
+    };
+
+    let read_str = |f: &str| fs::read_to_string(dir.join(f)).ok().map(|s| s.trim().to_string());
+    let read_f64 = |f: &str| read_str(f).and_then(|s| s.parse::<f64>().ok());
+
+    let percent = read_str("capacity")
+        .and_then(|s| s.parse::<u8>().ok())
+        .unwrap_or(100);
+    let status = read_str("status").unwrap_or_else(|| "Unknown".to_string());
+
+    let health_pct = match (
+        read_f64("energy_full").or_else(|| read_f64("charge_full")),
+        read_f64("energy_full_design").or_else(|| read_f64("charge_full_design")),
+    ) {
+        (Some(full), Some(design)) if design > 0.0 => {
+            Some(((full / design) * 100.0).round().clamp(1.0, 100.0) as u8)
+        }
+        _ => None,
+    };
+
+    let power_watts = read_f64("power_now")
+        .map(|uw| uw / 1_000_000.0)
+        .or_else(|| {
+            let cur = read_f64("current_now")?;
+            let volt = read_f64("voltage_now")?;
+            Some((cur * volt) / 1e12)
+        });
+
+    let cycles = read_str("cycle_count").filter(|c| c != "0");
+
+    BatteryDetails {
+        present: true,
+        percent,
+        status,
+        health_pct,
+        power_watts,
+        cycles,
+    }
 }
 
 pub fn get_power_profile() -> String {
@@ -450,8 +683,135 @@ pub fn set_power_profile(profile: &str) {
         .spawn();
 }
 
+pub fn run_power_action(action: &str) {
+    let _ = Command::new("systemctl").arg(action).spawn();
+}
+
+// ── DATE & TIME ───────────────────────────────────────────────────────────
+pub struct TimeInfo {
+    pub timezone: String,
+    pub ntp_active: bool,
+    pub local_time: String,
+}
+
+pub fn read_time_info() -> TimeInfo {
+    let mut timezone = "UTC".to_string();
+    let mut ntp_active = true;
+    let mut local_time = String::new();
+    if let Ok(out) = Command::new("timedatectl").arg("status").output()
+        && out.status.success()
+    {
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let t = line.trim();
+            if let Some(v) = t.strip_prefix("Time zone:") {
+                timezone = v.split_whitespace().next().unwrap_or("UTC").to_string();
+            } else if let Some(v) = t.strip_prefix("NTP service:") {
+                ntp_active = v.trim() == "active";
+            } else if let Some(v) = t.strip_prefix("Local time:") {
+                local_time = v.trim().to_string();
+            }
+        }
+    }
+    TimeInfo {
+        timezone,
+        ntp_active,
+        local_time,
+    }
+}
+
+// ── DEFAULT APPS ──────────────────────────────────────────────────────────
+pub fn get_default_mime_app(mime: &str) -> String {
+    Command::new("xdg-mime")
+        .args(["query", "default", mime])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Not set".to_string())
+}
+
+pub fn set_default_mime_app(desktop: &str, mimes: &[&str]) {
+    for mime in mimes {
+        let _ = Command::new("xdg-mime")
+            .args(["default", desktop, mime])
+            .spawn();
+    }
+}
+
+pub fn get_hypr_program(var_name: &str, fallback: &str) -> String {
+    let Some(path) = hyprland_lua_path() else {
+        return fallback.to_string();
+    };
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return fallback.to_string();
+    };
+    let prefix = format!("local {var_name}");
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.starts_with(&prefix)
+            && let Some(start) = t.find('"')
+        {
+            let rest = &t[start + 1..];
+            if let Some(end) = rest.find('"') {
+                return rest[..end].to_string();
+            }
+        }
+    }
+    fallback.to_string()
+}
+
+// ── STORAGE & ACCOUNT ─────────────────────────────────────────────────────
+pub struct DiskMount {
+    pub mount: String,
+    pub used: String,
+    pub total: String,
+    pub avail: String,
+    pub pct: f64,
+}
+
+pub fn read_disk_mounts() -> Vec<DiskMount> {
+    let mut mounts = Vec::new();
+    let Ok(out) = Command::new("df")
+        .args(["-h", "--output=target,used,size,avail,pcent", "/", "/home"])
+        .output()
+    else {
+        return mounts;
+    };
+    if !out.status.success() {
+        return mounts;
+    }
+    let mut seen = BTreeSet::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines().skip(1) {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() >= 5 && seen.insert(cols[0].to_string()) {
+            let pct = cols[4]
+                .trim_end_matches('%')
+                .parse::<f64>()
+                .unwrap_or(0.0)
+                .clamp(0.0, 100.0);
+            mounts.push(DiskMount {
+                mount: cols[0].to_string(),
+                used: cols[1].to_string(),
+                total: cols[2].to_string(),
+                avail: cols[3].to_string(),
+                pct,
+            });
+        }
+    }
+    mounts
+}
+
+pub fn user_face_path() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(PathBuf::from(home).join(".face"))
+}
+
+// ── SYSTEM INFO ───────────────────────────────────────────────────────────
 pub struct SystemInfo {
     pub hostname: String,
+    pub username: String,
+    pub shell: String,
     pub os_name: String,
     pub kernel: String,
     pub cpu: String,
@@ -464,12 +824,19 @@ pub fn read_system_info() -> SystemInfo {
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|_| "rivet-host".to_string());
 
+    let username = std::env::var("USER").unwrap_or_else(|_| "user".to_string());
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string());
+
     let os_name = fs::read_to_string("/etc/os-release")
         .ok()
         .and_then(|s| {
             s.lines()
                 .find(|l| l.starts_with("PRETTY_NAME="))
-                .map(|l| l.trim_start_matches("PRETTY_NAME=").trim_matches('"').to_string())
+                .map(|l| {
+                    l.trim_start_matches("PRETTY_NAME=")
+                        .trim_matches('"')
+                        .to_string()
+                })
         })
         .unwrap_or_else(|| "Arch Linux".to_string());
 
@@ -530,6 +897,8 @@ pub fn read_system_info() -> SystemInfo {
 
     SystemInfo {
         hostname,
+        username,
+        shell,
         os_name,
         kernel,
         cpu,

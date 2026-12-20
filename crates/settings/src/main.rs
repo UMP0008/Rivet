@@ -4,8 +4,8 @@ use gtk::gdk;
 use gtk::prelude::*;
 use gtk::{
     Align, Application, ApplicationWindow, Box as GtkBox, Button, ColorButton, CssProvider,
-    DropDown, Entry, Image, Label, Orientation, Scale, ScrolledWindow, Separator, Stack,
-    StackTransitionType, StringList, Switch,
+    DropDown, Entry, Image, Label, Orientation, ProgressBar, Scale, ScrolledWindow, Separator,
+    Stack, StackTransitionType, StringList, Switch,
 };
 use rivet_core::config::{AnimationMode, RivetConfig, parse_hex_rgb};
 use rivet_core::state::{ClockStyle, ThemeState};
@@ -260,14 +260,19 @@ fn build_ui(app: &Application) {
             "Hardware",
             &[
                 ("display", "Display"),
+                ("sound", "Sound"),
+                ("network", "Network & Bluetooth"),
                 ("input", "Mouse & Touch"),
                 ("keyboard", "Keyboard"),
-                ("audio", "Audio & Wireless"),
+                ("power", "Power & Battery"),
             ],
         ),
         (
             "System",
             &[
+                ("datetime", "Date & Time"),
+                ("apps", "Default Apps"),
+                ("storage", "Storage & Account"),
                 ("shortcuts", "Shortcuts"),
                 ("system", "About & Reset"),
             ],
@@ -326,9 +331,14 @@ fn build_ui(app: &Application) {
     stack.add_named(&wrap_page(build_lock_page(&ctx)), Some("lock"));
     stack.add_named(&wrap_page(build_dock_page(&ctx)), Some("dock"));
     stack.add_named(&wrap_page(build_display_page(&ctx, &hypr_state)), Some("display"));
+    stack.add_named(&wrap_page(build_sound_page(&ctx)), Some("sound"));
+    stack.add_named(&wrap_page(build_network_page(&ctx)), Some("network"));
     stack.add_named(&wrap_page(build_input_page(&ctx, &hypr_state)), Some("input"));
     stack.add_named(&wrap_page(build_keyboard_page(&ctx, &hypr_state)), Some("keyboard"));
-    stack.add_named(&wrap_page(build_audio_net_page(&ctx)), Some("audio"));
+    stack.add_named(&wrap_page(build_power_page(&ctx)), Some("power"));
+    stack.add_named(&wrap_page(build_datetime_page(&ctx)), Some("datetime"));
+    stack.add_named(&wrap_page(build_default_apps_page(&ctx)), Some("apps"));
+    stack.add_named(&wrap_page(build_storage_account_page(&ctx)), Some("storage"));
     stack.add_named(&wrap_page(build_shortcuts_page()), Some("shortcuts"));
     stack.add_named(&wrap_page(build_system_page(&ctx)), Some("system"));
 
@@ -1582,15 +1592,38 @@ fn build_keyboard_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -> 
     page
 }
 
-// ── PAGE 8: AUDIO & WIRELESS ──────────────────────────────────────────────
-fn build_audio_net_page(ctx: &AppCtx) -> GtkBox {
+// ── PAGE 6: SOUND ─────────────────────────────────────────────────────────
+fn build_sound_page(ctx: &AppCtx) -> GtkBox {
     let page = page_shell(
-        "Audio & Wireless",
-        "Live PipeWire levels, Wi-Fi, Bluetooth, and system power profiles.",
+        "Sound",
+        "Select PipeWire output and input devices, adjust volume, and toggle mute.",
     );
 
-    page.append(&section_title("Audio"));
+    page.append(&section_title("Output"));
     let g1 = group_box();
+
+    let sinks = hypr::list_audio_devices(true);
+    if !sinks.is_empty() {
+        let sink_row = setting_row("Output Device", "Active PipeWire speaker or headphone sink");
+        let labels: Vec<&str> = sinks.iter().map(|d| d.label.as_str()).collect();
+        let list = StringList::new(&labels);
+        let dd = DropDown::new(Some(list), gtk::Expression::NONE);
+        dd.set_width_request(240);
+        if let Some(pos) = sinks.iter().position(|d| d.is_default) {
+            dd.set_selected(pos as u32);
+        }
+        let sinks_c = sinks.clone();
+        let ctx_s = ctx.clone();
+        dd.connect_selected_notify(move |d| {
+            if let Some(dev) = sinks_c.get(d.selected() as usize) {
+                hypr::set_default_audio_device(&dev.id);
+                ctx_s.set_status(&format!("Output: {}", dev.label));
+            }
+        });
+        sink_row.append(&dd);
+        g1.append(&sink_row);
+        g1.append(&row_sep());
+    }
 
     let (spk_vol, _) = hypr::get_wpctl_volume("@DEFAULT_AUDIO_SINK@");
     let ctx_v = ctx.clone();
@@ -1609,11 +1642,49 @@ fn build_audio_net_page(ctx: &AppCtx) -> GtkBox {
     ));
     g1.append(&row_sep());
 
+    let mute_out = setting_row("Output Mute", "Silence speakers or headphones immediately");
+    let b_ms = Button::with_label("Toggle Mute");
+    b_ms.add_css_class("action-btn");
+    let ctx_mo = ctx.clone();
+    b_ms.connect_clicked(move |_| {
+        hypr::toggle_wpctl_mute("@DEFAULT_AUDIO_SINK@");
+        ctx_mo.set_status("Toggled output mute");
+    });
+    mute_out.append(&b_ms);
+    g1.append(&mute_out);
+    page.append(&g1);
+
+    page.append(&section_title("Input"));
+    let g2 = group_box();
+
+    let sources = hypr::list_audio_devices(false);
+    if !sources.is_empty() {
+        let src_row = setting_row("Input Device", "Active PipeWire microphone source");
+        let labels: Vec<&str> = sources.iter().map(|d| d.label.as_str()).collect();
+        let list = StringList::new(&labels);
+        let dd = DropDown::new(Some(list), gtk::Expression::NONE);
+        dd.set_width_request(240);
+        if let Some(pos) = sources.iter().position(|d| d.is_default) {
+            dd.set_selected(pos as u32);
+        }
+        let sources_c = sources.clone();
+        let ctx_src = ctx.clone();
+        dd.connect_selected_notify(move |d| {
+            if let Some(dev) = sources_c.get(d.selected() as usize) {
+                hypr::set_default_audio_device(&dev.id);
+                ctx_src.set_status(&format!("Mic: {}", dev.label));
+            }
+        });
+        src_row.append(&dd);
+        g2.append(&src_row);
+        g2.append(&row_sep());
+    }
+
     let (mic_vol, _) = hypr::get_wpctl_volume("@DEFAULT_AUDIO_SOURCE@");
     let ctx_mv = ctx.clone();
-    g1.append(&slider_row(
+    g2.append(&slider_row(
         "Microphone Gain",
-        "Default input source level",
+        "Default input source sensitivity",
         0.0,
         120.0,
         1.0,
@@ -1624,54 +1695,178 @@ fn build_audio_net_page(ctx: &AppCtx) -> GtkBox {
             ctx_mv.set_status(&format!("Mic {}%", v.round() as i32));
         },
     ));
-    g1.append(&row_sep());
+    g2.append(&row_sep());
 
-    let mute_row = setting_row("Mute", "Toggle default output or microphone");
-    let mute_box = GtkBox::new(Orientation::Horizontal, 8);
-    let b_ms = Button::with_label("Mute Output");
-    b_ms.add_css_class("action-btn");
-    b_ms.connect_clicked(|_| hypr::toggle_wpctl_mute("@DEFAULT_AUDIO_SINK@"));
-    let b_mm = Button::with_label("Mute Mic");
+    let mute_in = setting_row("Microphone Mute", "Mute or unmute default input");
+    let b_mm = Button::with_label("Toggle Mic Mute");
     b_mm.add_css_class("action-btn");
-    b_mm.connect_clicked(|_| hypr::toggle_wpctl_mute("@DEFAULT_AUDIO_SOURCE@"));
-    mute_box.append(&b_ms);
-    mute_box.append(&b_mm);
-    mute_row.append(&mute_box);
-    g1.append(&mute_row);
-    page.append(&g1);
+    let ctx_mi = ctx.clone();
+    b_mm.connect_clicked(move |_| {
+        hypr::toggle_wpctl_mute("@DEFAULT_AUDIO_SOURCE@");
+        ctx_mi.set_status("Toggled mic mute");
+    });
+    mute_in.append(&b_mm);
+    g2.append(&mute_in);
+    page.append(&g2);
+    page
+}
 
-    page.append(&section_title("Wireless & Power"));
-    let g2 = group_box();
+// ── PAGE 7: NETWORK & BLUETOOTH ───────────────────────────────────────────
+fn build_network_page(ctx: &AppCtx) -> GtkBox {
+    let page = page_shell(
+        "Network & Bluetooth",
+        "Manage Wi-Fi radio, view active connection details, and connect paired Bluetooth devices.",
+    );
+
+    let (ssid, ip) = hypr::get_active_wifi_info();
+    page.append(&section_title("Wi-Fi"));
+    let g1 = group_box();
 
     let ctx_wf = ctx.clone();
-    g2.append(&switch_row(
-        "Wi-Fi",
-        "Wireless network radio",
+    g1.append(&switch_row(
+        "Wi-Fi Radio",
+        "Enable or disable wireless networking",
         hypr::get_wifi_enabled(),
         move |v| {
             hypr::set_wifi_enabled(v);
             ctx_wf.set_status(if v { "Wi-Fi on" } else { "Wi-Fi off" });
         },
     ));
-    g2.append(&row_sep());
+    g1.append(&row_sep());
+
+    let ssid_row = setting_row("Connected Network", "Current active SSID");
+    let ssid_val = Label::new(Some(&ssid));
+    ssid_val.add_css_class("value-readout");
+    ssid_row.append(&ssid_val);
+    g1.append(&ssid_row);
+    g1.append(&row_sep());
+
+    let ip_row = setting_row("IPv4 Address", "Local address assigned to this device");
+    let ip_val = Label::new(Some(&ip));
+    ip_val.add_css_class("kbd-text");
+    ip_row.append(&ip_val);
+    g1.append(&ip_row);
+    page.append(&g1);
+
+    page.append(&section_title("Bluetooth"));
+    let g2 = group_box();
 
     let ctx_bt = ctx.clone();
     g2.append(&switch_row(
-        "Bluetooth",
-        "Bluetooth adapter power",
+        "Bluetooth Radio",
+        "Power Bluetooth adapter on or off",
         hypr::get_bluetooth_enabled(),
         move |v| {
             hypr::set_bluetooth_enabled(v);
-            ctx_bt.set_status(if v {
-                "Bluetooth on"
-            } else {
-                "Bluetooth off"
-            });
+            ctx_bt.set_status(if v { "Bluetooth on" } else { "Bluetooth off" });
         },
     ));
-    g2.append(&row_sep());
 
-    let pp_row = setting_row("Power Profile", "Balance battery life and performance");
+    let paired = hypr::list_paired_bt_devices();
+    if paired.is_empty() {
+        g2.append(&row_sep());
+        let empty = setting_row(
+            "Paired Devices",
+            "No paired Bluetooth devices found via bluetoothctl",
+        );
+        g2.append(&empty);
+    } else {
+        for dev in paired {
+            g2.append(&row_sep());
+            let r = setting_row(&dev.name, &dev.mac);
+            let btn = Button::with_label(if dev.connected { "Disconnect" } else { "Connect" });
+            btn.add_css_class("action-btn");
+            if dev.connected {
+                btn.add_css_class("primary");
+            }
+            let mac = dev.mac.clone();
+            let name = dev.name.clone();
+            let connected = Rc::new(RefCell::new(dev.connected));
+            let ctx_d = ctx.clone();
+            btn.connect_clicked(move |b| {
+                let mut cur = connected.borrow_mut();
+                let next = !*cur;
+                *cur = next;
+                hypr::set_bt_device_connected(&mac, next);
+                if next {
+                    b.set_label("Disconnect");
+                    b.add_css_class("primary");
+                    ctx_d.set_status(&format!("Connecting {name}..."));
+                } else {
+                    b.set_label("Connect");
+                    b.remove_css_class("primary");
+                    ctx_d.set_status(&format!("Disconnected {name}"));
+                }
+            });
+            r.append(&btn);
+            g2.append(&r);
+        }
+    }
+    page.append(&g2);
+    page
+}
+
+// ── PAGE 8: POWER & BATTERY ───────────────────────────────────────────────
+fn build_power_page(ctx: &AppCtx) -> GtkBox {
+    let page = page_shell(
+        "Power & Battery",
+        "Monitor battery health, switch CPU power profiles, and trigger session power states.",
+    );
+
+    let bat = hypr::read_battery_details();
+    page.append(&section_title("Battery Health"));
+    let g1 = group_box();
+
+    let charge_row = setting_row(
+        "Current Charge",
+        if bat.present {
+            &bat.status
+        } else {
+            "Running on AC power"
+        },
+    );
+    let charge_val = Label::new(Some(&format!("{}%", bat.percent)));
+    charge_val.add_css_class("value-readout");
+    charge_row.append(&charge_val);
+    g1.append(&charge_row);
+
+    if bat.present {
+        let bar = ProgressBar::new();
+        bar.set_fraction(bat.percent as f64 / 100.0);
+        bar.set_margin_bottom(10);
+        g1.append(&bar);
+    }
+
+    if let Some(health) = bat.health_pct {
+        g1.append(&row_sep());
+        let hr = setting_row("Battery Capacity Health", "Full charge vs factory design capacity");
+        let hv = Label::new(Some(&format!("{health}%")));
+        hv.add_css_class("value-readout");
+        hr.append(&hv);
+        g1.append(&hr);
+    }
+    if let Some(w) = bat.power_watts {
+        g1.append(&row_sep());
+        let wr = setting_row("Live Power Draw", "Current energy rate");
+        let wv = Label::new(Some(&format!("{w:.1} W")));
+        wv.add_css_class("value-readout");
+        wr.append(&wv);
+        g1.append(&wr);
+    }
+    if let Some(cycles) = bat.cycles {
+        g1.append(&row_sep());
+        let cr = setting_row("Charge Cycles", "Lifetime battery cycles");
+        let cv = Label::new(Some(&cycles));
+        cv.add_css_class("value-readout");
+        cr.append(&cv);
+        g1.append(&cr);
+    }
+    page.append(&g1);
+
+    page.append(&section_title("Performance & Session"));
+    let g2 = group_box();
+
+    let pp_row = setting_row("Power Profile", "Balance battery life and CPU turbo");
     let pp_tray = GtkBox::new(Orientation::Horizontal, 2);
     pp_tray.add_css_class("seg-tray");
     let cur_pp = hypr::get_power_profile();
@@ -1704,6 +1899,244 @@ fn build_audio_net_page(ctx: &AppCtx) -> GtkBox {
     }
     pp_row.append(&pp_tray);
     g2.append(&pp_row);
+    g2.append(&row_sep());
+
+    let sess_row = setting_row("Quick Power Actions", "Lock, sleep, or restart this PC");
+    let sess_box = GtkBox::new(Orientation::Horizontal, 8);
+    let b_lock = Button::with_label("Lock");
+    b_lock.add_css_class("action-btn");
+    b_lock.connect_clicked(|_| run_rivetctl(&["lock"]));
+    let b_sleep = Button::with_label("Sleep");
+    b_sleep.add_css_class("action-btn");
+    b_sleep.connect_clicked(|_| hypr::run_power_action("suspend"));
+    let b_reboot = Button::with_label("Reboot");
+    b_reboot.add_css_class("action-btn");
+    b_reboot.add_css_class("danger");
+    b_reboot.connect_clicked(|_| hypr::run_power_action("reboot"));
+    sess_box.append(&b_lock);
+    sess_box.append(&b_sleep);
+    sess_box.append(&b_reboot);
+    sess_row.append(&sess_box);
+    g2.append(&sess_row);
+    page.append(&g2);
+    page
+}
+
+// ── PAGE 9: DATE & TIME ───────────────────────────────────────────────────
+fn build_datetime_page(ctx: &AppCtx) -> GtkBox {
+    let page = page_shell(
+        "Date & Time",
+        "Inspect system timezone, network time synchronization, and clock format.",
+    );
+
+    let ti = hypr::read_time_info();
+    page.append(&section_title("System Clock"));
+    let g1 = group_box();
+
+    let r_tz = setting_row("Timezone", "Active system region from timedatectl");
+    let v_tz = Label::new(Some(&ti.timezone));
+    v_tz.add_css_class("value-readout");
+    r_tz.append(&v_tz);
+    g1.append(&r_tz);
+    g1.append(&row_sep());
+
+    let r_ntp = setting_row("Automatic Network Time (NTP)", "Synchronize clock with internet servers");
+    let v_ntp = Label::new(Some(if ti.ntp_active { "Active" } else { "Inactive" }));
+    v_ntp.add_css_class("value-readout");
+    r_ntp.append(&v_ntp);
+    g1.append(&r_ntp);
+    g1.append(&row_sep());
+
+    if !ti.local_time.is_empty() {
+        let r_lt = setting_row("Local Time", "Current system timestamp");
+        let v_lt = Label::new(Some(&ti.local_time));
+        v_lt.add_css_class("row-desc");
+        r_lt.append(&v_lt);
+        g1.append(&r_lt);
+        g1.append(&row_sep());
+    }
+
+    let fmt_row = setting_row("Clock Format", "Switch Notch clock between 12-hour and 24-hour");
+    let fmt_tray = GtkBox::new(Orientation::Horizontal, 2);
+    fmt_tray.add_css_class("seg-tray");
+    let is_24 = ctx.cfg.borrow().notch.clock_style == "pro24";
+    let b12 = Button::with_label("12-Hour");
+    let b24 = Button::with_label("24-Hour");
+    b12.add_css_class("seg-btn");
+    b24.add_css_class("seg-btn");
+    if is_24 {
+        b24.add_css_class("active");
+    } else {
+        b12.add_css_class("active");
+    }
+    let b12_c = b12.clone();
+    let b24_c = b24.clone();
+    let ctx_12 = ctx.clone();
+    b12.connect_clicked(move |_| {
+        ctx_12.cfg.borrow_mut().notch.clock_style = "modern".to_string();
+        b12_c.add_css_class("active");
+        b24_c.remove_css_class("active");
+        ctx_12.save_and_reload("12-hour clock active");
+    });
+    let b12_d = b12.clone();
+    let b24_d = b24.clone();
+    let ctx_24 = ctx.clone();
+    b24.connect_clicked(move |_| {
+        ctx_24.cfg.borrow_mut().notch.clock_style = "pro24".to_string();
+        b24_d.add_css_class("active");
+        b12_d.remove_css_class("active");
+        ctx_24.save_and_reload("24-hour clock active");
+    });
+    fmt_tray.append(&b12);
+    fmt_tray.append(&b24);
+    fmt_row.append(&fmt_tray);
+    g1.append(&fmt_row);
+
+    page.append(&g1);
+    page
+}
+
+// ── PAGE 10: DEFAULT APPS ─────────────────────────────────────────────────
+fn build_default_apps_page(ctx: &AppCtx) -> GtkBox {
+    let page = page_shell(
+        "Default Apps",
+        "Choose your preferred browser, terminal, and file manager (syncs with xdg-mime and hyprland.lua).",
+    );
+
+    page.append(&section_title("Preferred Applications"));
+    let g1 = group_box();
+
+    // Terminal (hyprland.lua `local terminal`)
+    let cur_term = hypr::get_hypr_program("terminal", "kitty");
+    let terms = ["kitty", "alacritty", "foot", "wezterm", "ghostty", "konsole"];
+    let term_row = setting_row("Terminal Emulator", "Launched by Super + Q");
+    let term_list = StringList::new(&terms);
+    let term_dd = DropDown::new(Some(term_list), gtk::Expression::NONE);
+    if let Some(pos) = terms.iter().position(|t| *t == cur_term) {
+        term_dd.set_selected(pos as u32);
+    }
+    let ctx_t = ctx.clone();
+    term_dd.connect_selected_notify(move |dd| {
+        if let Some(t) = terms.get(dd.selected() as usize) {
+            hypr::update_hyprland_local_var("terminal", t);
+            ctx_t.set_status(&format!("Default terminal: {t}"));
+        }
+    });
+    term_row.append(&term_dd);
+    g1.append(&term_row);
+    g1.append(&row_sep());
+
+    // File Manager (hyprland.lua `local fileManager` + xdg-mime)
+    let cur_fm = hypr::get_hypr_program("fileManager", "dolphin");
+    let fms = [
+        ("Dolphin", "dolphin", "org.kde.dolphin.desktop"),
+        ("Nautilus", "nautilus", "org.gnome.Nautilus.desktop"),
+        ("Thunar", "thunar", "thunar.desktop"),
+        ("PCManFM", "pcmanfm", "pcmanfm.desktop"),
+    ];
+    let fm_labels: Vec<&str> = fms.iter().map(|(l, _, _)| *l).collect();
+    let fm_row = setting_row("File Manager", "Launched by Super + E and directory links");
+    let fm_list = StringList::new(&fm_labels);
+    let fm_dd = DropDown::new(Some(fm_list), gtk::Expression::NONE);
+    if let Some(pos) = fms.iter().position(|(_, cmd, _)| *cmd == cur_fm) {
+        fm_dd.set_selected(pos as u32);
+    }
+    let ctx_fm = ctx.clone();
+    fm_dd.connect_selected_notify(move |dd| {
+        if let Some((label, cmd, desk)) = fms.get(dd.selected() as usize) {
+            hypr::update_hyprland_local_var("fileManager", cmd);
+            hypr::set_default_mime_app(desk, &["inode/directory"]);
+            ctx_fm.set_status(&format!("File manager: {label}"));
+        }
+    });
+    fm_row.append(&fm_dd);
+    g1.append(&fm_row);
+    g1.append(&row_sep());
+
+    // Web Browser (xdg-mime)
+    let cur_br = hypr::get_default_mime_app("x-scheme-handler/https");
+    let browsers = [
+        ("Firefox", "firefox.desktop"),
+        ("Chromium", "chromium.desktop"),
+        ("Google Chrome", "google-chrome.desktop"),
+        ("Brave", "brave-browser.desktop"),
+        ("Zen Browser", "zen.desktop"),
+    ];
+    let br_labels: Vec<&str> = browsers.iter().map(|(l, _)| *l).collect();
+    let br_row = setting_row("Web Browser", &format!("Current handler: {cur_br}"));
+    let br_list = StringList::new(&br_labels);
+    let br_dd = DropDown::new(Some(br_list), gtk::Expression::NONE);
+    if let Some(pos) = browsers.iter().position(|(_, d)| *d == cur_br) {
+        br_dd.set_selected(pos as u32);
+    }
+    let ctx_br = ctx.clone();
+    br_dd.connect_selected_notify(move |dd| {
+        if let Some((label, desk)) = browsers.get(dd.selected() as usize) {
+            hypr::set_default_mime_app(
+                desk,
+                &[
+                    "x-scheme-handler/http",
+                    "x-scheme-handler/https",
+                    "text/html",
+                ],
+            );
+            ctx_br.set_status(&format!("Web browser: {label}"));
+        }
+    });
+    br_row.append(&br_dd);
+    g1.append(&br_row);
+
+    page.append(&g1);
+    page
+}
+
+// ── PAGE 11: STORAGE & ACCOUNT ────────────────────────────────────────────
+fn build_storage_account_page(_ctx: &AppCtx) -> GtkBox {
+    let page = page_shell(
+        "Storage & Account",
+        "Inspect live disk capacity and your Rivet user identity.",
+    );
+
+    let info = hypr::read_system_info();
+    page.append(&section_title("Account"));
+    let g1 = group_box();
+
+    let acct_row = setting_row(
+        &info.username,
+        &format!("{} · Shell: {}", info.hostname, info.shell),
+    );
+    if let Some(face) = hypr::user_face_path()
+        && face.is_file()
+    {
+        let av = Image::from_file(face);
+        av.set_pixel_size(40);
+        acct_row.prepend(&av);
+    }
+    g1.append(&acct_row);
+    page.append(&g1);
+
+    page.append(&section_title("Storage"));
+    let g2 = group_box();
+    let mounts = hypr::read_disk_mounts();
+    for (i, m) in mounts.iter().enumerate() {
+        let r = setting_row(
+            &format!("Volume {}", m.mount),
+            &format!("{} used of {} ({} free)", m.used, m.total, m.avail),
+        );
+        let pct_lbl = Label::new(Some(&format!("{:.0}%", m.pct)));
+        pct_lbl.add_css_class("value-readout");
+        r.append(&pct_lbl);
+        g2.append(&r);
+
+        let bar = ProgressBar::new();
+        bar.set_fraction(m.pct / 100.0);
+        bar.set_margin_bottom(10);
+        g2.append(&bar);
+
+        if i + 1 < mounts.len() {
+            g2.append(&row_sep());
+        }
+    }
     page.append(&g2);
     page
 }
