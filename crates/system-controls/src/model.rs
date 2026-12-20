@@ -1,5 +1,7 @@
 use rivet_core::state::{ControlTileId, ControlWidget, ControlsLayoutState};
-use rivet_services::system_controls::{PowerAction, SystemControlSnapshot};
+use rivet_services::system_controls::{
+    BtDeviceInfo, PowerAction, SystemControlSnapshot, WifiNetworkInfo,
+};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -58,6 +60,12 @@ pub fn pack_widgets(widgets: &[ControlWidget]) -> (Vec<PlacedWidget>, usize) {
     (placed, total_rows)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DetailDrawer {
+    Wifi,
+    Bluetooth,
+}
+
 #[derive(Clone, Debug)]
 pub struct ControlsModel {
     pub wifi_enabled: bool,
@@ -78,6 +86,10 @@ pub struct ControlsModel {
     pub power_expanded: bool,
     pub confirm_power: Option<PowerAction>,
     pub edit_mode: bool,
+    pub active_drawer: Option<DetailDrawer>,
+    pub drawer_loading: bool,
+    pub wifi_networks: Vec<WifiNetworkInfo>,
+    pub bt_devices: Vec<BtDeviceInfo>,
     pub layout: ControlsLayoutState,
     pub accent_rgb: (f64, f64, f64),
     tile_holds: HashMap<ControlTileId, Instant>,
@@ -106,6 +118,10 @@ impl Default for ControlsModel {
             power_expanded: false,
             confirm_power: None,
             edit_mode: false,
+            active_drawer: None,
+            drawer_loading: false,
+            wifi_networks: Vec::new(),
+            bt_devices: Vec::new(),
             layout: ControlsLayoutState::default(),
             accent_rgb: (0.32, 0.56, 0.94),
             tile_holds: HashMap::new(),
@@ -176,6 +192,14 @@ impl ControlsModel {
         }
         if !self.is_brightness_held() {
             self.brightness_percent = snap.brightness_percent.clamp(2, 100);
+        }
+        if let Some(nets) = snap.wifi_networks {
+            self.wifi_networks = nets;
+            self.drawer_loading = false;
+        }
+        if let Some(devs) = snap.bt_devices {
+            self.bt_devices = devs;
+            self.drawer_loading = false;
         }
     }
 

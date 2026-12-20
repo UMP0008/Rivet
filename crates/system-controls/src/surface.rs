@@ -1,5 +1,5 @@
 use crate::model::{
-    ControlsModel, GRID_COLS, NIGHT_LIGHT_MAX_K, NIGHT_LIGHT_MIN_K, pack_widgets,
+    ControlsModel, DetailDrawer, GRID_COLS, NIGHT_LIGHT_MAX_K, NIGHT_LIGHT_MIN_K, pack_widgets,
 };
 use gtk::cairo;
 use gtk::gdk;
@@ -68,6 +68,10 @@ enum HitTarget {
     PowerToggle,
     PowerAction(PowerAction),
     PowerCancel,
+    DrawerClose,
+    DrawerRefresh,
+    ConnectWifi(usize),
+    ToggleBt(usize),
 }
 
 #[derive(Default)]
@@ -390,21 +394,44 @@ impl SystemControlsSurface {
                 let button = gesture.current_button();
                 if button == gdk::BUTTON_SECONDARY {
                     let mut rt = h.runtime.borrow_mut();
-                    if !rt.model.edit_mode
-                        && matches!(rt.hits.at(x, y), Some(HitTarget::Widget(ControlTileId::NightLight)))
-                    {
-                        let next_k = rt.model.cycle_night_light_temp();
-                        rt.save_layout();
-                        rt.model.hold_tile(ControlTileId::NightLight, 1500);
-                        if rt.model.night_light {
-                            rt.emit(SystemControlCommand::SetNightLightTemp(next_k));
+                    if !rt.model.edit_mode {
+                        match rt.hits.at(x, y) {
+                            Some(HitTarget::Widget(ControlTileId::NightLight)) => {
+                                let next_k = rt.model.cycle_night_light_temp();
+                                rt.save_layout();
+                                rt.model.hold_tile(ControlTileId::NightLight, 1500);
+                                if rt.model.night_light {
+                                    rt.emit(SystemControlCommand::SetNightLightTemp(next_k));
+                                }
+                                rt.emit_osd(
+                                    OsdKind::NightLight,
+                                    100,
+                                    !rt.model.night_light,
+                                    format!("Night Light · {next_k}K"),
+                                );
+                            }
+                            Some(HitTarget::Widget(ControlTileId::Wifi)) => {
+                                if rt.model.active_drawer == Some(DetailDrawer::Wifi) {
+                                    rt.model.active_drawer = None;
+                                } else {
+                                    rt.model.active_drawer = Some(DetailDrawer::Wifi);
+                                    rt.model.drawer_loading = true;
+                                    rt.emit(SystemControlCommand::ScanWifi);
+                                }
+                                rt.sync_panel_height(&h.window);
+                            }
+                            Some(HitTarget::Widget(ControlTileId::Bluetooth)) => {
+                                if rt.model.active_drawer == Some(DetailDrawer::Bluetooth) {
+                                    rt.model.active_drawer = None;
+                                } else {
+                                    rt.model.active_drawer = Some(DetailDrawer::Bluetooth);
+                                    rt.model.drawer_loading = true;
+                                    rt.emit(SystemControlCommand::ScanBluetooth);
+                                }
+                                rt.sync_panel_height(&h.window);
+                            }
+                            _ => {}
                         }
-                        rt.emit_osd(
-                            OsdKind::NightLight,
-                            100,
-                            !rt.model.night_light,
-                            format!("Night Light · {next_k}K"),
-                        );
                         drop(rt);
                         h.area.queue_draw();
                     }
@@ -664,6 +691,53 @@ impl SystemControlsSurface {
                             if let Some(confirmed) = rt.model.request_power_action(action) {
                                 rt.emit(SystemControlCommand::Power(confirmed));
                                 should_close = true;
+                            }
+                        }
+                        HitTarget::DrawerClose => {
+                            rt.model.active_drawer = None;
+                            rt.sync_panel_height(&h.window);
+                        }
+                        HitTarget::DrawerRefresh => {
+                            if let Some(drawer) = rt.model.active_drawer {
+                                rt.model.drawer_loading = true;
+                                match drawer {
+                                    DetailDrawer::Wifi => rt.emit(SystemControlCommand::ScanWifi),
+                                    DetailDrawer::Bluetooth => {
+                                        rt.emit(SystemControlCommand::ScanBluetooth)
+                                    }
+                                }
+                            }
+                        }
+                        HitTarget::ConnectWifi(idx) => {
+                            if let Some(net) = rt.model.wifi_networks.get(idx).cloned() {
+                                rt.model.drawer_loading = true;
+                                rt.emit(SystemControlCommand::ConnectWifi(net.ssid.clone()));
+                                rt.emit_osd(
+                                    OsdKind::Wifi,
+                                    net.signal,
+                                    false,
+                                    format!("Connecting · {}", net.ssid),
+                                );
+                            }
+                        }
+                        HitTarget::ToggleBt(idx) => {
+                            if let Some(dev) = rt.model.bt_devices.get(idx).cloned() {
+                                let connect = !dev.connected;
+                                rt.model.drawer_loading = true;
+                                rt.emit(SystemControlCommand::ToggleBtDevice {
+                                    mac: dev.mac,
+                                    connect,
+                                });
+                                rt.emit_osd(
+                                    OsdKind::Bluetooth,
+                                    if connect { 100 } else { 0 },
+                                    !connect,
+                                    format!(
+                                        "{} · {}",
+                                        if connect { "Connecting" } else { "Disconnecting" },
+                                        dev.name
+                                    ),
+                                );
                             }
                         }
                     }
@@ -1068,6 +1142,9 @@ fn compute_panel_height(model: &ControlsModel) -> f64 {
     let (_, rows) = pack_widgets(&model.layout.widgets);
     if rows > 0 {
         h += 10.0 + rows as f64 * CELL_H + (rows.saturating_sub(1)) as f64 * GRID_GAP;
+    }
+    if model.active_drawer.is_some() && !model.edit_mode {
+        h += 10.0 + 196.0;
     }
     if model.edit_mode {
         let avail = model.available_widgets().len();
@@ -1490,6 +1567,254 @@ fn draw_system_controls(
             }
         }
         cur_y += rows as f64 * CELL_H + (rows.saturating_sub(1)) as f64 * GRID_GAP;
+    }
+
+    // ── Right-Click Detail Drawer: Wi-Fi Networks / Bluetooth Devices ──
+    if let Some(drawer) = model.active_drawer
+        && !model.edit_mode
+    {
+        cur_y += 10.0;
+        let drawer_h = 196.0;
+        let drect = RectF {
+            x: inner_x,
+            y: cur_y,
+            w: inner_w,
+            h: drawer_h,
+        };
+        rounded_rect_path(cr, drect.x, drect.y, drect.w, drect.h, 16.0);
+        cr.set_source_rgba(card_bg.0, card_bg.1, card_bg.2, alpha);
+        let _ = cr.fill();
+
+        let title = match drawer {
+            DetailDrawer::Wifi => "Wi-Fi Networks",
+            DetailDrawer::Bluetooth => "Bluetooth Devices",
+        };
+        draw_pango_text(
+            cr,
+            title,
+            drect.x + 14.0,
+            drect.y + 11.0,
+            170.0,
+            "Inter SemiBold 9.5",
+            pango::Alignment::Left,
+            (0.95, 0.95, 0.98, alpha),
+        );
+
+        let close_r = RectF {
+            x: drect.x + drect.w - 30.0,
+            y: drect.y + 7.0,
+            w: 22.0,
+            h: 22.0,
+        };
+        let ref_r = RectF {
+            x: close_r.x - 56.0,
+            y: drect.y + 7.0,
+            w: 50.0,
+            h: 22.0,
+        };
+        hits.targets.push((HitTarget::DrawerClose, close_r));
+        hits.targets.push((HitTarget::DrawerRefresh, ref_r));
+
+        let ref_hov = pointer_xy.is_some_and(|(mx, my)| ref_r.contains(mx, my));
+        rounded_rect_path(cr, ref_r.x, ref_r.y, ref_r.w, ref_r.h, 11.0);
+        cr.set_source_rgba(1.0, 1.0, 1.0, (if ref_hov { 0.14 } else { 0.07 }) * alpha);
+        let _ = cr.fill();
+        draw_pango_text(
+            cr,
+            if model.drawer_loading { "..." } else { "Scan" },
+            ref_r.x,
+            ref_r.y + 4.0,
+            ref_r.w,
+            "Inter Medium 8",
+            pango::Alignment::Center,
+            (0.86, 0.88, 0.93, alpha),
+        );
+
+        let cls_hov = pointer_xy.is_some_and(|(mx, my)| close_r.contains(mx, my));
+        rounded_rect_path(cr, close_r.x, close_r.y, close_r.w, close_r.h, 11.0);
+        cr.set_source_rgba(1.0, 1.0, 1.0, (if cls_hov { 0.14 } else { 0.07 }) * alpha);
+        let _ = cr.fill();
+        draw_pango_text(
+            cr,
+            "×",
+            close_r.x,
+            close_r.y + 2.5,
+            close_r.w,
+            "Inter SemiBold 10",
+            pango::Alignment::Center,
+            (0.86, 0.88, 0.93, alpha),
+        );
+
+        let list_y = drect.y + 36.0;
+        let row_h = 30.0;
+        match drawer {
+            DetailDrawer::Wifi => {
+                if model.wifi_networks.is_empty() {
+                    let msg = if model.drawer_loading {
+                        "Scanning nearby Wi-Fi networks..."
+                    } else {
+                        "No Wi-Fi networks found"
+                    };
+                    draw_pango_text(
+                        cr,
+                        msg,
+                        drect.x + 14.0,
+                        list_y + 18.0,
+                        drect.w - 28.0,
+                        "Inter Medium 8.8",
+                        pango::Alignment::Center,
+                        (0.62, 0.64, 0.70, alpha),
+                    );
+                } else {
+                    for (i, net) in model.wifi_networks.iter().take(5).enumerate() {
+                        let ry = list_y + i as f64 * row_h;
+                        let r = RectF {
+                            x: drect.x + 8.0,
+                            y: ry,
+                            w: drect.w - 16.0,
+                            h: row_h - 3.0,
+                        };
+                        hits.targets.push((HitTarget::ConnectWifi(i), r));
+                        let hov = pointer_xy.is_some_and(|(mx, my)| r.contains(mx, my));
+                        if net.active || hov {
+                            rounded_rect_path(cr, r.x, r.y, r.w, r.h, 9.0);
+                            if net.active {
+                                cr.set_source_rgba(accent.0, accent.1, accent.2, 0.18 * alpha);
+                            } else {
+                                cr.set_source_rgba(1.0, 1.0, 1.0, 0.07 * alpha);
+                            }
+                            let _ = cr.fill();
+                        }
+                        let fg = if net.active {
+                            (accent.0, accent.1, accent.2, alpha)
+                        } else {
+                            (0.92, 0.93, 0.97, alpha)
+                        };
+                        draw_pango_text(
+                            cr,
+                            &net.ssid,
+                            r.x + 10.0,
+                            r.y + 6.0,
+                            r.w - 92.0,
+                            if net.active {
+                                "Inter SemiBold 8.8"
+                            } else {
+                                "Inter Medium 8.8"
+                            },
+                            pango::Alignment::Left,
+                            fg,
+                        );
+                        let sig_txt = if net.active {
+                            format!("{}% · On", net.signal)
+                        } else if net.secured {
+                            format!("{}% · Lock", net.signal)
+                        } else {
+                            format!("{}%", net.signal)
+                        };
+                        draw_pango_text(
+                            cr,
+                            &sig_txt,
+                            r.x + r.w - 86.0,
+                            r.y + 6.5,
+                            56.0,
+                            "Inter Medium 7.8",
+                            pango::Alignment::Right,
+                            (0.66, 0.68, 0.74, alpha),
+                        );
+                        draw_signal_bars(
+                            cr,
+                            r.x + r.w - 22.0,
+                            r.y + r.h * 0.5 + 5.0,
+                            net.signal,
+                            if net.active {
+                                (accent.0, accent.1, accent.2, alpha)
+                            } else {
+                                (0.86, 0.88, 0.94, alpha)
+                            },
+                        );
+                    }
+                }
+            }
+            DetailDrawer::Bluetooth => {
+                if model.bt_devices.is_empty() {
+                    let msg = if model.drawer_loading {
+                        "Checking paired Bluetooth devices..."
+                    } else {
+                        "No paired Bluetooth devices"
+                    };
+                    draw_pango_text(
+                        cr,
+                        msg,
+                        drect.x + 14.0,
+                        list_y + 18.0,
+                        drect.w - 28.0,
+                        "Inter Medium 8.8",
+                        pango::Alignment::Center,
+                        (0.62, 0.64, 0.70, alpha),
+                    );
+                } else {
+                    for (i, dev) in model.bt_devices.iter().take(5).enumerate() {
+                        let ry = list_y + i as f64 * row_h;
+                        let r = RectF {
+                            x: drect.x + 8.0,
+                            y: ry,
+                            w: drect.w - 16.0,
+                            h: row_h - 3.0,
+                        };
+                        hits.targets.push((HitTarget::ToggleBt(i), r));
+                        let hov = pointer_xy.is_some_and(|(mx, my)| r.contains(mx, my));
+                        if dev.connected || hov {
+                            rounded_rect_path(cr, r.x, r.y, r.w, r.h, 9.0);
+                            if dev.connected {
+                                cr.set_source_rgba(accent.0, accent.1, accent.2, 0.18 * alpha);
+                            } else {
+                                cr.set_source_rgba(1.0, 1.0, 1.0, 0.07 * alpha);
+                            }
+                            let _ = cr.fill();
+                        }
+                        let fg = if dev.connected {
+                            (accent.0, accent.1, accent.2, alpha)
+                        } else {
+                            (0.92, 0.93, 0.97, alpha)
+                        };
+                        draw_pango_text(
+                            cr,
+                            &dev.name,
+                            r.x + 10.0,
+                            r.y + 6.0,
+                            r.w - 100.0,
+                            if dev.connected {
+                                "Inter SemiBold 8.8"
+                            } else {
+                                "Inter Medium 8.8"
+                            },
+                            pango::Alignment::Left,
+                            fg,
+                        );
+                        let st = match (dev.connected, dev.battery) {
+                            (true, Some(b)) => format!("Connected · {b}%"),
+                            (true, None) => "Connected".to_string(),
+                            (false, _) => "Paired".to_string(),
+                        };
+                        draw_pango_text(
+                            cr,
+                            &st,
+                            r.x + r.w - 96.0,
+                            r.y + 6.5,
+                            86.0,
+                            "Inter Medium 7.8",
+                            pango::Alignment::Right,
+                            if dev.connected {
+                                (accent.0, accent.1, accent.2, alpha)
+                            } else {
+                                (0.62, 0.64, 0.70, alpha)
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        cur_y += drawer_h;
     }
 
     // ── Edit Mode Drawer: Add Widgets ──
@@ -2341,6 +2666,36 @@ fn draw_settings_icon(cr: &cairo::Context, cx: f64, cy: f64, rgba: (f64, f64, f6
         let _ = cr.stroke();
     }
     cr.restore().ok();
+}
+
+fn draw_signal_bars(
+    cr: &cairo::Context,
+    x: f64,
+    baseline_y: f64,
+    signal: u8,
+    rgba: (f64, f64, f64, f64),
+) {
+    let active_bars = if signal >= 75 {
+        4
+    } else if signal >= 50 {
+        3
+    } else if signal >= 25 {
+        2
+    } else {
+        1
+    };
+    for i in 0..4 {
+        let bh = 3.5 + i as f64 * 2.4;
+        let bx = x + i as f64 * 3.8;
+        let a = if i < active_bars {
+            rgba.3
+        } else {
+            rgba.3 * 0.22
+        };
+        cr.set_source_rgba(rgba.0, rgba.1, rgba.2, a);
+        rounded_rect_path(cr, bx, baseline_y - bh, 2.4, bh, 1.0);
+        let _ = cr.fill();
+    }
 }
 
 fn rounded_rect_path(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, radius: f64) {

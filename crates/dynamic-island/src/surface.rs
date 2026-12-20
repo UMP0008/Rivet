@@ -20,6 +20,7 @@ use rivet_services::media::MediaCommand;
 use rivet_services::osd::{HubCommand, OsdEvent, OsdKind};
 use rivet_services::sysmon::{SysResourceSampler, SysResourceSnapshot};
 use rivet_services::system_controls::PowerAction;
+use rivet_services::weather::{WeatherKind, WeatherSnapshot};
 use rivet_ui::fluid_surface::{LayerKeyboardPolicy, configure_layer_window};
 use std::cell::{Cell, RefCell};
 use std::f64::consts::{FRAC_PI_2, PI};
@@ -516,6 +517,13 @@ impl DynamicIslandSurface {
 
     pub fn set_clock_style(&self, style: ClockStyle) {
         self.runtime.borrow_mut().state.clock_style = style;
+        if self.window.is_visible() {
+            self.area.queue_draw();
+        }
+    }
+
+    pub fn set_weather(&self, snap: WeatherSnapshot) {
+        self.runtime.borrow_mut().state.weather = Some(snap);
         if self.window.is_visible() {
             self.area.queue_draw();
         }
@@ -2401,7 +2409,7 @@ fn draw_peek_hub_notch(
     expand: f64,
     dots_reserved_w: f64,
     alpha: f64,
-    pointer_xy: Option<(f64, f64)>,
+    _pointer_xy: Option<(f64, f64)>,
     sys_res: Option<SysResourceSnapshot>,
     hits: &mut HitRegions,
 ) {
@@ -2609,39 +2617,53 @@ fn draw_peek_hub_notch(
         cursor_x += 188.0;
     }
 
-    // 3. Notifications summary (right side before clickable collected dots).
+    // 3. Live weather or calm status summary (right side before clickable collected dots).
     let right_limit = x + w - dots_reserved_w - 14.0;
     let rem_w = (right_limit - cursor_x).max(0.0);
-    if rem_w >= 48.0 {
-        draw_slot_divider(cr, cursor_x, y, header_h, alpha);
-        let status_label = state
-            .hovered_dot_seq
-            .and_then(|seq| state.collected_notifications.iter().find(|c| c.seq == seq))
-            .map(|c| format!("{} · {}", c.app_name, c.summary))
-            .unwrap_or_else(|| {
-                let n = state.collected_notifications.len();
-                match n {
-                    0 => {
-                        if state.dnd_enabled {
-                            "DND on".into()
-                        } else {
-                            "All clear".into()
+    if rem_w >= 54.0 {
+        if let Some(ref wx) = state.weather {
+            let wx_x = (right_limit - 74.0).max(cursor_x + 8.0);
+            draw_weather_icon(cr, wx_x + 9.0, cy, 8.0, wx.kind, alpha);
+            draw_pango_label_centered_y(
+                cr,
+                &wx.temp,
+                wx_x + 22.0,
+                cy,
+                52.0,
+                "Inter SemiBold 10",
+                pango::Alignment::Left,
+                (0.95, 0.96, 0.99, alpha),
+            );
+        } else {
+            let status_label = state
+                .hovered_dot_seq
+                .and_then(|seq| state.collected_notifications.iter().find(|c| c.seq == seq))
+                .map(|c| format!("{} · {}", c.app_name, c.summary))
+                .unwrap_or_else(|| {
+                    let n = state.collected_notifications.len();
+                    match n {
+                        0 => {
+                            if state.dnd_enabled {
+                                "Do Not Disturb".into()
+                            } else {
+                                "Calm".into()
+                            }
                         }
+                        1 => "1 unread".into(),
+                        _ => format!("{n} unread"),
                     }
-                    1 => "1 unread".into(),
-                    _ => format!("{n} unread"),
-                }
-            });
-        draw_pango_text(
-            cr,
-            &status_label,
-            cursor_x + 10.0,
-            cy - 7.5,
-            (rem_w - 10.0).max(20.0),
-            "Inter Medium 8.8",
-            pango::Alignment::Left,
-            (0.72, 0.72, 0.78, alpha),
-        );
+                });
+            draw_pango_text(
+                cr,
+                &status_label,
+                cursor_x + 8.0,
+                cy - 7.5,
+                (rem_w - 10.0).max(20.0),
+                "Inter Medium 8.8",
+                pango::Alignment::Right,
+                (0.68, 0.70, 0.76, alpha),
+            );
+        }
     }
 
     // 4. Click-expanded Hero Clock + Glowing Battery + System Resources drawer.
@@ -2650,19 +2672,21 @@ fn draw_peek_hub_notch(
         let inner_x = x + 16.0;
         let inner_w = (w - 32.0).max(120.0);
 
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.10 * d_alpha);
+        // Subtle hairline divider between header and editorial hub body
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.06 * d_alpha);
         cr.set_line_width(1.0);
         cr.move_to(inner_x, (y + header_h).round() + 0.5);
         cr.line_to(inner_x + inner_w, (y + header_h).round() + 0.5);
         let _ = cr.stroke();
 
-        // Row 0: Expressive Big Modern Clock + clickable Style switcher pill!
-        let clock_y = y + header_h + 8.0;
-        let clock_h = 54.0;
+        // Hero Row: Expressive Clock (left, click to cycle style) + Live Weather (right)
+        let clock_y = y + header_h + 12.0;
+        let clock_h = 58.0;
+        let clock_w = inner_w * 0.54;
         let clock_rect = RectF {
             x: inner_x,
             y: clock_y,
-            w: inner_w,
+            w: clock_w,
             h: clock_h,
         };
         hits.hub_clock_style_btn = Some(clock_rect);
@@ -2674,8 +2698,8 @@ fn draw_peek_hub_notch(
                     &format!("{hour_12}:{minute}"),
                     inner_x,
                     clock_y + 2.0,
-                    160.0,
-                    "Inter Bold 26",
+                    150.0,
+                    "Inter Bold 27",
                     pango::Alignment::Left,
                     (clock_rgb.0, clock_rgb.1, clock_rgb.2, d_alpha),
                 );
@@ -2683,11 +2707,11 @@ fn draw_peek_hub_notch(
                     cr,
                     &ampm,
                     inner_x + 114.0,
-                    clock_y + 18.0,
-                    48.0,
-                    "Inter SemiBold 10",
+                    clock_y + 19.0,
+                    44.0,
+                    "Inter Medium 9.5",
                     pango::Alignment::Left,
-                    (accent.0, accent.1, accent.2, d_alpha),
+                    (accent.0, accent.1, accent.2, 0.90 * d_alpha),
                 );
             }
             ClockStyle::DualTone => {
@@ -2699,7 +2723,7 @@ fn draw_peek_hub_notch(
                     66.0,
                     "Inter ExtraBold 27",
                     pango::Alignment::Left,
-                    (0.99, 0.99, 1.0, d_alpha),
+                    (clock_rgb.0, clock_rgb.1, clock_rgb.2, d_alpha),
                 );
                 draw_pango_text(
                     cr,
@@ -2727,9 +2751,9 @@ fn draw_peek_hub_notch(
                     inner_x + 132.0,
                     clock_y + 19.0,
                     40.0,
-                    "Inter SemiBold 9.5",
+                    "Inter Medium 9",
                     pango::Alignment::Left,
-                    (0.68, 0.70, 0.76, d_alpha),
+                    (0.62, 0.64, 0.70, d_alpha),
                 );
             }
             ClockStyle::Editorial => {
@@ -2739,11 +2763,11 @@ fn draw_peek_hub_notch(
                     inner_x,
                     clock_y + 2.0,
                     58.0,
-                    "Inter Light 26",
+                    "Inter Light 27",
                     pango::Alignment::Left,
-                    (0.98, 0.98, 1.0, d_alpha),
+                    (clock_rgb.0, clock_rgb.1, clock_rgb.2, d_alpha),
                 );
-                cr.arc(inner_x + 58.0, clock_y + 25.0, 3.6, 0.0, 2.0 * PI);
+                cr.arc(inner_x + 58.0, clock_y + 25.0, 3.2, 0.0, 2.0 * PI);
                 cr.set_source_rgba(accent.0, accent.1, accent.2, d_alpha);
                 let _ = cr.fill();
                 draw_pango_text(
@@ -2752,9 +2776,9 @@ fn draw_peek_hub_notch(
                     inner_x + 68.0,
                     clock_y + 2.0,
                     66.0,
-                    "Inter Light 26",
+                    "Inter Light 27",
                     pango::Alignment::Left,
-                    (0.98, 0.98, 1.0, d_alpha),
+                    (clock_rgb.0, clock_rgb.1, clock_rgb.2, d_alpha),
                 );
                 draw_pango_text(
                     cr,
@@ -2774,217 +2798,224 @@ fn draw_peek_hub_notch(
                     inner_x,
                     clock_y + 3.0,
                     126.0,
-                    "Inter Bold 25",
+                    "Inter Bold 26",
                     pango::Alignment::Left,
-                    (0.99, 0.99, 1.0, d_alpha),
+                    (clock_rgb.0, clock_rgb.1, clock_rgb.2, d_alpha),
                 );
                 draw_pango_text(
                     cr,
                     &format!(":{second}"),
                     inner_x + 114.0,
-                    clock_y + 14.0,
+                    clock_y + 15.0,
                     54.0,
-                    "Inter SemiBold 13",
+                    "Inter Medium 12.5",
                     pango::Alignment::Left,
-                    (accent.0, accent.1, accent.2, 0.92 * d_alpha),
+                    (accent.0, accent.1, accent.2, 0.88 * d_alpha),
                 );
-                pill_path(cr, inner_x, clock_y + 46.0, 48.0, 2.6);
-                cr.set_source_rgba(accent.0, accent.1, accent.2, 0.85 * d_alpha);
-                let _ = cr.fill();
             }
         }
 
-        // Clickable clock style switcher pill on the right of the Hero Clock.
-        let pill_w = 104.0;
-        let pill_h = 24.0;
-        let pill_x = inner_x + inner_w - pill_w;
-        let pill_y = clock_y + 14.0;
-        let pill_hov = pointer_xy.is_some_and(|(mx, my)| {
-            RectF {
-                x: pill_x,
-                y: pill_y,
-                w: pill_w,
-                h: pill_h,
-            }
-            .contains(mx, my)
-        });
-        pill_path(cr, pill_x, pill_y, pill_w, pill_h);
-        cr.set_source_rgba(
-            1.0,
-            1.0,
-            1.0,
-            (if pill_hov { 0.16 } else { 0.08 }) * d_alpha,
-        );
+        // Right Hero Block: Premium Live Weather Panel (borderless tonal recess)
+        let wx_w = (inner_w - clock_w - 10.0).max(128.0);
+        let wx_x = inner_x + inner_w - wx_w;
+        let wx_y = clock_y + 2.0;
+        let wx_h = 54.0;
+        rounded_rect_path(cr, wx_x, wx_y, wx_w, wx_h, 14.0);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.055 * d_alpha);
         let _ = cr.fill();
-        draw_pango_label_centered_y(
-            cr,
-            &format!("Style · {}", state.clock_style.label()),
-            pill_x,
-            pill_y + pill_h * 0.5,
-            pill_w,
-            "Inter Medium 8",
-            pango::Alignment::Center,
-            (0.88, 0.90, 0.95, d_alpha),
-        );
 
-        // Row A: Clean Glowing Battery Bar (no lightning icon).
-        let bat_y = clock_y + clock_h + 6.0;
-        let bat_h = 26.0;
-        let bat_cy = bat_y + bat_h * 0.5;
+        if let Some(ref wx) = state.weather {
+            draw_weather_icon(cr, wx_x + 24.0, wx_y + wx_h * 0.5, 11.0, wx.kind, d_alpha);
+            draw_pango_text(
+                cr,
+                &wx.temp,
+                wx_x + 44.0,
+                wx_y + 8.0,
+                wx_w - 52.0,
+                "Inter Bold 15",
+                pango::Alignment::Left,
+                (0.98, 0.98, 1.0, d_alpha),
+            );
+            let sub = if wx.location.is_empty() {
+                wx.condition.clone()
+            } else {
+                format!("{} · {}", wx.condition, wx.location)
+            };
+            draw_pango_text(
+                cr,
+                &sub,
+                wx_x + 44.0,
+                wx_y + 32.0,
+                wx_w - 52.0,
+                "Inter Medium 8",
+                pango::Alignment::Left,
+                (0.64, 0.66, 0.72, d_alpha),
+            );
+        } else {
+            draw_weather_icon(
+                cr,
+                wx_x + 24.0,
+                wx_y + wx_h * 0.5,
+                10.5,
+                WeatherKind::PartlyCloudy,
+                0.7 * d_alpha,
+            );
+            draw_pango_text(
+                cr,
+                "Weather",
+                wx_x + 44.0,
+                wx_y + 11.0,
+                wx_w - 52.0,
+                "Inter SemiBold 10",
+                pango::Alignment::Left,
+                (0.86, 0.88, 0.92, d_alpha),
+            );
+            draw_pango_text(
+                cr,
+                "Syncing...",
+                wx_x + 44.0,
+                wx_y + 28.0,
+                wx_w - 52.0,
+                "Inter Medium 8",
+                pango::Alignment::Left,
+                (0.56, 0.58, 0.64, d_alpha),
+            );
+        }
+
+        // Calm Editorial Ambient Footer Strip (no technical htop gauges or neon battery bars)
+        let foot_y = clock_y + clock_h + 14.0;
+        let foot_h = 34.0;
+        let foot_cy = foot_y + foot_h * 0.5;
+        rounded_rect_path(cr, inner_x, foot_y, inner_w, foot_h, 12.0);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.045 * d_alpha);
+        let _ = cr.fill();
+
         let bat_pct = state.ambient_battery_percent.unwrap_or(100);
         let (br, bg, bb) = battery_color_tier(bat_pct).rgb();
-
-        let status_w = 98.0;
-        let bar_x = inner_x;
-        let bar_w = (inner_w - status_w - 12.0).max(60.0);
-        let bar_h = 6.0;
-        pill_path(cr, bar_x, bat_cy - bar_h * 0.5, bar_w, bar_h);
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.14 * d_alpha);
+        cr.arc(inner_x + 14.0, foot_cy, 3.6, 0.0, 2.0 * PI);
+        cr.set_source_rgba(br, bg, bb, 0.95 * d_alpha);
         let _ = cr.fill();
-
-        let bat_ratio = (bat_pct as f64 / 100.0).clamp(0.0, 1.0);
-        if bat_ratio > 0.01 {
-            let fw = (bar_w * bat_ratio).max(bar_h);
-            // Soft outer luminance halo around the filled battery bar.
-            pill_path(cr, bar_x - 1.5, bat_cy - bar_h * 0.5 - 1.5, fw + 3.0, bar_h + 3.0);
-            cr.set_source_rgba(br, bg, bb, 0.24 * d_alpha);
-            let _ = cr.fill();
-
-            pill_path(cr, bar_x, bat_cy - bar_h * 0.5, fw, bar_h);
-            cr.set_source_rgba(br, bg, bb, 0.96 * d_alpha);
-            let _ = cr.fill();
-        }
 
         let bat_label = if state.ambient_battery_plugged {
             if bat_pct >= 100 {
-                "Charged · 100%".into()
+                "Fully Charged".into()
             } else {
                 format!("Charging · {bat_pct}%")
             }
         } else {
-            format!("Battery · {bat_pct}%")
+            format!("{bat_pct}% Battery")
         };
         draw_pango_label_centered_y(
             cr,
             &bat_label,
-            inner_x + inner_w - status_w,
-            bat_cy,
-            status_w,
-            "Inter Medium 8.5",
-            pango::Alignment::Right,
-            (0.86, 0.86, 0.90, d_alpha),
+            inner_x + 24.0,
+            foot_cy,
+            132.0,
+            "Inter Medium 8.6",
+            pango::Alignment::Left,
+            (0.88, 0.90, 0.94, d_alpha),
         );
 
-        // Row B: Compact System Resources strip (CPU · RAM · Temp).
-        let res_y = bat_y + bat_h + 12.0;
-        let res_h = 36.0;
-        if let Some(sys) = sys_res {
-            let has_temp = sys.temp_c.is_some();
-            let gap = 8.0;
-            let ram_w = if has_temp { inner_w * 0.44 } else { inner_w * 0.56 };
-            let cpu_w = if has_temp { inner_w * 0.30 } else { inner_w - ram_w - gap };
-            let temp_w = (inner_w - ram_w - cpu_w - gap * 2.0).max(52.0);
-
-            draw_resource_chip(
+        let show_res = ACTIVE_NOTCH_CFG.with(|c| c.borrow().show_system_resources);
+        if show_res && let Some(sys) = sys_res {
+            let subtle = format!("CPU {}% · RAM {:.0}%", sys.cpu_percent, sys.ram_percent);
+            draw_pango_label_centered_y(
                 cr,
-                RectF {
-                    x: inner_x,
-                    y: res_y,
-                    w: cpu_w,
-                    h: res_h,
-                },
-                "CPU",
-                &format!("{}%", sys.cpu_percent),
-                sys.cpu_percent as f64 / 100.0,
-                d_alpha,
+                &subtle,
+                inner_x + inner_w - 150.0,
+                foot_cy,
+                138.0,
+                "Inter Medium 8.2",
+                pango::Alignment::Right,
+                (0.56, 0.58, 0.65, d_alpha),
             );
-            draw_resource_chip(
+        } else {
+            let n = state.collected_notifications.len();
+            let note = match n {
+                0 => "All caught up".to_string(),
+                1 => "1 notification".to_string(),
+                _ => format!("{n} notifications"),
+            };
+            draw_pango_label_centered_y(
                 cr,
-                RectF {
-                    x: inner_x + cpu_w + gap,
-                    y: res_y,
-                    w: ram_w,
-                    h: res_h,
-                },
-                "RAM",
-                &format!("{:.1}/{:.1}G", sys.ram_used_gb, sys.ram_total_gb),
-                sys.ram_percent as f64 / 100.0,
-                d_alpha,
+                &note,
+                inner_x + inner_w - 140.0,
+                foot_cy,
+                128.0,
+                "Inter Medium 8.2",
+                pango::Alignment::Right,
+                (0.58, 0.60, 0.66, d_alpha),
             );
-            if let Some(tc) = sys.temp_c {
-                draw_resource_chip(
-                    cr,
-                    RectF {
-                        x: inner_x + cpu_w + ram_w + gap * 2.0,
-                        y: res_y,
-                        w: temp_w,
-                        h: res_h,
-                    },
-                    "TEMP",
-                    &format!("{tc}°C"),
-                    ((tc as f64 - 25.0) / 70.0).clamp(0.0, 1.0),
-                    d_alpha,
-                );
-            }
         }
     }
 }
 
-fn draw_resource_chip(
+fn draw_weather_icon(
     cr: &cairo::Context,
-    rect: RectF,
-    label: &str,
-    value: &str,
-    ratio: f64,
+    cx: f64,
+    cy: f64,
+    r: f64,
+    kind: WeatherKind,
     alpha: f64,
 ) {
-    let clamped = ratio.clamp(0.0, 1.0);
-    rounded_rect_path(cr, rect.x, rect.y, rect.w, rect.h, 9.0);
-    cr.set_source_rgba(1.0, 1.0, 1.0, 0.07 * alpha);
-    let _ = cr.fill();
-
-    draw_pango_text(
-        cr,
-        label,
-        rect.x + 8.0,
-        rect.y + 5.0,
-        36.0,
-        "Inter Medium 8",
-        pango::Alignment::Left,
-        (0.60, 0.60, 0.66, alpha),
-    );
-    draw_pango_label_centered_y(
-        cr,
-        value,
-        rect.x + 38.0,
-        rect.y + 11.5,
-        (rect.w - 46.0).max(20.0),
-        "Inter SemiBold 9",
-        pango::Alignment::Right,
-        (0.97, 0.97, 0.99, alpha),
-    );
-
-    let bar_x = rect.x + 8.0;
-    let bar_y = rect.y + rect.h - 8.5;
-    let bar_w = (rect.w - 16.0).max(16.0);
-    let bar_h = 3.2;
-    pill_path(cr, bar_x, bar_y, bar_w, bar_h);
-    cr.set_source_rgba(1.0, 1.0, 1.0, 0.14 * alpha);
-    let _ = cr.fill();
-
-    if clamped > 0.01 {
-        let fill_color = if clamped >= 0.88 {
-            (1.0, 0.271, 0.227) // Critical Red
-        } else if clamped >= 0.72 {
-            (1.0, 0.624, 0.039) // Warm Amber
-        } else {
-            (0.94, 0.94, 0.97) // Crisp White
-        };
-        let fw = (bar_w * clamped).max(bar_h);
-        pill_path(cr, bar_x, bar_y, fw, bar_h);
-        cr.set_source_rgba(fill_color.0, fill_color.1, fill_color.2, 0.92 * alpha);
-        let _ = cr.fill();
+    cr.save().ok();
+    cr.set_line_cap(cairo::LineCap::Round);
+    match kind {
+        WeatherKind::Clear => {
+            cr.set_source_rgba(1.0, 0.80, 0.36, alpha);
+            cr.arc(cx, cy, r * 0.54, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+            cr.set_line_width(1.4);
+            for i in 0..8 {
+                let a = (i as f64) * (PI / 4.0);
+                cr.move_to(cx + a.cos() * (r * 0.78), cy + a.sin() * (r * 0.78));
+                cr.line_to(cx + a.cos() * (r * 1.05), cy + a.sin() * (r * 1.05));
+                let _ = cr.stroke();
+            }
+        }
+        WeatherKind::PartlyCloudy => {
+            cr.set_source_rgba(1.0, 0.78, 0.34, alpha);
+            cr.arc(cx - r * 0.28, cy - r * 0.25, r * 0.42, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+            cr.set_source_rgba(0.92, 0.94, 0.98, 0.95 * alpha);
+            cr.arc(cx + r * 0.05, cy + r * 0.14, r * 0.40, 0.0, 2.0 * PI);
+            cr.arc(cx + r * 0.46, cy + r * 0.24, r * 0.30, 0.0, 2.0 * PI);
+            cr.arc(cx - r * 0.32, cy + r * 0.24, r * 0.28, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+        }
+        WeatherKind::Cloudy | WeatherKind::Fog => {
+            cr.set_source_rgba(0.86, 0.88, 0.94, 0.92 * alpha);
+            cr.arc(cx - r * 0.15, cy - r * 0.05, r * 0.44, 0.0, 2.0 * PI);
+            cr.arc(cx + r * 0.34, cy + r * 0.08, r * 0.34, 0.0, 2.0 * PI);
+            cr.arc(cx - r * 0.52, cy + r * 0.10, r * 0.30, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+        }
+        WeatherKind::Rain | WeatherKind::Storm => {
+            cr.set_source_rgba(0.84, 0.88, 0.95, 0.92 * alpha);
+            cr.arc(cx - r * 0.12, cy - r * 0.24, r * 0.38, 0.0, 2.0 * PI);
+            cr.arc(cx + r * 0.32, cy - r * 0.14, r * 0.30, 0.0, 2.0 * PI);
+            cr.arc(cx - r * 0.46, cy - r * 0.12, r * 0.26, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+            cr.set_source_rgba(0.45, 0.74, 1.0, alpha);
+            cr.set_line_width(1.5);
+            for dx in [-0.32, 0.04, 0.38] {
+                cr.move_to(cx + r * dx, cy + r * 0.28);
+                cr.line_to(cx + r * (dx - 0.12), cy + r * 0.68);
+                let _ = cr.stroke();
+            }
+        }
+        WeatherKind::Snow => {
+            cr.set_source_rgba(0.90, 0.95, 1.0, alpha);
+            cr.set_line_width(1.4);
+            for i in 0..3 {
+                let a = (i as f64) * (PI / 3.0);
+                cr.move_to(cx - a.cos() * r * 0.85, cy - a.sin() * r * 0.85);
+                cr.line_to(cx + a.cos() * r * 0.85, cy + a.sin() * r * 0.85);
+                let _ = cr.stroke();
+            }
+        }
     }
+    cr.restore().ok();
 }
 
 #[allow(dead_code)]

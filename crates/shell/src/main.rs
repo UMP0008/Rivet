@@ -25,6 +25,7 @@ use rivet_services::system_controls::{
     PowerAction, SystemControlCommand, spawn_system_controls_worker,
 };
 use rivet_services::touch::{TouchGesture, TouchPhase, TouchSignal, spawn_touch_monitor};
+use rivet_services::weather::spawn_weather_monitor;
 use rivet_ui::edge_trigger::spawn_edge_triggers_all_monitors;
 use rivet_ui::fluid_surface::{BackdropCatcher, OpenTriggerSource};
 use rivet_ui::tokens::{install_accent_css, install_base_css};
@@ -844,6 +845,16 @@ fn start_background_services(
 
                 let (conn_tx, mut conn_rx) = tokio::sync::mpsc::channel(16);
                 spawn_connectivity_watcher(conn_tx);
+
+                let (wx_tx, mut wx_rx) = tokio::sync::mpsc::unbounded_channel();
+                spawn_weather_monitor(wx_tx);
+                tokio::spawn(async move {
+                    while let Some(snap) = wx_rx.recv().await {
+                        glib::idle_add_once(move || {
+                            with_island(|island| island.set_weather(snap));
+                        });
+                    }
+                });
                 tokio::spawn(async move {
                     while let Some(ev) = conn_rx.recv().await {
                         let ev_lock = ev.clone();

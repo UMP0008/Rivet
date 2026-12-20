@@ -18,6 +18,22 @@ pub enum PowerAction {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WifiNetworkInfo {
+    pub ssid: String,
+    pub signal: u8,
+    pub secured: bool,
+    pub active: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BtDeviceInfo {
+    pub mac: String,
+    pub name: String,
+    pub connected: bool,
+    pub battery: Option<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SystemControlSnapshot {
     pub wifi_enabled: bool,
     pub wifi_ssid: Option<String>,
@@ -30,6 +46,8 @@ pub struct SystemControlSnapshot {
     pub mic_muted: bool,
     pub power_profile: String,
     pub brightness_percent: u8,
+    pub wifi_networks: Option<Vec<WifiNetworkInfo>>,
+    pub bt_devices: Option<Vec<BtDeviceInfo>>,
 }
 
 impl Default for SystemControlSnapshot {
@@ -46,15 +64,21 @@ impl Default for SystemControlSnapshot {
             mic_muted: false,
             power_profile: "balanced".into(),
             brightness_percent: 70,
+            wifi_networks: None,
+            bt_devices: None,
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SystemControlCommand {
     Refresh,
     ToggleWifi(bool),
+    ScanWifi,
+    ConnectWifi(String),
     ToggleBluetooth(bool),
+    ScanBluetooth,
+    ToggleBtDevice { mac: String, connect: bool },
     ToggleNightLight(bool, u16),
     SetNightLightTemp(u16),
     ToggleFloating,
@@ -122,6 +146,23 @@ async fn execute_single_cmd(
                 let _ = snap_tx.send(snap).await;
             }
         }
+        SystemControlCommand::ScanWifi => {
+            let nets = scan_wifi_networks().await;
+            let mut snap = query_snapshot(sys_conn, hypr).await;
+            snap.wifi_networks = Some(nets);
+            let _ = snap_tx.send(snap).await;
+        }
+        SystemControlCommand::ConnectWifi(ssid) => {
+            let _ = Command::new("nmcli")
+                .args(["dev", "wifi", "connect", &ssid])
+                .kill_on_drop(true)
+                .status()
+                .await;
+            let nets = scan_wifi_networks().await;
+            let mut snap = query_snapshot(sys_conn, hypr).await;
+            snap.wifi_networks = Some(nets);
+            let _ = snap_tx.send(snap).await;
+        }
         SystemControlCommand::ToggleBluetooth(enable) => {
             set_bluetooth_enabled(sys_conn, enable).await;
             if enable {
@@ -129,6 +170,24 @@ async fn execute_single_cmd(
                 let snap = query_snapshot(sys_conn, hypr).await;
                 let _ = snap_tx.send(snap).await;
             }
+        }
+        SystemControlCommand::ScanBluetooth => {
+            let devs = scan_bt_devices().await;
+            let mut snap = query_snapshot(sys_conn, hypr).await;
+            snap.bt_devices = Some(devs);
+            let _ = snap_tx.send(snap).await;
+        }
+        SystemControlCommand::ToggleBtDevice { mac, connect } => {
+            let verb = if connect { "connect" } else { "disconnect" };
+            let _ = Command::new("bluetoothctl")
+                .args([verb, &mac])
+                .kill_on_drop(true)
+                .status()
+                .await;
+            let devs = scan_bt_devices().await;
+            let mut snap = query_snapshot(sys_conn, hypr).await;
+            snap.bt_devices = Some(devs);
+            let _ = snap_tx.send(snap).await;
         }
         SystemControlCommand::ToggleNightLight(enable, temp_k) => {
             execute_hub_command(HubCommand::SetNightLightTemp {
@@ -223,7 +282,105 @@ async fn query_snapshot(
         mic_muted,
         power_profile,
         brightness_percent,
+        wifi_networks: None,
+        bt_devices: None,
     }
+}
+
+async fn scan_wifi_networks() -> Vec<WifiNetworkInfo> {
+    let Ok(out) = Command::new("nmcli")
+        .args(["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list"])
+        .kill_on_drop(true)
+        .output()
+        .await
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let mut best_by_ssid: HashMap<String, WifiNetworkInfo> = HashMap::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let parts: Vec<&str> = line.split(':').collect();
+        if parts.len() < 4 {
+            continue;
+        }
+        let active = parts[0].trim() == "*";
+        let ssid = parts[1].trim();
+        if ssid.is_empty() {
+            continue;
+        }
+        let signal = parts[2].trim().parse::<u8>().unwrap_or(0).min(100);
+        let sec = parts[3].trim();
+        let secured = !sec.is_empty() && sec != "--";
+        let entry = best_by_ssid
+            .entry(ssid.to_string())
+            .or_insert_with(|| WifiNetworkInfo {
+                ssid: ssid.to_string(),
+                signal,
+                secured,
+                active,
+            });
+        if active {
+            entry.active = true;
+        }
+        if signal > entry.signal {
+            entry.signal = signal;
+        }
+    }
+    let mut list: Vec<WifiNetworkInfo> = best_by_ssid.into_values().collect();
+    list.sort_by(|a, b| b.active.cmp(&a.active).then(b.signal.cmp(&a.signal)));
+    list.truncate(6);
+    list
+}
+
+async fn scan_bt_devices() -> Vec<BtDeviceInfo> {
+    let Ok(out) = Command::new("bluetoothctl")
+        .args(["devices", "Paired"])
+        .kill_on_drop(true)
+        .output()
+        .await
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let mut list = Vec::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        if let Some(rest) = line.strip_prefix("Device ") {
+            let mut parts = rest.splitn(2, ' ');
+            if let (Some(mac), Some(name)) = (parts.next(), parts.next()) {
+                let mut connected = false;
+                let mut battery = None;
+                if let Ok(info) = Command::new("bluetoothctl")
+                    .args(["info", mac])
+                    .kill_on_drop(true)
+                    .output()
+                    .await
+                    && info.status.success()
+                {
+                    let txt = String::from_utf8_lossy(&info.stdout);
+                    connected = txt.contains("Connected: yes");
+                    if let Some(bline) = txt.lines().find(|l| l.contains("Battery Percentage:"))
+                        && let Some(start) = bline.find('(')
+                        && let Some(end) = bline[start + 1..].find(')')
+                    {
+                        battery = bline[start + 1..start + 1 + end].trim().parse::<u8>().ok();
+                    }
+                }
+                list.push(BtDeviceInfo {
+                    mac: mac.to_string(),
+                    name: name.trim().to_string(),
+                    connected,
+                    battery,
+                });
+            }
+        }
+    }
+    list.sort_by(|a, b| b.connected.cmp(&a.connected).then(a.name.cmp(&b.name)));
+    list.truncate(6);
+    list
 }
 
 async fn query_mic_muted() -> bool {

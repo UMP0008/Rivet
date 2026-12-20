@@ -3,6 +3,7 @@ use rivet_services::audio_viz::VIZ_BANDS;
 use rivet_services::lyrics::SyncedLyrics;
 use rivet_services::osd::{OsdEvent, OsdKind};
 use rivet_services::system_controls::PowerAction;
+use rivet_services::weather::WeatherSnapshot;
 
 pub const WORKSPACE_HOLD_MS: u64 = 1_650;
 pub const OSD_HOLD_MS: u64 = 1_650;
@@ -203,6 +204,8 @@ pub struct IslandState {
     pub theme_accent_rgb: Option<(f64, f64, f64)>,
     /// Selected modern clock style shown in the idle notch & expanded hub.
     pub clock_style: ClockStyle,
+    /// Live local weather shown in the idle notch & expanded hub.
+    pub weather: Option<WeatherSnapshot>,
     pub hovered: bool,
     pub pinned_expanded: bool,
     pub hovered_dot_seq: Option<u64>,
