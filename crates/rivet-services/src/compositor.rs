@@ -313,21 +313,47 @@ impl HyprlandBackend {
             .is_some_and(|w| w.floating)
     }
 
+    /// Returns `true` if the active workspace is currently in floating mode
+    /// (any mapped window on the workspace is floating, or the workspace is empty).
+    pub async fn query_workspace_floating(&self) -> bool {
+        let active_ws = self.query_active_workspace_id().await;
+        let clients: Vec<RawClient> = self
+            .query_raw_clients()
+            .await
+            .into_iter()
+            .filter(|w| w.workspace.id == active_ws)
+            .collect();
+        if clients.is_empty() {
+            return true;
+        }
+        clients.iter().any(|w| w.floating)
+    }
+
     pub async fn toggle_active_floating(&self) {
         let active_addr = self.query_active_window_address().await;
         let active_ws = self.query_active_workspace_id().await;
         let was_floating = self.query_active_window_floating().await;
-        if was_floating {
-            // Unmaximize any covering window on this workspace so Hyprland dwindle
-            // immediately arranges all tiled windows side-by-side.
-            self.unmaximize_workspace(active_ws).await;
-            if let Some(ref addr) = active_addr {
+        if let Some(ref addr) = active_addr {
+            if was_floating {
+                // Unmaximize any covering window on this workspace so Hyprland dwindle
+                // immediately arranges all tiled windows side-by-side.
+                self.unmaximize_workspace(active_ws).await;
+                let cmd = format!(
+                    r#"dispatch hl.dsp.window.float({{ action = "tile", window = "address:{addr}" }})"#
+                );
+                let _ = self.send_cmd(&cmd).await;
                 self.focus_window(addr).await;
+            } else {
+                let cmd = format!(
+                    r#"dispatch hl.dsp.window.float({{ action = "float", window = "address:{addr}" }})"#
+                );
+                let _ = self.send_cmd(&cmd).await;
             }
+        } else {
+            let _ = self
+                .send_cmd(r#"dispatch hl.dsp.window.float({ action = "toggle" })"#)
+                .await;
         }
-        let _ = self
-            .send_cmd(r#"dispatch hl.dsp.window.float({ action = "toggle" })"#)
-            .await;
     }
 
     pub async fn query_workspaces(&self) -> Vec<WorkspaceInfo> {
@@ -360,14 +386,26 @@ impl HyprlandBackend {
         if let Some(target) = clients.iter().find(|c| c.address == address) {
             if target.floating {
                 self.unmaximize_workspace(target.workspace.id).await;
-            } else if target.fullscreen != 0 {
-                self.unmaximize_window(address).await;
+                let cmd = format!(
+                    r#"dispatch hl.dsp.window.float({{ action = "tile", window = "address:{address}" }})"#
+                );
+                let _ = self.send_cmd(&cmd).await;
+                self.focus_window(address).await;
+            } else {
+                if target.fullscreen != 0 {
+                    self.unmaximize_window(address).await;
+                }
+                let cmd = format!(
+                    r#"dispatch hl.dsp.window.float({{ action = "float", window = "address:{address}" }})"#
+                );
+                let _ = self.send_cmd(&cmd).await;
             }
+        } else {
+            self.focus_window(address).await;
+            let _ = self
+                .send_cmd(r#"dispatch hl.dsp.window.float({ action = "toggle" })"#)
+                .await;
         }
-        self.focus_window(address).await;
-        let _ = self
-            .send_cmd(r#"dispatch hl.dsp.window.float({ action = "toggle" })"#)
-            .await;
     }
 
     /// Sends a universal "Go Back" (`Alt + Left`) shortcut to the active window.
@@ -378,10 +416,21 @@ impl HyprlandBackend {
     }
 
     /// Toggles tiling across all mapped windows on the active workspace:
-    /// if any window is floating or maximized, exits maximize and tiles all windows
-    /// so Hyprland's dwindle layout arranges them cleanly side-by-side;
-    /// otherwise floats all tiled windows on the workspace.
+    /// prefers Hyprland's native `_G.rivetToggleWorkspaceMode(false)` so the per-workspace
+    /// auto-tiling state and `rivet-floating-first` window rule stay 100% in sync across
+    /// System Controls, Overview, and `Super + Alt + Shift + T`.
+    /// Falls back to explicit `action = "tile"` / `action = "float"` per window address.
     pub async fn toggle_workspace_tiling(&self) -> bool {
+        if let Some(reply) = self
+            .send_cmd(
+                "eval if type(_G.rivetToggleWorkspaceMode) == 'function' then _G.rivetToggleWorkspaceMode(false) else error('missing') end",
+            )
+            .await
+            && reply.trim() == "ok"
+        {
+            return self.query_workspace_floating().await;
+        }
+
         let active_ws = self.query_active_workspace_id().await;
         let orig_focus = self.query_active_window_address().await;
         let clients: Vec<RawClient> = self
@@ -404,12 +453,11 @@ impl HyprlandBackend {
                 }
             }
             for w in &clients {
-                if w.floating {
-                    self.focus_window(&w.address).await;
-                    let _ = self
-                        .send_cmd(r#"dispatch hl.dsp.window.float({ action = "toggle" })"#)
-                        .await;
-                }
+                let cmd = format!(
+                    r#"dispatch hl.dsp.window.float({{ action = "tile", window = "address:{}" }})"#,
+                    w.address
+                );
+                let _ = self.send_cmd(&cmd).await;
             }
             if let Some(ref addr) = orig_focus {
                 self.focus_window(addr).await;
@@ -418,10 +466,11 @@ impl HyprlandBackend {
         } else {
             // All windows are already tiled & unmaximized -> float all
             for w in &clients {
-                self.focus_window(&w.address).await;
-                let _ = self
-                    .send_cmd(r#"dispatch hl.dsp.window.float({ action = "toggle" })"#)
-                    .await;
+                let cmd = format!(
+                    r#"dispatch hl.dsp.window.float({{ action = "float", window = "address:{}" }})"#,
+                    w.address
+                );
+                let _ = self.send_cmd(&cmd).await;
             }
             if let Some(ref addr) = orig_focus {
                 self.focus_window(addr).await;

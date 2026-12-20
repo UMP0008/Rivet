@@ -206,7 +206,7 @@ async fn execute_single_cmd(
         }
         SystemControlCommand::ToggleFloating => {
             if let Some(h) = hypr {
-                h.toggle_active_floating().await;
+                let _ = h.toggle_workspace_tiling().await;
             }
         }
         SystemControlCommand::SetVolume(pct) => {
@@ -260,7 +260,7 @@ async fn query_snapshot(
         is_hyprsunset_running(),
         async {
             if let Some(h) = hypr {
-                h.query_active_window_floating().await
+                h.query_workspace_floating().await
             } else {
                 false
             }

@@ -528,7 +528,11 @@ impl SystemControlsSurface {
                                         OsdKind::WindowMode,
                                         if next { 100 } else { 0 },
                                         !next,
-                                        if next { "Window · Floating" } else { "Window · Tiled" },
+                                        if next {
+                                            "Workspace · Floating"
+                                        } else {
+                                            "Workspace · Tiled"
+                                        },
                                     );
                                 }
                                 ControlTileId::MuteAudio => {
