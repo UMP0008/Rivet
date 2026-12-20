@@ -168,6 +168,7 @@ fn load_fallback_theme_icon(name: &str, size: i32) -> Option<Pixbuf> {
     let home = std::env::var("HOME").ok();
     let mut paths = Vec::with_capacity(10);
     if let Some(ref h) = home {
+        paths.push(format!("{h}/.local/share/icons/hicolor/256x256/apps/{name}.png"));
         paths.push(format!("{h}/.local/share/icons/WhiteSur/apps/scalable/{name}.svg"));
         paths.push(format!("{h}/.local/share/icons/hicolor/scalable/apps/{name}.svg"));
     }

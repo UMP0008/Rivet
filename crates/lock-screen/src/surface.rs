@@ -202,6 +202,8 @@ struct LockRuntime {
     cached_bg: Option<(i32, i32, cairo::ImageSurface)>,
     avatar_pixbuf: Option<Pixbuf>,
     avatar_loaded: bool,
+    logo_pixbuf: Option<Pixbuf>,
+    logo_loaded: bool,
     art_pixbuf: Option<Pixbuf>,
     loaded_art_url: Option<String>,
     hits: Vec<(LockHit, RectF)>,
@@ -305,6 +307,14 @@ impl LockRuntime {
             .and_then(|p| Pixbuf::from_file_at_scale(p, 96, 96, true).ok());
     }
 
+    fn ensure_logo_loaded(&mut self) {
+        if self.logo_loaded {
+            return;
+        }
+        self.logo_loaded = true;
+        self.logo_pixbuf = load_rivet_logo_pixbuf(48);
+    }
+
     fn ensure_art_loaded(&mut self) {
         let wanted = self.model.media.as_ref().and_then(|m| m.art_path.clone());
         if self.loaded_art_url == wanted {
@@ -335,6 +345,8 @@ impl LockScreenSurface {
                 cached_bg: None,
                 avatar_pixbuf: None,
                 avatar_loaded: false,
+                logo_pixbuf: None,
+                logo_loaded: false,
                 art_pixbuf: None,
                 loaded_art_url: None,
                 hits: Vec::new(),
@@ -516,6 +528,7 @@ impl LockScreenSurface {
             rt.anim.reset_for_lock();
             rt.ensure_wallpaper_loaded();
             rt.ensure_avatar_loaded();
+            rt.ensure_logo_loaded();
             rt.ensure_art_loaded();
         }
 
@@ -553,6 +566,7 @@ impl LockScreenSurface {
                     &rt.anim,
                     bg_ref,
                     rt.avatar_pixbuf.as_ref(),
+                    rt.logo_pixbuf.as_ref(),
                     rt.art_pixbuf.as_ref(),
                     is_primary,
                     &mut hits,
@@ -782,6 +796,7 @@ fn draw_lock_screen(
     anim: &LockAnim,
     cached_bg: Option<&cairo::ImageSurface>,
     avatar: Option<&Pixbuf>,
+    logo: Option<&Pixbuf>,
     art: Option<&Pixbuf>,
     is_primary: bool,
     hits: &mut Vec<(LockHit, RectF)>,
@@ -810,7 +825,8 @@ fn draw_lock_screen(
         let _ = cr.paint();
     }
 
-    // 2. Minimal Top-Right Status Strip
+    // 2. Subtle Top-Left Rivet Brand Mark + Minimal Top-Right Status Strip
+    draw_brand_mark(cr, logo, master_alpha);
     draw_status_strip(cr, w, model, master_alpha);
 
     // 3. Monumental Expressive Clock + Date
@@ -1220,6 +1236,49 @@ fn draw_account_pill(
         pango::Alignment::Left,
         (0.68, 0.70, 0.76, 0.88 * alpha),
     );
+}
+
+fn draw_brand_mark(cr: &cairo::Context, logo: Option<&Pixbuf>, alpha: f64) {
+    let x = 24.0;
+    let y = 17.0;
+    let sz = 22.0;
+    if let Some(pb) = logo {
+        cr.save().ok();
+        let sx = sz / pb.width().max(1) as f64;
+        let sy = sz / pb.height().max(1) as f64;
+        cr.translate(x, y);
+        cr.scale(sx, sy);
+        cr.set_source_pixbuf(pb, 0.0, 0.0);
+        let _ = cr.paint_with_alpha(0.84 * alpha);
+        cr.restore().ok();
+    }
+    draw_pango_text(
+        cr,
+        "Rivet",
+        x + sz + 6.0,
+        y + 3.5,
+        80.0,
+        "Inter SemiBold 9.5",
+        pango::Alignment::Left,
+        (0.95, 0.96, 0.99, 0.68 * alpha),
+    );
+}
+
+fn load_rivet_logo_pixbuf(size: i32) -> Option<Pixbuf> {
+    let mut candidates = Vec::new();
+    if let Ok(home) = std::env::var("HOME") {
+        candidates.push(format!("{home}/.local/share/icons/hicolor/256x256/apps/rivet.png"));
+    }
+    candidates.push("/home/mughal_uzair/DOTS/assets/rivet-logo.png".to_string());
+    candidates.push("assets/rivet-logo.png".to_string());
+    for p in candidates {
+        if Path::new(&p).is_file()
+            && let Ok(pb) = Pixbuf::from_file_at_scale(&p, size, size, true)
+        {
+            return Some(pb);
+        }
+    }
+    None
 }
 
 fn draw_status_strip(cr: &cairo::Context, w: f64, model: &LockScreenModel, alpha: f64) {

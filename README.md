@@ -1,4 +1,8 @@
-# Rivet
+<p align="center">
+  <img src="assets/rivet-logo.png" alt="Rivet" width="84" />
+</p>
+
+<h1 align="center">Rivet</h1>
 
 Rivet is a custom Linux desktop shell built in Rust for Hyprland, guided by one rule:
 

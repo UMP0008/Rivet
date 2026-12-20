@@ -68,6 +68,35 @@ Rectangle {
         }
     }
 
+    // Subtle Top-Left Rivet Brand Mark (matching Lock Screen)
+    Row {
+        anchors.left: parent.left
+        anchors.top: parent.top
+        anchors.leftMargin: 24
+        anchors.topMargin: 18
+        spacing: 7
+        opacity: root.enterOpacity
+
+        Image {
+            width: 22
+            height: 22
+            source: "rivet-logo.png"
+            fillMode: Image.PreserveAspectFit
+            smooth: true
+            opacity: 0.86
+            visible: status === Image.Ready
+        }
+
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            text: "Rivet"
+            font.family: config.fontFamily || "Inter"
+            font.pixelSize: 13
+            font.weight: Font.DemiBold
+            color: "#b0f2f4fa"
+        }
+    }
+
     // 2. Monumental Centered Clock + Date
     Column {
         anchors.horizontalCenter: parent.horizontalCenter
