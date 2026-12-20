@@ -65,7 +65,21 @@ impl TouchRippleOverlay {
         window.set_anchor(Edge::Left, true);
         window.set_anchor(Edge::Right, true);
 
+        // Query primary monitor geometry so the overlay is exact fullscreen (e.g. 1920x1080)
+        // on frame 1 instead of defaulting to a small top-left allocation.
+        let (mon_w, mon_h) = gtk::gdk::Display::default()
+            .and_then(|d| d.monitors().item(0))
+            .and_then(|obj| obj.downcast::<gtk::gdk::Monitor>().ok())
+            .map(|m| {
+                let g = m.geometry();
+                (g.width().max(640), g.height().max(480))
+            })
+            .unwrap_or((1920, 1080));
+        window.set_default_size(mon_w, mon_h);
+
         let drawing_area = gtk::DrawingArea::new();
+        drawing_area.set_content_width(mon_w);
+        drawing_area.set_content_height(mon_h);
         drawing_area.set_hexpand(true);
         drawing_area.set_vexpand(true);
         drawing_area.set_can_target(false);
