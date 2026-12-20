@@ -20,10 +20,10 @@ use std::rc::Rc;
 
 const WELCOME_CSS: &str = r#"
 window.rivet-welcome-win {
-    background-color: rgba(0, 0, 0, 0.72);
+    background-color: rgba(0, 0, 0, 0.34);
 }
 .welcome-card {
-    background-color: #08080c;
+    background-color: rgba(12, 13, 20, 0.78);
     border-radius: 26px;
     padding: 32px 36px 26px 36px;
     border: none;
@@ -45,11 +45,11 @@ window.rivet-welcome-win {
 .welcome-lead {
     font-family: "Inter", sans-serif;
     font-size: 14px;
-    color: #a4a6b4;
+    color: #b6b8c8;
     margin-top: 6px;
 }
 .welcome-list {
-    background-color: #101018;
+    background-color: rgba(22, 23, 34, 0.58);
     border-radius: 18px;
     padding: 14px 18px;
     margin-top: 18px;
@@ -58,16 +58,16 @@ window.rivet-welcome-win {
     font-family: "Inter", sans-serif;
     font-size: 13.5px;
     font-weight: 600;
-    color: #f2f2f7;
+    color: #f4f4fa;
 }
 .welcome-item-desc {
     font-family: "Inter", sans-serif;
     font-size: 12.2px;
-    color: #8f91a0;
+    color: #a0a3b5;
 }
 .welcome-keycap {
-    background-color: #1a1a25;
-    color: #f4f4f9;
+    background-color: rgba(34, 36, 52, 0.78);
+    color: #f6f6fc;
     font-family: "JetBrains Mono", "Inter", monospace;
     font-size: 11.5px;
     font-weight: 600;
@@ -75,7 +75,7 @@ window.rivet-welcome-win {
     padding: 4px 10px;
 }
 .welcome-try-btn {
-    background-color: #161621;
+    background-color: rgba(28, 30, 44, 0.75);
     color: @rivet_accent;
     font-family: "Inter", sans-serif;
     font-size: 12.5px;
@@ -85,11 +85,11 @@ window.rivet-welcome-win {
     border: none;
 }
 .welcome-try-btn:hover {
-    background-color: #1f1f2e;
+    background-color: rgba(38, 40, 58, 0.88);
 }
 .welcome-nav-btn {
-    background-color: #14141e;
-    color: #e4e4ee;
+    background-color: rgba(26, 28, 40, 0.75);
+    color: #e8e8f2;
     font-family: "Inter", sans-serif;
     font-size: 13px;
     font-weight: 600;
@@ -98,18 +98,18 @@ window.rivet-welcome-win {
     border: none;
 }
 .welcome-nav-btn:hover {
-    background-color: #1d1d2b;
+    background-color: rgba(38, 40, 58, 0.90);
 }
 .welcome-nav-btn.primary {
     background-color: @rivet_accent;
-    color: #060608;
+    color: #ffffff;
 }
 .welcome-nav-btn.primary:hover {
     opacity: 0.92;
 }
 .welcome-ghost-btn {
     background-color: transparent;
-    color: #878998;
+    color: #9ca0b4;
     font-family: "Inter", sans-serif;
     font-size: 12.5px;
     font-weight: 500;
@@ -118,10 +118,10 @@ window.rivet-welcome-win {
     border: none;
 }
 .welcome-ghost-btn:hover {
-    color: #f0f0f6;
+    color: #f6f6fc;
 }
 .welcome-dot {
-    background-color: #222230;
+    background-color: rgba(255, 255, 255, 0.18);
     border-radius: 99px;
     min-width: 8px;
     min-height: 8px;
@@ -358,15 +358,29 @@ impl WelcomeSurface {
         window.set_anchor(Edge::Left, true);
         window.set_anchor(Edge::Right, true);
 
+        let (mon_w, mon_h) = gdk::Display::default()
+            .and_then(|d| d.monitors().item(0))
+            .and_then(|obj| obj.downcast::<gdk::Monitor>().ok())
+            .map(|m| {
+                let g = m.geometry();
+                (g.width().max(1280), g.height().max(720))
+            })
+            .unwrap_or((1920, 1080));
+        window.set_default_size(mon_w, mon_h);
+
         let backdrop = GtkBox::new(Orientation::Vertical, 0);
         backdrop.set_hexpand(true);
         backdrop.set_vexpand(true);
-        backdrop.set_halign(Align::Center);
-        backdrop.set_valign(Align::Center);
+        backdrop.set_halign(Align::Fill);
+        backdrop.set_valign(Align::Fill);
 
         let card = GtkBox::new(Orientation::Vertical, 0);
         card.add_css_class("welcome-card");
         card.set_width_request(680);
+        card.set_hexpand(true);
+        card.set_vexpand(true);
+        card.set_halign(Align::Center);
+        card.set_valign(Align::Center);
 
         let stack = Stack::new();
         stack.set_transition_type(StackTransitionType::SlideLeftRight);
