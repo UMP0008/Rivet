@@ -3,7 +3,11 @@
 //! input region strictly to placed widgets (100% pass-through everywhere else), and
 //! supports smooth dragging, S/M/L sizing, live wallpaper accent, and Edit Mode.
 
-use crate::model::{DesktopWidgetKind, DesktopWidgetsLayout, PlacedDesktopWidget, WidgetSize};
+use crate::model::{
+    DesktopWidgetKind, DesktopWidgetsLayout, PlacedDesktopWidget, WidgetAlign, WidgetSize,
+    WidgetStyle,
+};
+use rivet_core::config::parse_hex_rgb;
 use gtk::cairo;
 use gtk::gdk;
 use gtk::gdk::prelude::GdkCairoContextExt;
@@ -42,6 +46,7 @@ enum WidgetHit {
     Resize(u64),
     Remove(u64),
     AddKind(DesktopWidgetKind),
+    OpenMaker,
     DoneEdit,
     MediaPrev,
     MediaPlayPause,
@@ -227,6 +232,16 @@ impl DesktopWidgetsSurface {
                     rt_c.borrow_mut().edit_mode = false;
                     area_c.queue_draw();
                 }
+                WidgetHit::OpenMaker => {
+                    let bin = std::env::current_exe()
+                        .ok()
+                        .and_then(|p| p.parent().map(|d| d.join("rivet-settings")))
+                        .filter(|p| p.is_file())
+                        .unwrap_or_else(|| std::path::PathBuf::from("rivet-settings"));
+                    let _ = std::process::Command::new(bin)
+                        .env("RIVET_SETTINGS_PAGE", "widgets")
+                        .spawn();
+                }
                 WidgetHit::AddKind(kind) => {
                     let mut rt = rt_c.borrow_mut();
                     let (mw, mh) = (rt.mon_w, rt.mon_h);
@@ -302,7 +317,7 @@ impl DesktopWidgetsSurface {
             };
             let (mw, mh) = (rt.mon_w, rt.mon_h);
             if let Some(w) = rt.layout.widgets.iter_mut().find(|w| w.id == id) {
-                let (ww, wh) = w.kind.dimensions(w.size);
+                let (ww, wh) = w.effective_dimensions();
                 let nx = ((start_x + dx) / 12.0).round() * 12.0;
                 let ny = ((start_y + dy) / 12.0).round() * 12.0;
                 w.x = nx.clamp(16.0, (mw - ww - 16.0).max(16.0));
@@ -446,17 +461,19 @@ fn draw_widgets_canvas(
     let pointer = rt.pointer_xy;
     let widgets: Vec<PlacedDesktopWidget> = rt.layout.widgets.clone();
 
-    let sys_snap = if widgets
-        .iter()
-        .any(|w| w.kind == DesktopWidgetKind::Telemetry)
-    {
+    let sys_snap = if widgets.iter().any(|w| {
+        matches!(
+            w.kind,
+            DesktopWidgetKind::Telemetry | DesktopWidgetKind::Custom
+        )
+    }) {
         Some(rt.sys_sampler.sample_if_stale())
     } else {
         None
     };
 
     for widget in &widgets {
-        let (ww, wh) = widget.kind.dimensions(widget.size);
+        let (ww, wh) = widget.effective_dimensions();
         let rect = RectF {
             x: widget.x,
             y: widget.y,
@@ -465,29 +482,62 @@ fn draw_widgets_canvas(
         };
         input_rects.push(rect);
 
-        // Borderless tonal AMOLED OLED widget plate
-        rounded_rect_path(cr, rect.x, rect.y, rect.w, rect.h, 20.0);
-        cr.set_source_rgba(0.035, 0.035, 0.045, 0.84);
-        let _ = cr.fill();
+        let st = &widget.style;
+        let w_accent = st
+            .accent_override
+            .as_deref()
+            .map(|h| parse_hex_rgb(h, accent))
+            .unwrap_or(accent);
+        let text_rgb = parse_hex_rgb(&st.text_color, (0.97, 0.97, 1.0));
+        let bg_rgb = parse_hex_rgb(&st.bg_color, (0.035, 0.035, 0.045));
+        let bg_a = st.bg_opacity.clamp(0.0, 1.0);
+        let radius = st.corner_radius.clamp(0.0, 36.0);
+
+        if bg_a > 0.005 {
+            rounded_rect_path(cr, rect.x, rect.y, rect.w, rect.h, radius);
+            cr.set_source_rgba(bg_rgb.0, bg_rgb.1, bg_rgb.2, bg_a);
+            let _ = cr.fill();
+        }
 
         match widget.kind {
-            DesktopWidgetKind::Clock => draw_clock_widget(cr, rect, widget.size, accent),
+            DesktopWidgetKind::Clock => {
+                draw_clock_widget(cr, rect, widget.size, st, text_rgb, w_accent)
+            }
             DesktopWidgetKind::Weather => {
-                draw_weather_widget(cr, rect, rt.weather.as_ref(), accent)
+                draw_weather_widget(cr, rect, rt.weather.as_ref(), st, text_rgb, w_accent)
             }
             DesktopWidgetKind::Media => draw_media_widget(
                 cr,
                 rect,
                 rt.media.as_ref(),
                 rt.art_pixbuf.as_ref(),
-                accent,
+                w_accent,
                 hits,
             ),
-            DesktopWidgetKind::Calendar => draw_calendar_widget(cr, rect, accent),
-            DesktopWidgetKind::Notes => draw_notes_widget(cr, rect, &rt.layout.note_text, accent),
-            DesktopWidgetKind::Telemetry => {
-                draw_telemetry_widget(cr, rect, sys_snap, rt.battery_pct, rt.battery_charging, accent)
+            DesktopWidgetKind::Calendar => draw_calendar_widget(cr, rect, w_accent),
+            DesktopWidgetKind::Notes => {
+                draw_notes_widget(cr, rect, &rt.layout.note_text, st, text_rgb, w_accent)
             }
+            DesktopWidgetKind::Telemetry => draw_telemetry_widget(
+                cr,
+                rect,
+                sys_snap,
+                rt.battery_pct,
+                rt.battery_charging,
+                w_accent,
+            ),
+            DesktopWidgetKind::Custom => draw_custom_widget(
+                cr,
+                rect,
+                st,
+                text_rgb,
+                w_accent,
+                rt.weather.as_ref(),
+                rt.media.as_ref(),
+                sys_snap,
+                rt.battery_pct,
+                rt.battery_charging,
+            ),
         }
 
         if edit_mode {
@@ -546,7 +596,7 @@ fn draw_widgets_canvas(
 
     // Floating Edit Mode Add-Widget Bar at bottom-center
     if edit_mode {
-        let bar_w = 590.0_f64.min(w - 40.0);
+        let bar_w = 720.0_f64.min(w - 40.0);
         let bar_h = 46.0;
         let bar_x = ((w - bar_w) * 0.5).round();
         let bar_y = (h - bar_h - 32.0).round();
@@ -566,7 +616,7 @@ fn draw_widgets_canvas(
         let btn_h = 30.0;
         let by = bar_y + (bar_h - btn_h) * 0.5;
         for &kind in DesktopWidgetKind::ALL {
-            let bw = 76.0;
+            let bw = 74.0;
             let r = RectF {
                 x: cx,
                 y: by,
@@ -584,17 +634,38 @@ fn draw_widgets_canvas(
                 r.x,
                 r.y + 7.5,
                 r.w,
-                "Inter Medium 8.2",
+                "Inter Medium 8",
                 pango::Alignment::Center,
                 (0.94, 0.95, 0.98, 0.95),
             );
-            cx += bw + 6.0;
+            cx += bw + 5.0;
         }
 
-        let done_r = RectF {
-            x: bar_x + bar_w - 72.0,
+        let maker_r = RectF {
+            x: bar_x + bar_w - 142.0,
             y: by,
-            w: 62.0,
+            w: 66.0,
+            h: btn_h,
+        };
+        hits.push((WidgetHit::OpenMaker, maker_r));
+        rounded_rect_path(cr, maker_r.x, maker_r.y, maker_r.w, maker_r.h, 15.0);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.12);
+        let _ = cr.fill();
+        draw_text(
+            cr,
+            "Maker",
+            maker_r.x,
+            maker_r.y + 7.5,
+            maker_r.w,
+            "Inter SemiBold 8.2",
+            pango::Alignment::Center,
+            (0.95, 0.96, 0.99, 0.96),
+        );
+
+        let done_r = RectF {
+            x: bar_x + bar_w - 70.0,
+            y: by,
+            w: 60.0,
             h: btn_h,
         };
         hits.push((WidgetHit::DoneEdit, done_r));
@@ -614,7 +685,14 @@ fn draw_widgets_canvas(
     }
 }
 
-fn draw_clock_widget(cr: &cairo::Context, r: RectF, size: WidgetSize, accent: (f64, f64, f64)) {
+fn draw_clock_widget(
+    cr: &cairo::Context,
+    r: RectF,
+    size: WidgetSize,
+    st: &WidgetStyle,
+    text_rgb: (f64, f64, f64),
+    accent: (f64, f64, f64),
+) {
     let now = glib::DateTime::now_local().ok();
     let time_s = now
         .as_ref()
@@ -632,45 +710,56 @@ fn draw_clock_widget(cr: &cairo::Context, r: RectF, size: WidgetSize, accent: (f
         .map(|s| s.to_string())
         .unwrap_or_default();
 
-    let font = match size {
-        WidgetSize::Small => "Inter Display Bold 26",
-        WidgetSize::Medium => "Inter Display Bold 36",
-        WidgetSize::Large => "Inter Display Bold 48",
+    let fam = if st.font_family.trim().is_empty() {
+        "Inter Display"
+    } else {
+        st.font_family.trim()
     };
+    let sc = st.font_scale.clamp(0.7, 1.8);
+    let base_pt = match size {
+        WidgetSize::Small => 26.0,
+        WidgetSize::Medium => 36.0,
+        WidgetSize::Large => 48.0,
+    };
+    let font = format!("{fam} Bold {:.0}", (base_pt * sc).round());
+    let date_font = format!("{fam} Medium {:.1}", (9.5 * sc).clamp(7.5, 18.0));
     let y_off = match size {
         WidgetSize::Small => 14.0,
         WidgetSize::Medium => 18.0,
         WidgetSize::Large => 20.0,
     };
+    let align = to_pango_align(st.align);
     draw_text(
         cr,
         &time_s,
         r.x + 20.0,
         r.y + y_off,
-        r.w - 76.0,
-        font,
-        pango::Alignment::Left,
-        (0.97, 0.97, 1.0, 0.98),
+        r.w - 40.0,
+        &font,
+        align,
+        (text_rgb.0, text_rgb.1, text_rgb.2, 0.98),
     );
-    draw_text(
-        cr,
-        &ampm,
-        r.x + r.w - 58.0,
-        r.y + y_off + 14.0,
-        40.0,
-        "Inter SemiBold 10",
-        pango::Alignment::Right,
-        (accent.0, accent.1, accent.2, 0.95),
-    );
+    if st.align == WidgetAlign::Left {
+        draw_text(
+            cr,
+            &ampm,
+            r.x + r.w - 58.0,
+            r.y + y_off + 14.0,
+            40.0,
+            "Inter SemiBold 10",
+            pango::Alignment::Right,
+            (accent.0, accent.1, accent.2, 0.95),
+        );
+    }
     draw_text(
         cr,
         &date_s,
         r.x + 20.0,
         r.y + r.h - 28.0,
         r.w - 40.0,
-        "Inter Medium 9.5",
-        pango::Alignment::Left,
-        (0.68, 0.70, 0.76, 0.92),
+        &date_font,
+        align,
+        (text_rgb.0 * 0.72, text_rgb.1 * 0.72, text_rgb.2 * 0.76, 0.92),
     );
 }
 
@@ -678,8 +767,16 @@ fn draw_weather_widget(
     cr: &cairo::Context,
     r: RectF,
     wx: Option<&WeatherSnapshot>,
+    st: &WidgetStyle,
+    text_rgb: (f64, f64, f64),
     accent: (f64, f64, f64),
 ) {
+    let fam = if st.font_family.trim().is_empty() {
+        "Inter"
+    } else {
+        st.font_family.trim()
+    };
+    let sc = st.font_scale.clamp(0.7, 1.8);
     if let Some(wx) = wx {
         draw_weather_glyph(cr, r.x + 36.0, r.y + r.h * 0.5, 16.0, wx.kind);
         draw_text(
@@ -688,9 +785,9 @@ fn draw_weather_widget(
             r.x + 66.0,
             r.y + 18.0,
             r.w - 82.0,
-            "Inter Display Bold 24",
+            &format!("{fam} Bold {:.0}", (24.0 * sc).round()),
             pango::Alignment::Left,
-            (0.97, 0.97, 1.0, 0.98),
+            (text_rgb.0, text_rgb.1, text_rgb.2, 0.98),
         );
         let sub = if wx.location.is_empty() {
             wx.condition.clone()
@@ -703,9 +800,9 @@ fn draw_weather_widget(
             r.x + 66.0,
             r.y + r.h - 32.0,
             r.w - 82.0,
-            "Inter Medium 9",
+            &format!("{fam} Medium {:.1}", (9.0 * sc).clamp(7.5, 16.0)),
             pango::Alignment::Left,
-            (0.70, 0.72, 0.78, 0.90),
+            (text_rgb.0 * 0.72, text_rgb.1 * 0.74, text_rgb.2 * 0.78, 0.90),
         );
     } else {
         draw_text(
@@ -714,7 +811,7 @@ fn draw_weather_widget(
             r.x + 20.0,
             r.y + 24.0,
             r.w - 40.0,
-            "Inter SemiBold 12",
+            &format!("{fam} SemiBold 12"),
             pango::Alignment::Left,
             (accent.0, accent.1, accent.2, 0.95),
         );
@@ -724,7 +821,7 @@ fn draw_weather_widget(
             r.x + 20.0,
             r.y + 48.0,
             r.w - 40.0,
-            "Inter Medium 9",
+            &format!("{fam} Medium 9"),
             pango::Alignment::Left,
             (0.66, 0.68, 0.74, 0.85),
         );
@@ -945,25 +1042,171 @@ fn days_in_ym(year: i32, month: i32) -> i32 {
     }
 }
 
-fn draw_notes_widget(cr: &cairo::Context, r: RectF, text: &str, accent: (f64, f64, f64)) {
+fn draw_notes_widget(
+    cr: &cairo::Context,
+    r: RectF,
+    fallback_text: &str,
+    st: &WidgetStyle,
+    text_rgb: (f64, f64, f64),
+    accent: (f64, f64, f64),
+) {
+    let fam = if st.font_family.trim().is_empty() {
+        "Inter"
+    } else {
+        st.font_family.trim()
+    };
+    let sc = st.font_scale.clamp(0.7, 1.8);
+    let title = if st.custom_title.trim().is_empty() || st.custom_title == "Custom Widget" {
+        "Quick Note"
+    } else {
+        st.custom_title.trim()
+    };
+    let body = if st.custom_body.trim().is_empty()
+        || st.custom_body.starts_with("{time} · {temp}")
+    {
+        fallback_text
+    } else {
+        st.custom_body.trim()
+    };
+    let align = to_pango_align(st.align);
     draw_text(
         cr,
-        "Quick Note",
+        title,
         r.x + 18.0,
         r.y + 16.0,
         r.w - 36.0,
-        "Inter SemiBold 10",
-        pango::Alignment::Left,
+        &format!("{fam} SemiBold {:.1}", (10.0 * sc).clamp(8.0, 20.0)),
+        align,
         (accent.0, accent.1, accent.2, 0.95),
     );
     let layout = pangocairo::functions::create_layout(cr);
-    layout.set_font_description(Some(&pango::FontDescription::from_string("Inter Regular 9.5")));
-    layout.set_text(text);
+    layout.set_font_description(Some(&pango::FontDescription::from_string(&format!(
+        "{fam} Regular {:.1}",
+        (9.5 * sc).clamp(8.0, 22.0)
+    ))));
+    layout.set_text(body);
     layout.set_width(((r.w - 36.0) * pango::SCALE as f64) as i32);
     layout.set_wrap(pango::WrapMode::WordChar);
-    cr.set_source_rgba(0.90, 0.92, 0.96, 0.90);
+    layout.set_alignment(align);
+    cr.set_source_rgba(text_rgb.0, text_rgb.1, text_rgb.2, 0.90);
     cr.move_to(r.x + 18.0, r.y + 42.0);
     pangocairo::functions::show_layout(cr, &layout);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_custom_widget(
+    cr: &cairo::Context,
+    r: RectF,
+    st: &WidgetStyle,
+    text_rgb: (f64, f64, f64),
+    accent: (f64, f64, f64),
+    wx: Option<&WeatherSnapshot>,
+    media: Option<&MediaSnapshot>,
+    sys: Option<rivet_services::sysmon::SysResourceSnapshot>,
+    bat_pct: u8,
+    charging: bool,
+) {
+    let fam = if st.font_family.trim().is_empty() {
+        "Inter"
+    } else {
+        st.font_family.trim()
+    };
+    let sc = st.font_scale.clamp(0.7, 1.8);
+    let align = to_pango_align(st.align);
+
+    let expanded_title = expand_widget_tokens(&st.custom_title, wx, media, sys, bat_pct, charging);
+    let expanded_body = expand_widget_tokens(&st.custom_body, wx, media, sys, bat_pct, charging);
+
+    let mut body_y = r.y + 18.0;
+    if !expanded_title.trim().is_empty() {
+        draw_text(
+            cr,
+            &expanded_title,
+            r.x + 18.0,
+            r.y + 16.0,
+            r.w - 36.0,
+            &format!("{fam} SemiBold {:.1}", (10.5 * sc).clamp(8.0, 24.0)),
+            align,
+            (accent.0, accent.1, accent.2, 0.96),
+        );
+        body_y = r.y + 18.0 + (24.0 * sc).min(40.0);
+    }
+
+    let layout = pangocairo::functions::create_layout(cr);
+    layout.set_font_description(Some(&pango::FontDescription::from_string(&format!(
+        "{fam} Medium {:.1}",
+        (12.5 * sc).clamp(8.5, 36.0)
+    ))));
+    layout.set_text(&expanded_body);
+    layout.set_width(((r.w - 36.0) * pango::SCALE as f64) as i32);
+    layout.set_wrap(pango::WrapMode::WordChar);
+    layout.set_alignment(align);
+    cr.set_source_rgba(text_rgb.0, text_rgb.1, text_rgb.2, 0.95);
+    cr.move_to(r.x + 18.0, body_y);
+    pangocairo::functions::show_layout(cr, &layout);
+}
+
+fn expand_widget_tokens(
+    template: &str,
+    wx: Option<&WeatherSnapshot>,
+    media: Option<&MediaSnapshot>,
+    sys: Option<rivet_services::sysmon::SysResourceSnapshot>,
+    bat_pct: u8,
+    charging: bool,
+) -> String {
+    let now = glib::DateTime::now_local().ok();
+    let time12 = now
+        .as_ref()
+        .and_then(|d| d.format("%I:%M %p").ok())
+        .map(|s| s.trim_start_matches('0').to_string())
+        .unwrap_or_else(|| "12:00".into());
+    let time24 = now
+        .as_ref()
+        .and_then(|d| d.format("%H:%M").ok())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "00:00".into());
+    let date = now
+        .as_ref()
+        .and_then(|d| d.format("%A, %b %-d").ok())
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+    let temp = wx.map(|w| w.temp.as_str()).unwrap_or("--°");
+    let weather = wx.map(|w| w.condition.as_str()).unwrap_or("Offline");
+    let city = wx.map(|w| w.location.as_str()).unwrap_or("");
+    let cpu = sys
+        .map(|s| format!("{}%", s.cpu_percent))
+        .unwrap_or_else(|| "0%".into());
+    let ram = sys
+        .map(|s| format!("{:.0}%", s.ram_percent))
+        .unwrap_or_else(|| "0%".into());
+    let battery = if charging {
+        format!("{bat_pct}%+")
+    } else {
+        format!("{bat_pct}%")
+    };
+    let song = media.map(|m| m.title.as_str()).unwrap_or("Nothing playing");
+    let artist = media.map(|m| m.artist.as_str()).unwrap_or("");
+
+    template
+        .replace("{time}", &time12)
+        .replace("{time24}", &time24)
+        .replace("{date}", &date)
+        .replace("{temp}", temp)
+        .replace("{weather}", weather)
+        .replace("{city}", city)
+        .replace("{cpu}", &cpu)
+        .replace("{ram}", &ram)
+        .replace("{battery}", &battery)
+        .replace("{song}", song)
+        .replace("{artist}", artist)
+}
+
+fn to_pango_align(a: WidgetAlign) -> pango::Alignment {
+    match a {
+        WidgetAlign::Left => pango::Alignment::Left,
+        WidgetAlign::Center => pango::Alignment::Center,
+        WidgetAlign::Right => pango::Alignment::Right,
+    }
 }
 
 fn draw_telemetry_widget(

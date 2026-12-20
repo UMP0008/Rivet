@@ -1,4 +1,4 @@
-//! Persistent layout & state model for Rivet Custom Desktop Widgets.
+//! Persistent layout & full per-widget customization model for Rivet Desktop Widgets.
 
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -13,6 +13,7 @@ pub enum DesktopWidgetKind {
     Calendar,
     Notes,
     Telemetry,
+    Custom,
 }
 
 impl DesktopWidgetKind {
@@ -23,6 +24,7 @@ impl DesktopWidgetKind {
         Self::Calendar,
         Self::Notes,
         Self::Telemetry,
+        Self::Custom,
     ];
 
     pub fn label(self) -> &'static str {
@@ -33,6 +35,7 @@ impl DesktopWidgetKind {
             Self::Calendar => "Calendar",
             Self::Notes => "Notes",
             Self::Telemetry => "System",
+            Self::Custom => "Custom",
         }
     }
 
@@ -61,6 +64,10 @@ impl DesktopWidgetKind {
             (Self::Telemetry, WidgetSize::Small) => (208.0, 88.0),
             (Self::Telemetry, WidgetSize::Medium) => (264.0, 108.0),
             (Self::Telemetry, WidgetSize::Large) => (320.0, 126.0),
+
+            (Self::Custom, WidgetSize::Small) => (220.0, 100.0),
+            (Self::Custom, WidgetSize::Medium) => (288.0, 132.0),
+            (Self::Custom, WidgetSize::Large) => (360.0, 176.0),
         }
     }
 }
@@ -92,6 +99,64 @@ impl WidgetSize {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WidgetAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WidgetStyle {
+    /// Custom width override (`None` uses preset size).
+    pub custom_w: Option<f64>,
+    /// Custom height override (`None` uses preset size).
+    pub custom_h: Option<f64>,
+    /// Background surface hex color.
+    pub bg_color: String,
+    /// Background opacity (`0.0` = completely transparent floating text, `1.0` = solid OLED).
+    pub bg_opacity: f64,
+    /// Corner radius (`0.0..=36.0`).
+    pub corner_radius: f64,
+    /// Font family override (`"Inter"` default).
+    pub font_family: String,
+    /// Typography scale (`0.7..=1.8`).
+    pub font_scale: f64,
+    /// Primary text hex color.
+    pub text_color: String,
+    /// Optional per-widget accent color (`None` = follow wallpaper accent).
+    pub accent_override: Option<String>,
+    /// Horizontal alignment for Custom / Notes / Clock widgets.
+    pub align: WidgetAlign,
+    /// Custom widget header title.
+    pub custom_title: String,
+    /// Custom widget body template supporting `{time}`, `{time24}`, `{date}`, `{temp}`,
+    /// `{weather}`, `{city}`, `{cpu}`, `{ram}`, `{battery}`, `{song}`, `{artist}`.
+    pub custom_body: String,
+}
+
+impl Default for WidgetStyle {
+    fn default() -> Self {
+        Self {
+            custom_w: None,
+            custom_h: None,
+            bg_color: "#09090c".to_string(),
+            bg_opacity: 0.84,
+            corner_radius: 20.0,
+            font_family: "Inter".to_string(),
+            font_scale: 1.0,
+            text_color: "#f7f7fa".to_string(),
+            accent_override: None,
+            align: WidgetAlign::Left,
+            custom_title: "Custom Widget".to_string(),
+            custom_body: "{time} · {temp} {weather}\nCPU {cpu} · RAM {ram}".to_string(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PlacedDesktopWidget {
     pub id: u64,
@@ -99,6 +164,17 @@ pub struct PlacedDesktopWidget {
     pub x: f64,
     pub y: f64,
     pub size: WidgetSize,
+    #[serde(default)]
+    pub style: WidgetStyle,
+}
+
+impl PlacedDesktopWidget {
+    pub fn effective_dimensions(&self) -> (f64, f64) {
+        let (dw, dh) = self.kind.dimensions(self.size);
+        let w = self.style.custom_w.unwrap_or(dw).clamp(140.0, 680.0);
+        let h = self.style.custom_h.unwrap_or(dh).clamp(64.0, 520.0);
+        (w, h)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -121,6 +197,7 @@ impl Default for DesktopWidgetsLayout {
                     x: 48.0,
                     y: 72.0,
                     size: WidgetSize::Medium,
+                    style: WidgetStyle::default(),
                 },
                 PlacedDesktopWidget {
                     id: 2,
@@ -128,9 +205,10 @@ impl Default for DesktopWidgetsLayout {
                     x: 48.0,
                     y: 212.0,
                     size: WidgetSize::Medium,
+                    style: WidgetStyle::default(),
                 },
             ],
-            note_text: "Right-click any widget to edit layout or add more.".to_string(),
+            note_text: "Right-click any widget to edit layout or open Widget Maker.".to_string(),
             next_id: 3,
         }
     }
@@ -185,6 +263,7 @@ impl DesktopWidgetsLayout {
             x,
             y,
             size: WidgetSize::Medium,
+            style: WidgetStyle::default(),
         });
         id
     }
@@ -198,6 +277,8 @@ impl DesktopWidgetsLayout {
     pub fn cycle_size(&mut self, id: u64) -> bool {
         if let Some(w) = self.widgets.iter_mut().find(|w| w.id == id) {
             w.size = w.size.next();
+            w.style.custom_w = None;
+            w.style.custom_h = None;
             return true;
         }
         false
@@ -222,7 +303,7 @@ mod tests {
     fn adds_resizes_and_removes_widgets() {
         let mut layout = DesktopWidgetsLayout::default();
         let initial = layout.widgets.len();
-        let id = layout.add_widget(DesktopWidgetKind::Calendar, 1920.0, 1080.0);
+        let id = layout.add_widget(DesktopWidgetKind::Custom, 1920.0, 1080.0);
         assert_eq!(layout.widgets.len(), initial + 1);
         assert!(layout.cycle_size(id));
         assert_eq!(

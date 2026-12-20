@@ -9,6 +9,7 @@ use gtk::{
 };
 use rivet_core::config::{AnimationMode, RivetConfig, parse_hex_rgb};
 use rivet_core::state::{ClockStyle, ThemeState};
+use rivet_desktop_widgets::model::{DesktopWidgetKind, DesktopWidgetsLayout, WidgetAlign};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::process::Command;
@@ -256,6 +257,7 @@ fn build_ui(app: &Application) {
                 ("notch", "Dynamic Island"),
                 ("lock", "Lock Screen"),
                 ("dock", "Dock & Launcher"),
+                ("widgets", "Widget Maker"),
             ],
         ),
         (
@@ -332,6 +334,7 @@ fn build_ui(app: &Application) {
     stack.add_named(&wrap_page(build_notch_page(&ctx)), Some("notch"));
     stack.add_named(&wrap_page(build_lock_page(&ctx)), Some("lock"));
     stack.add_named(&wrap_page(build_dock_page(&ctx)), Some("dock"));
+    stack.add_named(&wrap_page(build_widgets_page(&ctx)), Some("widgets"));
     stack.add_named(&wrap_page(build_display_page(&ctx, &hypr_state)), Some("display"));
     stack.add_named(&wrap_page(build_sound_page(&ctx)), Some("sound"));
     stack.add_named(&wrap_page(build_network_page(&ctx)), Some("network"));
@@ -343,6 +346,19 @@ fn build_ui(app: &Application) {
     stack.add_named(&wrap_page(build_storage_account_page(&ctx)), Some("storage"));
     stack.add_named(&wrap_page(build_shortcuts_page()), Some("shortcuts"));
     stack.add_named(&wrap_page(build_system_page(&ctx)), Some("system"));
+
+    if let Ok(initial_page) = std::env::var("RIVET_SETTINGS_PAGE")
+        && stack.child_by_name(&initial_page).is_some()
+    {
+        stack.set_visible_child_name(&initial_page);
+        for (k, b) in nav_buttons.borrow().iter() {
+            if k == &initial_page {
+                b.add_css_class("active");
+            } else {
+                b.remove_css_class("active");
+            }
+        }
+    }
 
     root.append(&sidebar);
     root.append(&stack);
@@ -1255,7 +1271,777 @@ fn build_dock_page(ctx: &AppCtx) -> GtkBox {
     page
 }
 
-// ── PAGE 5: DISPLAY ───────────────────────────────────────────────────────
+// ── PAGE 5: WIDGET MAKER ──────────────────────────────────────────────────
+fn build_widgets_page(ctx: &AppCtx) -> GtkBox {
+    let page = page_shell(
+        "Widget Maker",
+        "Craft custom desktop widgets and fine-tune size, surface, typography, and colors live.",
+    );
+
+    let layout = Rc::new(RefCell::new(DesktopWidgetsLayout::load()));
+    let selected_id: Rc<RefCell<Option<u64>>> = Rc::new(RefCell::new(
+        layout.borrow().widgets.first().map(|w| w.id),
+    ));
+
+    page.append(&section_title("Desktop Canvas"));
+    let g1 = group_box();
+
+    let lay_en = layout.clone();
+    let ctx_en = ctx.clone();
+    let cur_en = layout.borrow().enabled;
+    g1.append(&switch_row(
+        "Enable Desktop Widgets",
+        "Show widgets behind all windows on your desktop wallpaper",
+        cur_en,
+        move |v| {
+            lay_en.borrow_mut().enabled = v;
+            let _ = lay_en.borrow().save();
+            run_rivetctl(&["reload"]);
+            ctx_en.set_status(if v {
+                "Desktop widgets enabled"
+            } else {
+                "Desktop widgets hidden"
+            });
+        },
+    ));
+    g1.append(&row_sep());
+
+    let edit_row = setting_row(
+        "Interactive Desktop Edit",
+        "Drag widgets directly on your wallpaper or snap them to the 12 px grid",
+    );
+    let edit_btn = Button::with_label("Edit on Desktop");
+    edit_btn.add_css_class("action-btn");
+    edit_btn.set_valign(Align::Center);
+    let ctx_ed = ctx.clone();
+    edit_btn.connect_clicked(move |_| {
+        run_rivetctl(&["open", "widgets"]);
+        ctx_ed.set_status("Desktop widget edit mode opened");
+    });
+    edit_row.append(&edit_btn);
+    g1.append(&edit_row);
+    g1.append(&row_sep());
+
+    // Add widget strip
+    let add_row = setting_row(
+        "Add Widget",
+        "Create a custom token widget or drop in a built-in module",
+    );
+    let add_wrap = GtkBox::new(Orientation::Vertical, 6);
+    add_wrap.set_valign(Align::Center);
+    let add_top = GtkBox::new(Orientation::Horizontal, 6);
+    let add_bot = GtkBox::new(Orientation::Horizontal, 6);
+
+    let selector_strip = GtkBox::new(Orientation::Horizontal, 6);
+    let inspector_host = GtkBox::new(Orientation::Vertical, 0);
+
+    let rebuild_slot: WidgetRebuildSlot = Rc::new(RefCell::new(None));
+
+    let kinds_top = [
+        ("+ Custom", DesktopWidgetKind::Custom, true),
+        ("+ Clock", DesktopWidgetKind::Clock, false),
+        ("+ Weather", DesktopWidgetKind::Weather, false),
+        ("+ Media", DesktopWidgetKind::Media, false),
+    ];
+    let kinds_bot = [
+        ("+ Calendar", DesktopWidgetKind::Calendar, false),
+        ("+ Notes", DesktopWidgetKind::Notes, false),
+        ("+ System", DesktopWidgetKind::Telemetry, false),
+    ];
+
+    for (label, kind, primary) in kinds_top.into_iter().chain(kinds_bot) {
+        let btn = Button::with_label(label);
+        btn.add_css_class("action-btn");
+        if primary {
+            btn.add_css_class("primary");
+        }
+        let lay_c = layout.clone();
+        let sel_c = selected_id.clone();
+        let ctx_c = ctx.clone();
+        let rb_c = rebuild_slot.clone();
+        btn.connect_clicked(move |_| {
+            let new_id = lay_c.borrow_mut().add_widget(kind, 1920.0, 1080.0);
+            *sel_c.borrow_mut() = Some(new_id);
+            if lay_c.borrow().save().is_ok() {
+                run_rivetctl(&["reload"]);
+                ctx_c.set_status(&format!("Added {} widget", kind.label()));
+            }
+            if let Some(f) = rb_c.borrow().as_ref() {
+                f();
+            }
+        });
+        if matches!(
+            kind,
+            DesktopWidgetKind::Custom
+                | DesktopWidgetKind::Clock
+                | DesktopWidgetKind::Weather
+                | DesktopWidgetKind::Media
+        ) {
+            add_top.append(&btn);
+        } else {
+            add_bot.append(&btn);
+        }
+    }
+    add_wrap.append(&add_top);
+    add_wrap.append(&add_bot);
+    add_row.append(&add_wrap);
+    g1.append(&add_row);
+    page.append(&g1);
+
+    // Active widgets selector
+    page.append(&section_title("Placed Widgets"));
+    let g_sel = group_box();
+    let sel_row = GtkBox::new(Orientation::Vertical, 10);
+    sel_row.add_css_class("setting-row");
+
+    let sel_scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Automatic)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .child(&selector_strip)
+        .build();
+    sel_row.append(&sel_scroll);
+
+    let act_bar = GtkBox::new(Orientation::Horizontal, 8);
+    let dup_btn = Button::with_label("Duplicate Selected");
+    dup_btn.add_css_class("action-btn");
+    let del_btn = Button::with_label("Delete Selected");
+    del_btn.add_css_class("action-btn");
+    del_btn.add_css_class("danger");
+
+    {
+        let lay_c = layout.clone();
+        let sel_c = selected_id.clone();
+        let ctx_c = ctx.clone();
+        let rb_c = rebuild_slot.clone();
+        dup_btn.connect_clicked(move |_| {
+            let cur = *sel_c.borrow();
+            if let Some(cid) = cur {
+                let cloned = lay_c
+                    .borrow()
+                    .widgets
+                    .iter()
+                    .find(|w| w.id == cid)
+                    .cloned();
+                if let Some(src) = cloned {
+                    let new_id = lay_c.borrow_mut().add_widget(src.kind, 1920.0, 1080.0);
+                    if let Some(dst) = lay_c.borrow_mut().widgets.iter_mut().find(|w| w.id == new_id)
+                    {
+                        dst.size = src.size;
+                        dst.style = src.style;
+                        dst.x = src.x + 24.0;
+                        dst.y = src.y + 24.0;
+                    }
+                    *sel_c.borrow_mut() = Some(new_id);
+                    if lay_c.borrow().save().is_ok() {
+                        run_rivetctl(&["reload"]);
+                        ctx_c.set_status("Widget duplicated");
+                    }
+                    if let Some(f) = rb_c.borrow().as_ref() {
+                        f();
+                    }
+                }
+            }
+        });
+    }
+    {
+        let lay_c = layout.clone();
+        let sel_c = selected_id.clone();
+        let ctx_c = ctx.clone();
+        let rb_c = rebuild_slot.clone();
+        del_btn.connect_clicked(move |_| {
+            let cur = *sel_c.borrow();
+            if let Some(cid) = cur {
+                {
+                    let mut l = lay_c.borrow_mut();
+                    l.widgets.retain(|w| w.id != cid);
+                    *sel_c.borrow_mut() = l.widgets.first().map(|w| w.id);
+                }
+                if lay_c.borrow().save().is_ok() {
+                    run_rivetctl(&["reload"]);
+                    ctx_c.set_status("Widget removed");
+                }
+                if let Some(f) = rb_c.borrow().as_ref() {
+                    f();
+                }
+            }
+        });
+    }
+
+    act_bar.append(&dup_btn);
+    act_bar.append(&del_btn);
+    sel_row.append(&act_bar);
+    g_sel.append(&sel_row);
+    page.append(&g_sel);
+    page.append(&inspector_host);
+
+    // Master rebuilder for selector strip + detailed inspector
+    let lay_rb = layout.clone();
+    let sel_rb = selected_id.clone();
+    let strip_rb = selector_strip.clone();
+    let host_rb = inspector_host.clone();
+    let ctx_rb = ctx.clone();
+    let rb_self = rebuild_slot.clone();
+
+    let rebuilder: Rc<dyn Fn()> = Rc::new(move || {
+        while let Some(c) = strip_rb.first_child() {
+            strip_rb.remove(&c);
+        }
+        while let Some(c) = host_rb.first_child() {
+            host_rb.remove(&c);
+        }
+
+        let widgets_snapshot = lay_rb.borrow().widgets.clone();
+        let cur_id = *sel_rb.borrow();
+        let active_id = cur_id
+            .filter(|id| widgets_snapshot.iter().any(|w| w.id == *id))
+            .or_else(|| widgets_snapshot.first().map(|w| w.id));
+        *sel_rb.borrow_mut() = active_id;
+
+        if widgets_snapshot.is_empty() {
+            let empty = Label::new(Some(
+                "No widgets placed yet. Click + Custom or any module above to begin.",
+            ));
+            empty.add_css_class("row-desc");
+            empty.set_halign(Align::Start);
+            strip_rb.append(&empty);
+            return;
+        }
+
+        for w in &widgets_snapshot {
+            let tag = if w.kind == DesktopWidgetKind::Custom && !w.style.custom_title.trim().is_empty()
+            {
+                format!("#{} {}", w.id, w.style.custom_title.trim())
+            } else {
+                format!("#{} {}", w.id, w.kind.label())
+            };
+            let b = Button::with_label(&tag);
+            b.add_css_class("seg-btn");
+            if Some(w.id) == active_id {
+                b.add_css_class("active");
+            }
+            let wid = w.id;
+            let sel_c = sel_rb.clone();
+            let rb_c = rb_self.clone();
+            b.connect_clicked(move |_| {
+                *sel_c.borrow_mut() = Some(wid);
+                if let Some(f) = rb_c.borrow().as_ref() {
+                    f();
+                }
+            });
+            strip_rb.append(&b);
+        }
+
+        let Some(wid) = active_id else {
+            return;
+        };
+        let Some(w) = widgets_snapshot.into_iter().find(|x| x.id == wid) else {
+            return;
+        };
+
+        populate_widget_inspector(
+            &host_rb,
+            &ctx_rb,
+            &lay_rb,
+            &w,
+            &rb_self,
+        );
+    });
+
+    *rebuild_slot.borrow_mut() = Some(rebuilder.clone());
+    rebuilder();
+
+    page
+}
+
+type WidgetRebuildSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+
+fn mutate_widget(
+    lay: &Rc<RefCell<DesktopWidgetsLayout>>,
+    wid: u64,
+    c: &AppCtx,
+    msg: &str,
+    f: impl FnOnce(&mut rivet_desktop_widgets::model::PlacedDesktopWidget),
+) {
+    let mut guard = lay.borrow_mut();
+    if let Some(target) = guard.widgets.iter_mut().find(|item| item.id == wid) {
+        f(target);
+    }
+    if guard.save().is_ok() {
+        run_rivetctl(&["reload"]);
+        c.set_status(msg);
+    }
+}
+
+fn populate_widget_inspector(
+    host: &GtkBox,
+    ctx: &AppCtx,
+    layout: &Rc<RefCell<DesktopWidgetsLayout>>,
+    w: &rivet_desktop_widgets::model::PlacedDesktopWidget,
+    rebuild_slot: &WidgetRebuildSlot,
+) {
+    let wid = w.id;
+
+    // ── 1. CONTENT (Custom Widget or Notes) ──
+    if w.kind == DesktopWidgetKind::Custom {
+        host.append(&section_title("Custom Content & Live Tokens"));
+        let gc = group_box();
+
+        let title_row = setting_row("Widget Title", "Header displayed at the top of the widget");
+        let title_entry = Entry::new();
+        title_entry.set_text(&w.style.custom_title);
+        title_entry.set_width_request(260);
+        let lay_t = layout.clone();
+        let ctx_t = ctx.clone();
+        title_entry.connect_changed(move |e| {
+            let txt = e.text().to_string();
+            let mut guard = lay_t.borrow_mut();
+            if let Some(target) = guard.widgets.iter_mut().find(|item| item.id == wid) {
+                target.style.custom_title = txt;
+            }
+            if guard.save().is_ok() {
+                run_rivetctl(&["reload"]);
+                ctx_t.set_status("Widget title updated");
+            }
+        });
+        title_row.append(&title_entry);
+        gc.append(&title_row);
+        gc.append(&row_sep());
+
+        let body_row = setting_row(
+            "Body Template",
+            "Use \\n for line breaks and dynamic tokens below for live values",
+        );
+        let body_entry = Entry::new();
+        body_entry.set_text(&w.style.custom_body.replace('\n', "\\n"));
+        body_entry.set_width_request(300);
+        let lay_b = layout.clone();
+        let ctx_b = ctx.clone();
+        body_entry.connect_changed(move |e| {
+            let txt = e.text().to_string().replace("\\n", "\n");
+            let mut guard = lay_b.borrow_mut();
+            if let Some(target) = guard.widgets.iter_mut().find(|item| item.id == wid) {
+                target.style.custom_body = txt;
+            }
+            if guard.save().is_ok() {
+                run_rivetctl(&["reload"]);
+                ctx_b.set_status("Widget template updated");
+            }
+        });
+        body_row.append(&body_entry);
+        gc.append(&body_row);
+        gc.append(&row_sep());
+
+        // Token helper chips
+        let tok_box = GtkBox::new(Orientation::Vertical, 6);
+        tok_box.add_css_class("setting-row");
+        let tok_lbl = Label::new(Some("Insert Live Token"));
+        tok_lbl.set_halign(Align::Start);
+        tok_lbl.add_css_class("row-desc");
+        tok_box.append(&tok_lbl);
+
+        let tokens = [
+            "{time}", "{time24}", "{date}", "{temp}", "{weather}", "{city}", "{cpu}", "{ram}",
+            "{battery}", "{song}", "{artist}",
+        ];
+        let row1 = GtkBox::new(Orientation::Horizontal, 6);
+        let row2 = GtkBox::new(Orientation::Horizontal, 6);
+        for (idx, tok) in tokens.iter().enumerate() {
+            let b = Button::with_label(tok);
+            b.add_css_class("seg-btn");
+            let be = body_entry.clone();
+            let tok_s = (*tok).to_string();
+            b.connect_clicked(move |_| {
+                let cur = be.text().to_string();
+                let next = if cur.is_empty() || cur.ends_with(' ') {
+                    format!("{cur}{tok_s}")
+                } else {
+                    format!("{cur} {tok_s}")
+                };
+                be.set_text(&next);
+            });
+            if idx < 6 {
+                row1.append(&b);
+            } else {
+                row2.append(&b);
+            }
+        }
+        tok_box.append(&row1);
+        tok_box.append(&row2);
+        gc.append(&tok_box);
+        host.append(&gc);
+    } else if w.kind == DesktopWidgetKind::Notes {
+        host.append(&section_title("Sticky Note"));
+        let gn = group_box();
+        let note_row = setting_row("Note Text", "Shown inside your desktop Notes widget");
+        let note_entry = Entry::new();
+        note_entry.set_text(&layout.borrow().note_text);
+        note_entry.set_width_request(320);
+        let lay_n = layout.clone();
+        let ctx_n = ctx.clone();
+        note_entry.connect_changed(move |e| {
+            let mut guard = lay_n.borrow_mut();
+            guard.note_text = e.text().to_string();
+            if guard.save().is_ok() {
+                run_rivetctl(&["reload"]);
+                ctx_n.set_status("Desktop note saved");
+            }
+        });
+        note_row.append(&note_entry);
+        gn.append(&note_row);
+        host.append(&gn);
+    }
+
+    // ── 2. GEOMETRY & POSITION ──
+    host.append(&section_title("Size & Placement"));
+    let g_geo = group_box();
+    let (eff_w, eff_h) = w.effective_dimensions();
+
+    {
+        let lay_c = layout.clone();
+        let ctx_c = ctx.clone();
+        g_geo.append(&slider_row(
+            "Width",
+            "Exact horizontal width in pixels",
+            140.0,
+            680.0,
+            4.0,
+            eff_w,
+            " px",
+            move |v| {
+                mutate_widget(&lay_c, wid, &ctx_c, "Widget width updated", |t| {
+                    t.style.custom_w = Some(v.round());
+                });
+            },
+        ));
+    }
+    g_geo.append(&row_sep());
+
+    {
+        let lay_c = layout.clone();
+        let ctx_c = ctx.clone();
+        g_geo.append(&slider_row(
+            "Height",
+            "Exact vertical height in pixels",
+            64.0,
+            520.0,
+            4.0,
+            eff_h,
+            " px",
+            move |v| {
+                mutate_widget(&lay_c, wid, &ctx_c, "Widget height updated", |t| {
+                    t.style.custom_h = Some(v.round());
+                });
+            },
+        ));
+    }
+    g_geo.append(&row_sep());
+
+    {
+        let lay_c = layout.clone();
+        let ctx_c = ctx.clone();
+        g_geo.append(&slider_row(
+            "X Position",
+            "Horizontal offset from left screen edge",
+            0.0,
+            2400.0,
+            12.0,
+            w.x,
+            " px",
+            move |v| {
+                mutate_widget(&lay_c, wid, &ctx_c, "Widget X updated", |t| {
+                    t.x = v.round();
+                });
+            },
+        ));
+    }
+    g_geo.append(&row_sep());
+
+    {
+        let lay_c = layout.clone();
+        let ctx_c = ctx.clone();
+        g_geo.append(&slider_row(
+            "Y Position",
+            "Vertical offset from top screen edge",
+            48.0,
+            1400.0,
+            12.0,
+            w.y,
+            " px",
+            move |v| {
+                mutate_widget(&lay_c, wid, &ctx_c, "Widget Y updated", |t| {
+                    t.y = v.round();
+                });
+            },
+        ));
+    }
+    g_geo.append(&row_sep());
+
+    let rst_row = setting_row("Reset Dimensions", "Revert width and height to default preset");
+    let rst_btn = Button::with_label("Reset Size");
+    rst_btn.add_css_class("action-btn");
+    rst_btn.set_valign(Align::Center);
+    {
+        let lay_c = layout.clone();
+        let ctx_c = ctx.clone();
+        let rb_c = rebuild_slot.clone();
+        rst_btn.connect_clicked(move |_| {
+            mutate_widget(&lay_c, wid, &ctx_c, "Widget size reset", |t| {
+                t.style.custom_w = None;
+                t.style.custom_h = None;
+            });
+            if let Some(f) = rb_c.borrow().as_ref() {
+                f();
+            }
+        });
+    }
+    rst_row.append(&rst_btn);
+    g_geo.append(&rst_row);
+    host.append(&g_geo);
+
+    // ── 3. SURFACE & SHAPE ──
+    host.append(&section_title("Surface & Shape"));
+    let g_surf = group_box();
+
+    {
+        let lay_c = layout.clone();
+        let ctx_c = ctx.clone();
+        g_surf.append(&color_row(
+            "Background Color",
+            "Surface fill behind the widget",
+            &w.style.bg_color,
+            move |hex| {
+                mutate_widget(&lay_c, wid, &ctx_c, "Widget background updated", |t| {
+                    t.style.bg_color = hex;
+                });
+            },
+        ));
+    }
+    g_surf.append(&row_sep());
+
+    {
+        let lay_c = layout.clone();
+        let ctx_c = ctx.clone();
+        g_surf.append(&slider_row(
+            "Background Opacity",
+            "0% for borderless floating text, 100% for solid OLED card",
+            0.0,
+            100.0,
+            2.0,
+            (w.style.bg_opacity * 100.0).round(),
+            "%",
+            move |v| {
+                mutate_widget(&lay_c, wid, &ctx_c, "Widget opacity updated", |t| {
+                    t.style.bg_opacity = (v / 100.0).clamp(0.0, 1.0);
+                });
+            },
+        ));
+    }
+    g_surf.append(&row_sep());
+
+    {
+        let lay_c = layout.clone();
+        let ctx_c = ctx.clone();
+        g_surf.append(&slider_row(
+            "Corner Radius",
+            "Roundness of the widget corners",
+            0.0,
+            36.0,
+            1.0,
+            w.style.corner_radius,
+            " px",
+            move |v| {
+                mutate_widget(&lay_c, wid, &ctx_c, "Corner radius updated", |t| {
+                    t.style.corner_radius = v.round();
+                });
+            },
+        ));
+    }
+    host.append(&g_surf);
+
+    // ── 4. TYPOGRAPHY & COLORS ──
+    host.append(&section_title("Typography & Colors"));
+    let g_type = group_box();
+
+    {
+        let lay_c = layout.clone();
+        let ctx_c = ctx.clone();
+        g_type.append(&font_row(
+            "Font Family",
+            "Typeface used for this widget",
+            &ctx.fonts,
+            &w.style.font_family,
+            move |fam| {
+                mutate_widget(&lay_c, wid, &ctx_c, "Widget font updated", |t| {
+                    t.style.font_family = fam;
+                });
+            },
+        ));
+    }
+    g_type.append(&row_sep());
+
+    {
+        let lay_c = layout.clone();
+        let ctx_c = ctx.clone();
+        g_type.append(&slider_row(
+            "Font Scale",
+            "Scale typography up or down for this widget",
+            70.0,
+            180.0,
+            5.0,
+            (w.style.font_scale * 100.0).round(),
+            "%",
+            move |v| {
+                mutate_widget(&lay_c, wid, &ctx_c, "Font scale updated", |t| {
+                    t.style.font_scale = (v / 100.0).clamp(0.7, 1.8);
+                });
+            },
+        ));
+    }
+    g_type.append(&row_sep());
+
+    // Alignment segmented row
+    let align_row = setting_row("Text Alignment", "Horizontal text alignment inside the widget");
+    let align_tray = GtkBox::new(Orientation::Horizontal, 2);
+    align_tray.add_css_class("seg-tray");
+    let aligns = [
+        ("Left", WidgetAlign::Left),
+        ("Center", WidgetAlign::Center),
+        ("Right", WidgetAlign::Right),
+    ];
+    let align_btns: Rc<RefCell<Vec<(WidgetAlign, Button)>>> = Rc::new(RefCell::new(Vec::new()));
+    for (lbl, al) in aligns {
+        let b = Button::with_label(lbl);
+        b.add_css_class("seg-btn");
+        if w.style.align == al {
+            b.add_css_class("active");
+        }
+        let lay_c = layout.clone();
+        let ctx_c = ctx.clone();
+        let ab_c = align_btns.clone();
+        b.connect_clicked(move |_| {
+            for (k, btn) in ab_c.borrow().iter() {
+                if *k == al {
+                    btn.add_css_class("active");
+                } else {
+                    btn.remove_css_class("active");
+                }
+            }
+            mutate_widget(&lay_c, wid, &ctx_c, "Alignment updated", |t| {
+                t.style.align = al;
+            });
+        });
+        align_btns.borrow_mut().push((al, b.clone()));
+        align_tray.append(&b);
+    }
+    align_row.append(&align_tray);
+    g_type.append(&align_row);
+    g_type.append(&row_sep());
+
+    {
+        let lay_c = layout.clone();
+        let ctx_c = ctx.clone();
+        g_type.append(&color_row(
+            "Text Color",
+            "Primary text ink color",
+            &w.style.text_color,
+            move |hex| {
+                mutate_widget(&lay_c, wid, &ctx_c, "Text color updated", |t| {
+                    t.style.text_color = hex;
+                });
+            },
+        ));
+    }
+    g_type.append(&row_sep());
+
+    // Accent override toggle + custom picker
+    let has_override = w.style.accent_override.is_some();
+    let accent_picker_wrap = GtkBox::new(Orientation::Vertical, 0);
+    accent_picker_wrap.set_visible(has_override);
+
+    let acc_mode_row = setting_row(
+        "Accent Source",
+        "Follow active wallpaper accent or pick a dedicated accent for this widget",
+    );
+    let acc_tray = GtkBox::new(Orientation::Horizontal, 2);
+    acc_tray.add_css_class("seg-tray");
+    let b_wp = Button::with_label("Wallpaper");
+    let b_cu = Button::with_label("Custom");
+    b_wp.add_css_class("seg-btn");
+    b_cu.add_css_class("seg-btn");
+    if has_override {
+        b_cu.add_css_class("active");
+    } else {
+        b_wp.add_css_class("active");
+    }
+
+    {
+        let b_wp1 = b_wp.clone();
+        let b_cu1 = b_cu.clone();
+        let wrap1 = accent_picker_wrap.clone();
+        let lay_c = layout.clone();
+        let ctx_c = ctx.clone();
+        b_wp.connect_clicked(move |_| {
+            b_wp1.add_css_class("active");
+            b_cu1.remove_css_class("active");
+            wrap1.set_visible(false);
+            mutate_widget(&lay_c, wid, &ctx_c, "Widget follows wallpaper accent", |t| {
+                t.style.accent_override = None;
+            });
+        });
+    }
+    {
+        let b_wp2 = b_wp.clone();
+        let b_cu2 = b_cu.clone();
+        let wrap2 = accent_picker_wrap.clone();
+        let lay_c = layout.clone();
+        let ctx_c = ctx.clone();
+        let fallback_hex = w
+            .style
+            .accent_override
+            .clone()
+            .unwrap_or_else(|| "#d97745".to_string());
+        b_cu.connect_clicked(move |_| {
+            b_cu2.add_css_class("active");
+            b_wp2.remove_css_class("active");
+            wrap2.set_visible(true);
+            let hex = fallback_hex.clone();
+            mutate_widget(&lay_c, wid, &ctx_c, "Custom widget accent enabled", |t| {
+                if t.style.accent_override.is_none() {
+                    t.style.accent_override = Some(hex);
+                }
+            });
+        });
+    }
+    acc_tray.append(&b_wp);
+    acc_tray.append(&b_cu);
+    acc_mode_row.append(&acc_tray);
+    g_type.append(&acc_mode_row);
+
+    accent_picker_wrap.append(&row_sep());
+    {
+        let lay_c = layout.clone();
+        let ctx_c = ctx.clone();
+        let cur_acc = w
+            .style
+            .accent_override
+            .as_deref()
+            .unwrap_or("#d97745");
+        accent_picker_wrap.append(&color_row(
+            "Custom Accent Color",
+            "Accent tone for headers, highlights, and meters in this widget",
+            cur_acc,
+            move |hex| {
+                mutate_widget(&lay_c, wid, &ctx_c, "Widget accent color updated", |t| {
+                    t.style.accent_override = Some(hex);
+                });
+            },
+        ));
+    }
+    g_type.append(&accent_picker_wrap);
+    host.append(&g_type);
+}
+
+// ── PAGE 6: DISPLAY ───────────────────────────────────────────────────────
 fn build_display_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -> GtkBox {
     let page = page_shell(
         "Display",
