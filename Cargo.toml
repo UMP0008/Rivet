@@ -11,6 +11,7 @@ members = [
     "crates/system-controls",
     "crates/wallpaper-switcher",
     "crates/lock-screen",
+    "crates/settings",
     "crates/shell",
 ]
 

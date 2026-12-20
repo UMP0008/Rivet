@@ -1,0 +1,13 @@
+[package]
+name = "rivet-settings"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[[bin]]
+name = "rivet-settings"
+path = "src/main.rs"
+
+[dependencies]
+gtk.workspace = true
+rivet-core.workspace = true
