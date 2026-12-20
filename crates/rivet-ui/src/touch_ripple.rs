@@ -13,7 +13,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
-const RIPPLE_DURATION_SECS: f64 = 0.34;
+const RIPPLE_DURATION_SECS: f64 = 0.28;
 const TRAIL_DISTANCE_PX: f64 = 38.0;
 
 #[derive(Debug, Clone)]
@@ -128,7 +128,7 @@ impl TouchRippleOverlay {
                 if t >= 1.0 {
                     continue;
                 }
-                let ease = 1.0 - (1.0 - t).powi(3);
+                let ease = 1.0 - (1.0 - t).powi(4);
                 let fade = (1.0 - t).powi(2);
                 let cx = r.x_norm * w;
                 let cy = r.y_norm * h;

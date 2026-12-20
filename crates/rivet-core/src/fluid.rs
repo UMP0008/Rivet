@@ -1,8 +1,8 @@
 use crate::config::AnimationMode;
 use std::f64::consts::{FRAC_PI_2, PI};
 
-const TIME_SCALE: f64 = 0.52;
-const REDUCED_DURATION_S: f64 = 0.14;
+const TIME_SCALE: f64 = 0.82;
+const REDUCED_DURATION_S: f64 = 0.12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnchorOrigin {
@@ -63,9 +63,12 @@ impl Spring {
     }
 
     fn step(&mut self, target: f64, stiffness: f64, damping: f64, dt: f64) {
-        let accel = stiffness * (target - self.pos) - damping * self.vel;
-        self.vel += accel * dt;
-        self.pos += self.vel * dt;
+        let sub_dt = dt * 0.25;
+        for _ in 0..4 {
+            let accel = stiffness * (target - self.pos) - damping * self.vel;
+            self.vel += accel * sub_dt;
+            self.pos += self.vel * sub_dt;
+        }
     }
 
     fn is_settled(&self, target: f64) -> bool {
@@ -203,7 +206,7 @@ impl FluidContour {
                 }
                 let coverage =
                     (self.width.pos / self.spec.target_w).min(self.height.pos / self.spec.target_h);
-                ((coverage - 0.72) / 0.28).clamp(0.0, 1.0)
+                ((coverage - 0.55) / 0.45).clamp(0.0, 1.0)
             }
             ContourMode::Closing => {
                 if self.active_anim == AnimationMode::Reduced {
@@ -211,7 +214,7 @@ impl FluidContour {
                 }
                 let coverage =
                     (self.width.pos / self.spec.target_w).min(self.height.pos / self.spec.target_h);
-                ((coverage - 0.72) / 0.28).clamp(0.0, 1.0)
+                ((coverage - 0.55) / 0.45).clamp(0.0, 1.0)
             }
         }
     }
@@ -264,35 +267,35 @@ impl FluidContour {
 
         match self.mode {
             ContourMode::Opening => {
-                let (tw, th, tr, kw, kh, damp) = if self.elapsed < 0.055 {
-                    (target_w * 0.65, target_h * 0.22, 120.0, 220.0, 130.0, 25.0)
-                } else if self.elapsed < 0.105 {
-                    (target_w * 0.88, target_h * 0.55, 90.0, 290.0, 220.0, 28.0)
+                let (tw, th, tr, kw, kh, damp) = if self.elapsed < 0.042 {
+                    (target_w * 0.70, target_h * 0.30, 110.0, 280.0, 190.0, 29.0)
+                } else if self.elapsed < 0.085 {
+                    (target_w * 0.92, target_h * 0.66, 76.0, 350.0, 290.0, 34.0)
                 } else {
-                    (target_w, target_h, target_r, 380.0, 340.0, 34.0)
+                    (target_w, target_h, target_r, 430.0, 390.0, 39.5)
                 };
 
                 let prev_vw = self.width.vel;
                 let prev_vh = self.height.vel;
                 self.width.step(tw, kw, damp, dt);
                 self.height.step(th, kh, damp, dt);
-                self.radius.step(tr, 290.0, 30.0, dt);
+                self.radius.step(tr, 340.0, 35.0, dt);
 
                 let accel_mag = ((self.width.vel - prev_vw).abs()
                     + (self.height.vel - prev_vh).abs())
-                    * 0.00025;
-                if self.elapsed >= 0.08 {
-                    self.wave_amp = (self.wave_amp + accel_mag).min(1.8);
+                    * 0.00018;
+                if self.elapsed >= 0.06 {
+                    self.wave_amp = (self.wave_amp + accel_mag).min(1.4);
                 }
-                self.wave_amp *= (-8.5 * dt).exp();
-                self.wave_phase += 11.0 * dt;
-                self.ripple_bias = (self.width.pos - target_w).clamp(-18.0, 18.0) * 0.02;
+                self.wave_amp *= (-11.0 * dt).exp();
+                self.wave_phase += 12.0 * dt;
+                self.ripple_bias = (self.width.pos - target_w).clamp(-14.0, 14.0) * 0.018;
 
-                if self.elapsed > 0.22
+                if self.elapsed > 0.18
                     && self.width.is_settled(target_w)
                     && self.height.is_settled(target_h)
                     && self.radius.is_settled(target_r)
-                    && self.wave_amp < 0.25
+                    && self.wave_amp < 0.22
                 {
                     self.width = Spring::new(target_w);
                     self.height = Spring::new(target_h);
@@ -308,12 +311,12 @@ impl FluidContour {
             ContourMode::Closing => {
                 // Exact staged mirror of Opening: pull back fluidly into the screen corner
                 // without cutting off mid-flight.
-                let (tw, th, tr, kw, kh, damp) = if self.elapsed < 0.055 {
-                    (target_w * 0.88, target_h * 0.55, 90.0, 290.0, 220.0, 28.0)
-                } else if self.elapsed < 0.11 {
-                    (target_w * 0.65, target_h * 0.22, 120.0, 220.0, 130.0, 25.0)
+                let (tw, th, tr, kw, kh, damp) = if self.elapsed < 0.042 {
+                    (target_w * 0.90, target_h * 0.60, 82.0, 350.0, 290.0, 34.0)
+                } else if self.elapsed < 0.085 {
+                    (target_w * 0.65, target_h * 0.26, 115.0, 280.0, 190.0, 29.0)
                 } else {
-                    (0.0, 0.0, 140.0, 340.0, 320.0, 32.0)
+                    (0.0, 0.0, 140.0, 410.0, 380.0, 38.0)
                 };
 
                 let prev_vw = self.width.vel;

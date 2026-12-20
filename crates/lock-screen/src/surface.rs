@@ -127,27 +127,30 @@ impl LockAnim {
 
         // 1. Entrance fade & glide
         if !self.unlocking && self.open_t < 1.0 {
-            self.open_t = (self.open_t + dt / 0.34).min(1.0);
+            self.open_t = (self.open_t + dt / 0.24).min(1.0);
             active = true;
         }
 
         // 2. Unlock exit transition
         if self.unlocking {
-            self.unlock_t = (self.unlock_t + dt / 0.20).min(1.0);
+            self.unlock_t = (self.unlock_t + dt / 0.16).min(1.0);
             active = true;
         }
 
-        // 3. Password capsule spring morph (`0.0` <-> `1.0`)
+        // 3. Password capsule spring morph (`0.0` <-> `1.0`) — 4-substepped for silky 60/120Hz
         let target_auth = if model.auth_phase == AuthPhase::Ambient {
             0.0
         } else {
             1.0
         };
-        let stiffness = 260.0;
-        let damping = 26.0;
-        let accel = stiffness * (target_auth - self.auth_t) - damping * self.auth_vel;
-        self.auth_vel += accel * dt;
-        self.auth_t = (self.auth_t + self.auth_vel * dt).clamp(0.0, 1.08);
+        let stiffness = 320.0;
+        let damping = 33.5;
+        let sub_dt = dt * 0.25;
+        for _ in 0..4 {
+            let accel = stiffness * (target_auth - self.auth_t) - damping * self.auth_vel;
+            self.auth_vel += accel * sub_dt;
+            self.auth_t = (self.auth_t + self.auth_vel * sub_dt).clamp(0.0, 1.04);
+        }
         if (target_auth - self.auth_t).abs() > 0.002 || self.auth_vel.abs() > 0.005 {
             active = true;
         } else {

@@ -2,7 +2,7 @@ use crate::model::DockModel;
 use rivet_core::config::AnimationMode;
 use std::collections::HashMap;
 
-const TIME_SCALE: f64 = 0.68;
+const TIME_SCALE: f64 = 0.85;
 pub const ACTIVE_ICON_SIZE: f64 = 44.0;
 pub const FLANK_ICON_SIZE: f64 = 32.0;
 pub const ICON_GAP: f64 = 12.0;
@@ -28,9 +28,12 @@ impl Spring {
     }
 
     fn step(&mut self, target: f64, stiffness: f64, damping: f64, dt: f64) {
-        let accel = stiffness * (target - self.pos) - damping * self.vel;
-        self.vel += accel * dt;
-        self.pos += self.vel * dt;
+        let sub_dt = dt * 0.25;
+        for _ in 0..4 {
+            let accel = stiffness * (target - self.pos) - damping * self.vel;
+            self.vel += accel * sub_dt;
+            self.pos += self.vel * sub_dt;
+        }
     }
 
     fn is_settled(&self, target: f64) -> bool {
@@ -213,25 +216,25 @@ impl DockPhysics {
         }
 
         // Smooth symmetric spring open/close welded to the bottom screen bezel.
-        self.dock_w.step(target_w, 175.0, 23.5, dt);
-        self.dock_h.step(target_h, 175.0, 23.5, dt);
+        self.dock_w.step(target_w, 260.0, 30.5, dt);
+        self.dock_h.step(target_h, 265.0, 31.0, dt);
         self.dock_alpha = if active {
             1.0
         } else {
             (self.dock_h.pos / 3.0).clamp(0.0, 1.0)
         };
-        self.accent_r.step(tr, 90.0, 18.0, dt);
-        self.accent_g.step(tg, 90.0, 18.0, dt);
-        self.accent_b.step(tb, 90.0, 18.0, dt);
-        self.preview_alpha = move_toward(self.preview_alpha, target_preview, raw_dt * 6.5);
-        self.picker_alpha = move_toward(self.picker_alpha, target_picker, raw_dt * 6.5);
+        self.accent_r.step(tr, 120.0, 21.0, dt);
+        self.accent_g.step(tg, 120.0, 21.0, dt);
+        self.accent_b.step(tb, 120.0, 21.0, dt);
+        self.preview_alpha = move_toward(self.preview_alpha, target_preview, raw_dt * 10.0);
+        self.picker_alpha = move_toward(self.picker_alpha, target_picker, raw_dt * 10.0);
 
         let mut icons_moving = false;
         let mut icons = Vec::with_capacity(targets.len());
         for (key, tx, tsize, is_active) in targets {
             if let Some(a) = self.icon_anims.get_mut(&key) {
-                a.cx.step(tx, 195.0, 24.5, dt);
-                a.size.step(tsize, 195.0, 24.5, dt);
+                a.cx.step(tx, 290.0, 32.0, dt);
+                a.size.step(tsize, 290.0, 32.0, dt);
                 if !a.cx.is_settled(tx) || !a.size.is_settled(tsize) {
                     icons_moving = true;
                 }

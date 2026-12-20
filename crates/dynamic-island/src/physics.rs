@@ -3,7 +3,7 @@ use rivet_core::config::AnimationMode;
 use rivet_services::audio_viz::VIZ_BANDS;
 use rivet_services::osd::OsdKind;
 
-const TIME_SCALE: f64 = 0.65;
+const TIME_SCALE: f64 = 0.85;
 pub const DOT_DIAMETER: f64 = 24.0;
 pub const NOTIF_CARD_W: f64 = 360.0;
 pub const NOTIF_CARD_H: f64 = 64.0;
@@ -26,9 +26,12 @@ impl Spring {
     }
 
     fn step(&mut self, target: f64, stiffness: f64, damping: f64, dt: f64) {
-        let accel = stiffness * (target - self.pos) - damping * self.vel;
-        self.vel += accel * dt;
-        self.pos += self.vel * dt;
+        let sub_dt = dt * 0.25;
+        for _ in 0..4 {
+            let accel = stiffness * (target - self.pos) - damping * self.vel;
+            self.vel += accel * sub_dt;
+            self.pos += self.vel * sub_dt;
+        }
     }
 
     fn is_settled(&self, target: f64) -> bool {
@@ -290,20 +293,20 @@ impl IslandPhysics {
 
         // Smooth organic notch springs anchored dead-center at y = 0.
         // Closing mirrors opening symmetrically (full opaque black until retracted into bezel).
-        self.notch_w.step(target_w, 165.0, 22.5, dt);
-        self.notch_h.step(target_h, 170.0, 23.0, dt);
+        self.notch_w.step(target_w, 255.0, 30.2, dt);
+        self.notch_h.step(target_h, 265.0, 30.8, dt);
         self.notch_alpha = if active {
             1.0
         } else {
             (self.notch_h.pos / 3.0).clamp(0.0, 1.0)
         };
-        self.media_expand.step(target_media_expand, 180.0, 24.0, dt);
-        self.peek_expand.step(target_peek_expand, 180.0, 24.0, dt);
-        self.ws_presence.step(target_ws, 185.0, 24.5, dt);
-        self.charge_presence.step(target_charge_pres, 185.0, 24.5, dt);
-        self.osd_presence.step(target_osd_pres, 185.0, 24.5, dt);
-        self.charge_fill.step(target_charge, 72.0, 15.0, dt);
-        self.osd_fill.step(target_osd, 210.0, 24.0, dt);
+        self.media_expand.step(target_media_expand, 270.0, 31.2, dt);
+        self.peek_expand.step(target_peek_expand, 270.0, 31.2, dt);
+        self.ws_presence.step(target_ws, 280.0, 31.8, dt);
+        self.charge_presence.step(target_charge_pres, 280.0, 31.8, dt);
+        self.osd_presence.step(target_osd_pres, 285.0, 32.0, dt);
+        self.charge_fill.step(target_charge, 110.0, 19.5, dt);
+        self.osd_fill.step(target_osd, 300.0, 32.5, dt);
 
         let shake_x = if let Some(t) = self.shake_time {
             let next_t = t + raw_dt;
