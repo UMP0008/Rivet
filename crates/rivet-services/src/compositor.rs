@@ -114,6 +114,8 @@ struct RawClient {
     focus_history_id: i32,
     #[serde(default)]
     floating: bool,
+    #[serde(default)]
+    fullscreen: i32,
 }
 
 pub fn parse_hyprland_clients_json(raw: &str) -> Vec<WindowInfo> {
@@ -260,6 +262,45 @@ impl HyprlandBackend {
         self.focus_window(address).await;
     }
 
+    async fn query_raw_clients(&self) -> Vec<RawClient> {
+        self.send_cmd("j/clients")
+            .await
+            .and_then(|raw| serde_json::from_str::<Vec<RawClient>>(&raw).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|c| c.mapped && !c.class.trim().is_empty())
+            .collect()
+    }
+
+    async fn query_active_window_address(&self) -> Option<String> {
+        #[derive(serde::Deserialize)]
+        struct ActiveAddr {
+            #[serde(default)]
+            address: String,
+        }
+        self.send_cmd("j/activewindow")
+            .await
+            .and_then(|raw| serde_json::from_str::<ActiveAddr>(&raw).ok())
+            .map(|a| a.address)
+            .filter(|a| !a.is_empty())
+    }
+
+    async fn unmaximize_window(&self, address: &str) {
+        self.focus_window(address).await;
+        let _ = self
+            .send_cmd("dispatch hl.dsp.window.fullscreen_state({ internal = 0, client = 0 })")
+            .await;
+    }
+
+    async fn unmaximize_workspace(&self, workspace_id: i32) {
+        let clients = self.query_raw_clients().await;
+        for c in clients {
+            if c.workspace.id == workspace_id && c.fullscreen != 0 {
+                self.unmaximize_window(&c.address).await;
+            }
+        }
+    }
+
     pub async fn query_active_window_floating(&self) -> bool {
         #[derive(serde::Deserialize)]
         struct ActiveWin {
@@ -273,6 +314,17 @@ impl HyprlandBackend {
     }
 
     pub async fn toggle_active_floating(&self) {
+        let active_addr = self.query_active_window_address().await;
+        let active_ws = self.query_active_workspace_id().await;
+        let was_floating = self.query_active_window_floating().await;
+        if was_floating {
+            // Unmaximize any covering window on this workspace so Hyprland dwindle
+            // immediately arranges all tiled windows side-by-side.
+            self.unmaximize_workspace(active_ws).await;
+            if let Some(ref addr) = active_addr {
+                self.focus_window(addr).await;
+            }
+        }
         let _ = self
             .send_cmd(r#"dispatch hl.dsp.window.float({ action = "toggle" })"#)
             .await;
@@ -304,10 +356,18 @@ impl HyprlandBackend {
     }
 
     pub async fn toggle_window_floating(&self, address: &str) {
-        let cmd = format!(
-            r#"dispatch hl.dsp.window.float({{ action = "toggle", window = "address:{address}" }})"#
-        );
-        let _ = self.send_cmd(&cmd).await;
+        let clients = self.query_raw_clients().await;
+        if let Some(target) = clients.iter().find(|c| c.address == address) {
+            if target.floating {
+                self.unmaximize_workspace(target.workspace.id).await;
+            } else if target.fullscreen != 0 {
+                self.unmaximize_window(address).await;
+            }
+        }
+        self.focus_window(address).await;
+        let _ = self
+            .send_cmd(r#"dispatch hl.dsp.window.float({ action = "toggle" })"#)
+            .await;
     }
 
     /// Sends a universal "Go Back" (`Alt + Left`) shortcut to the active window.
@@ -318,25 +378,56 @@ impl HyprlandBackend {
     }
 
     /// Toggles tiling across all mapped windows on the active workspace:
-    /// if any window is floating, tiles all floating windows; otherwise floats all tiled windows.
+    /// if any window is floating or maximized, exits maximize and tiles all windows
+    /// so Hyprland's dwindle layout arranges them cleanly side-by-side;
+    /// otherwise floats all tiled windows on the workspace.
     pub async fn toggle_workspace_tiling(&self) -> bool {
         let active_ws = self.query_active_workspace_id().await;
-        let clients: Vec<WindowInfo> = self
-            .query_clients()
+        let orig_focus = self.query_active_window_address().await;
+        let clients: Vec<RawClient> = self
+            .query_raw_clients()
             .await
             .into_iter()
-            .filter(|w| w.workspace_id == active_ws)
+            .filter(|w| w.workspace.id == active_ws)
             .collect();
         if clients.is_empty() {
             return false;
         }
         let any_floating = clients.iter().any(|w| w.floating);
-        for w in &clients {
-            if any_floating == w.floating {
-                self.toggle_window_floating(&w.address).await;
+        let any_fullscreen = clients.iter().any(|w| w.fullscreen != 0);
+
+        if any_floating || any_fullscreen {
+            // Switch entire workspace into clean side-by-side tiled layout
+            for w in &clients {
+                if w.fullscreen != 0 {
+                    self.unmaximize_window(&w.address).await;
+                }
             }
+            for w in &clients {
+                if w.floating {
+                    self.focus_window(&w.address).await;
+                    let _ = self
+                        .send_cmd(r#"dispatch hl.dsp.window.float({ action = "toggle" })"#)
+                        .await;
+                }
+            }
+            if let Some(ref addr) = orig_focus {
+                self.focus_window(addr).await;
+            }
+            false
+        } else {
+            // All windows are already tiled & unmaximized -> float all
+            for w in &clients {
+                self.focus_window(&w.address).await;
+                let _ = self
+                    .send_cmd(r#"dispatch hl.dsp.window.float({ action = "toggle" })"#)
+                    .await;
+            }
+            if let Some(ref addr) = orig_focus {
+                self.focus_window(addr).await;
+            }
+            true
         }
-        !any_floating
     }
 
     pub fn spawn_event_stream(&self, tx: mpsc::Sender<CompositorEvent>) {
