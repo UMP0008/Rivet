@@ -267,6 +267,57 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 shell.lock_screen.lock();
                 IpcResponse::Ok
             }
+            IpcRequest::SetWallpaper { path } => {
+                let p = std::path::Path::new(&path);
+                if !p.is_file() {
+                    return IpcResponse::Error {
+                        message: format!("wallpaper file not found: {path}"),
+                    };
+                }
+                rivet_services::wallpaper::apply_wallpaper(p);
+
+                let accent_rgb = gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(p, 96, 96, true)
+                    .ok()
+                    .and_then(|pb| {
+                        let ch = pb.n_channels() as usize;
+                        let pixels = unsafe { pb.pixels() };
+                        rivet_services::wallpaper::extract_palette_from_rgb(pixels, ch, 1)
+                            .into_iter()
+                            .next()
+                    });
+
+                if let Some(rgb) = accent_rgb {
+                    install_accent_css(Some(rgb));
+                    shell.dynamic_island.set_accent_rgb(rgb);
+                    shell.overview.set_accent_rgb(rgb);
+                    shell.system_controls.set_accent_rgb(rgb);
+                    shell.lock_screen.set_accent_rgb(rgb);
+                    shell.touch_ripple.set_accent_rgb(rgb);
+                }
+                shell
+                    .lock_screen
+                    .set_wallpaper(Some(std::path::PathBuf::from(&path)));
+
+                let mut saved = ThemeState::load();
+                saved.active_wallpaper = Some(path.clone());
+                if let Some(rgb) = accent_rgb {
+                    saved.accent_rgb = Some(rgb);
+                }
+                let _ = saved.save();
+
+                let label = p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Custom Wallpaper")
+                    .to_string();
+                shell.dynamic_island.on_notification(
+                    "Rivet".into(),
+                    "rivet".into(),
+                    "Wallpaper Updated".into(),
+                    label,
+                );
+                IpcResponse::Ok
+            }
             IpcRequest::ToggleRegion(other) | IpcRequest::OpenRegion(other) => IpcResponse::Error {
                 message: format!("region {other:?} is not toggleable via IPC"),
             },
@@ -342,6 +393,11 @@ fn start_background_services(
                             });
                         }
                         TouchSignal::Gesture(gesture) => match gesture {
+                            TouchGesture::TwoFingerRight => {
+                                if let Some(ref h) = hypr_touch {
+                                    h.send_back_shortcut().await;
+                                }
+                            }
                             TouchGesture::ThreeFingerLeft => {
                                 if let Some(ref h) = hypr_touch {
                                     h.switch_workspace_relative(1).await;

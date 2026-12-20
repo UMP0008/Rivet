@@ -42,6 +42,9 @@ pub enum IpcRequest {
     WindowToggleTile,
     WorkspaceToggleTile,
     LockScreen,
+    SetWallpaper {
+        path: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

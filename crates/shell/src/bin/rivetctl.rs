@@ -76,8 +76,11 @@ pub fn parse_cli_args(args: &[&str]) -> Result<IpcRequest, String> {
         ["window", "toggle-tile"] => Ok(IpcRequest::WindowToggleTile),
         ["workspace", "toggle-tile"] => Ok(IpcRequest::WorkspaceToggleTile),
         ["lock"] => Ok(IpcRequest::LockScreen),
+        ["wallpaper", "set", path] => Ok(IpcRequest::SetWallpaper {
+            path: (*path).into(),
+        }),
         _ => Err(
-            "usage: rivetctl <ping|status|close-all|reload|lock|toggle <region>|open <region>|close <region>|notify <summary> [body]|island <charge <pct>|workspace <id> [name]|media <title> <artist>|clear>>"
+            "usage: rivetctl <ping|status|close-all|reload|lock|wallpaper set <path>|toggle <region>|open <region>|close <region>|notify <summary> [body]|island <charge <pct>|workspace <id> [name]|media <title> <artist>|clear>>"
                 .into(),
         ),
     }
@@ -108,6 +111,7 @@ async fn send_with_autostart(path: &Path, req: &IpcRequest) -> Result<IpcRespons
         req,
         IpcRequest::ToggleRegion(_)
             | IpcRequest::OpenRegion(_)
+            | IpcRequest::SetWallpaper { .. }
             | IpcRequest::Notify { .. }
             | IpcRequest::IslandWorkspace { .. }
             | IpcRequest::IslandCharge { .. }
