@@ -51,12 +51,11 @@ pub fn spawn_tablet_monitor(tx: mpsc::UnboundedSender<TabletEvent>) {
                 hw_tablet.load(Ordering::Relaxed)
             } else {
                 let raw = read_calibrated_degrees(&sensor, last_tablet).unwrap_or(last_deg);
-                if last_tablet { raw > 170 } else { raw > 180 }
+                if last_tablet { raw > 165 } else { raw > 185 }
             };
 
             if tablet_mode != last_tablet {
                 last_tablet = tablet_mode;
-                set_builtin_inputs_enabled(!tablet_mode).await;
                 if tx.send(TabletEvent::TabletModeChanged(tablet_mode)).is_err() {
                     break;
                 }
@@ -101,9 +100,10 @@ fn spawn_sw_tablet_watcher(
         return false;
     };
 
-    // Query initial hardware SW_TABLET_MODE state via EVIOCGSW(1)
-    let initial = query_sw_tablet_state(file.as_raw_fd()).unwrap_or(false);
-    hw_tablet.store(initial, Ordering::Relaxed);
+    // Always start in Laptop Mode on launch so a stale/inverted intel-vbtn SW bit
+    // can never trap the user in Tablet Mode on startup; only react to real transitions.
+    hw_tablet.store(false, Ordering::Relaxed);
+    let _ = query_sw_tablet_state(file.as_raw_fd());
 
     std::thread::spawn(move || {
         // Linux `struct input_event` on 64-bit is 24 bytes:

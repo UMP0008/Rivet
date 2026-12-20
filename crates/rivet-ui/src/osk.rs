@@ -49,6 +49,7 @@ window.rivet-osk {
 pub struct OnScreenKeyboard {
     window: ApplicationWindow,
     tablet_mode: Rc<Cell<bool>>,
+    dismissed: Rc<Cell<bool>>,
 }
 
 impl OnScreenKeyboard {
@@ -81,6 +82,8 @@ impl OnScreenKeyboard {
         window.set_exclusive_zone(230);
 
         let shifted = Rc::new(Cell::new(false));
+        let tablet_mode = Rc::new(Cell::new(false));
+        let dismissed = Rc::new(Cell::new(false));
         let root = GtkBox::new(Orientation::Vertical, 6);
         root.add_css_class("osk-wrap");
 
@@ -89,7 +92,7 @@ impl OnScreenKeyboard {
             &["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"],
             &["a", "s", "d", "f", "g", "h", "j", "k", "l", "Enter"],
             &["Shift", "z", "x", "c", "v", "b", "n", "m", ",", ".", "?"],
-            &["Esc", "Tab", "Space", "Left", "Right", "Hide"],
+            &["Esc", "Tab", "Space", "Left", "Right", "Exit Tab", "Hide"],
         ];
 
         for row_keys in rows {
@@ -100,14 +103,27 @@ impl OnScreenKeyboard {
                 btn.add_css_class("osk-key");
                 btn.set_hexpand(true);
                 if matches!(key, "Space") {
-                    btn.set_width_request(280);
-                } else if matches!(key, "Shift" | "Enter" | "Bksp" | "Hide" | "Esc" | "Tab" | "Left" | "Right") {
+                    btn.set_width_request(240);
+                } else if matches!(
+                    key,
+                    "Shift" | "Enter" | "Bksp" | "Hide" | "Exit Tab" | "Esc" | "Tab" | "Left" | "Right"
+                ) {
                     btn.add_css_class("mod");
                 }
                 let sh = shifted.clone();
                 let win_c = window.clone();
+                let tm_c = tablet_mode.clone();
+                let dm_c = dismissed.clone();
                 btn.connect_clicked(move |b| match key {
-                    "Hide" => win_c.set_visible(false),
+                    "Hide" => {
+                        dm_c.set(true);
+                        win_c.set_visible(false);
+                    }
+                    "Exit Tab" => {
+                        tm_c.set(false);
+                        dm_c.set(true);
+                        win_c.set_visible(false);
+                    }
                     "Shift" => {
                         let next = !sh.get();
                         sh.set(next);
@@ -144,13 +160,15 @@ impl OnScreenKeyboard {
 
         Self {
             window,
-            tablet_mode: Rc::new(Cell::new(false)),
+            tablet_mode,
+            dismissed,
         }
     }
 
     pub fn set_tablet_mode(&self, active: bool) {
         self.tablet_mode.set(active);
         if active {
+            self.dismissed.set(false);
             self.window.present();
         } else {
             self.window.set_visible(false);
@@ -162,7 +180,7 @@ impl OnScreenKeyboard {
     }
 
     pub fn show_if_tablet_mode(&self) {
-        if self.tablet_mode.get() && !self.window.is_visible() {
+        if self.tablet_mode.get() && !self.dismissed.get() && !self.window.is_visible() {
             self.window.present();
         }
     }
