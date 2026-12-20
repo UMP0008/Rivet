@@ -1007,7 +1007,6 @@ fn main() -> glib::ExitCode {
         let wallpaper_for_ctrl = wallpaper_switcher.clone();
         let lock_for_ctrl = lock_screen.clone();
         let island_for_power = dynamic_island.clone();
-        let ctrl_for_lock = system_controls.clone();
         let ctrl_tx_for_ctrl = ctrl_cmd_tx.clone();
         system_controls.set_command_handler(move |cmd| {
             if matches!(cmd, SystemControlCommand::OpenWallpapers) {
@@ -1015,12 +1014,12 @@ fn main() -> glib::ExitCode {
                 return;
             }
             if matches!(cmd, SystemControlCommand::OpenPowerMenu) {
-                ctrl_for_lock.close();
+                // `SystemControlsSurface` sets `should_close = true` and closes itself right
+                // after dropping its `RefCell` borrow, so never call `close()` re-entrantly here.
                 island_for_power.open_power_menu();
                 return;
             }
             if matches!(cmd, SystemControlCommand::Power(PowerAction::Lock)) {
-                ctrl_for_lock.close();
                 lock_for_ctrl.lock();
                 return;
             }
