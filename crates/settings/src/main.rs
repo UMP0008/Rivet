@@ -4,8 +4,8 @@ use gtk::gdk;
 use gtk::prelude::*;
 use gtk::{
     Align, Application, ApplicationWindow, Box as GtkBox, Button, ColorButton, CssProvider,
-    DropDown, Entry, Image, Label, Orientation, ProgressBar, Scale, ScrolledWindow, Separator,
-    Stack, StackTransitionType, StringList, Switch,
+    DrawingArea, DropDown, Entry, EventControllerKey, GestureClick, Image, Label, Orientation,
+    ProgressBar, Scale, ScrolledWindow, Separator, Stack, StackTransitionType, StringList, Switch,
 };
 use rivet_core::config::{AnimationMode, RivetConfig, parse_hex_rgb};
 use rivet_core::state::{ClockStyle, ThemeState};
@@ -35,6 +35,7 @@ fn main() {
 
 #[derive(Clone)]
 struct AppCtx {
+    app: Application,
     cfg: Rc<RefCell<RivetConfig>>,
     status: Label,
     fonts: Rc<Vec<String>>,
@@ -234,6 +235,7 @@ fn build_ui(app: &Application) {
     status_lbl.add_css_class("sidebar-footer-status");
 
     let ctx = AppCtx {
+        app: app.clone(),
         cfg: cfg.clone(),
         status: status_lbl.clone(),
         fonts: fonts.clone(),
@@ -1511,7 +1513,248 @@ fn build_input_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -> Gtk
         },
     ));
     page.append(&g2);
+
+    // Touchscreen & Hinge Calibration Module
+    page.append(&section_title("Touchscreen & Hinge Calibration"));
+    let g3 = group_box();
+
+    let cal_desc = format!(
+        "Current offset: X {:+.1}px, Y {:+.1}px · 4-point crosshair wizard",
+        ctx.cfg.borrow().input.touch_offset_x,
+        ctx.cfg.borrow().input.touch_offset_y
+    );
+    let cal_row = setting_row("Interactive Touchscreen Calibration", &cal_desc);
+    let cal_btn = Button::with_label("Calibrate Touchscreen");
+    cal_btn.add_css_class("action-btn");
+    cal_btn.add_css_class("primary");
+    let ctx_cal = ctx.clone();
+    cal_btn.connect_clicked(move |_| {
+        launch_touchscreen_calibration(&ctx_cal);
+    });
+    cal_row.append(&cal_btn);
+    g3.append(&cal_row);
+    g3.append(&row_sep());
+
+    let tr_row = setting_row(
+        "Touchscreen Orientation",
+        "Rotate touch input matrix to match display orientation",
+    );
+    let tr_tray = GtkBox::new(Orientation::Horizontal, 2);
+    tr_tray.add_css_class("seg-tray");
+    let cur_tr_rot = ctx.cfg.borrow().input.touch_transform;
+    let tr_btns: Rc<RefCell<Vec<(u8, Button)>>> = Rc::new(RefCell::new(Vec::new()));
+    for (label, rot) in [("0°", 0u8), ("90°", 1), ("180°", 2), ("270°", 3)] {
+        let b = Button::with_label(label);
+        b.add_css_class("seg-btn");
+        if cur_tr_rot == rot {
+            b.add_css_class("active");
+        }
+        let tb = tr_btns.clone();
+        let ctx_rot = ctx.clone();
+        b.connect_clicked(move |_| {
+            ctx_rot.cfg.borrow_mut().input.touch_transform = rot;
+            hypr::apply_touch_transform(rot);
+            for (k, btn) in tb.borrow().iter() {
+                if *k == rot {
+                    btn.add_css_class("active");
+                } else {
+                    btn.remove_css_class("active");
+                }
+            }
+            ctx_rot.save_and_reload(&format!("Touch rotation: {label}"));
+        });
+        tr_btns.borrow_mut().push((rot, b.clone()));
+        tr_tray.append(&b);
+    }
+    tr_row.append(&tr_tray);
+    g3.append(&tr_row);
+    g3.append(&row_sep());
+
+    let cur_ox = ctx.cfg.borrow().input.touch_offset_x;
+    let ctx_ox = ctx.clone();
+    g3.append(&slider_row(
+        "Touch Fine Offset X",
+        "Horizontal touch point adjustment",
+        -30.0,
+        30.0,
+        1.0,
+        cur_ox,
+        "px",
+        move |v| {
+            ctx_ox.cfg.borrow_mut().input.touch_offset_x = v;
+            ctx_ox.save_and_reload("Touch X offset saved");
+        },
+    ));
+    g3.append(&row_sep());
+
+    let cur_oy = ctx.cfg.borrow().input.touch_offset_y;
+    let ctx_oy = ctx.clone();
+    g3.append(&slider_row(
+        "Touch Fine Offset Y",
+        "Vertical touch point adjustment",
+        -30.0,
+        30.0,
+        1.0,
+        cur_oy,
+        "px",
+        move |v| {
+            ctx_oy.cfg.borrow_mut().input.touch_offset_y = v;
+            ctx_oy.save_and_reload("Touch Y offset saved");
+        },
+    ));
+    g3.append(&row_sep());
+
+    let hinge_row = setting_row(
+        "360° Hinge Angle Calibration",
+        "Place lid upright at 90° and click to zero the hinge sensor",
+    );
+    let hinge_btn = Button::with_label("Set Current as 90°");
+    hinge_btn.add_css_class("action-btn");
+    let ctx_hg = ctx.clone();
+    hinge_btn.connect_clicked(move |_| {
+        if let Some(raw) = hypr::read_live_hinge_raw_deg() {
+            let offset = (90.0 - raw).clamp(-25.0, 25.0);
+            ctx_hg.cfg.borrow_mut().input.hinge_offset_deg = offset;
+            ctx_hg.save_and_reload(&format!("Hinge zeroed ({offset:+.1}°)"));
+        } else {
+            ctx_hg.set_status("No hinge accelerometer detected");
+        }
+    });
+    hinge_row.append(&hinge_btn);
+    g3.append(&hinge_row);
+
+    page.append(&g3);
     page
+}
+
+/// Fullscreen 4-corner interactive AMOLED touchscreen calibration wizard.
+fn launch_touchscreen_calibration(ctx: &AppCtx) {
+    let win = ApplicationWindow::builder()
+        .application(&ctx.app)
+        .title("Rivet · Touchscreen Calibration")
+        .decorated(false)
+        .fullscreened(true)
+        .build();
+
+    let area = DrawingArea::new();
+    area.set_hexpand(true);
+    area.set_vexpand(true);
+    win.set_child(Some(&area));
+
+    let targets: Rc<[(f64, f64); 4]> = Rc::new([
+        (0.12, 0.12),
+        (0.88, 0.12),
+        (0.88, 0.88),
+        (0.12, 0.88),
+    ]);
+    let step: Rc<RefCell<usize>> = Rc::new(RefCell::new(0));
+    let deltas: Rc<RefCell<Vec<(f64, f64)>>> = Rc::new(RefCell::new(Vec::new()));
+
+    let step_draw = step.clone();
+    let targets_draw = targets.clone();
+    area.set_draw_func(move |_, cr, w, h| {
+        let wf = w as f64;
+        let hf = h as f64;
+        cr.set_source_rgb(0.0, 0.0, 0.0);
+        let _ = cr.paint();
+
+        let idx = *step_draw.borrow();
+        let Some(&(tx, ty)) = targets_draw.get(idx) else {
+            return;
+        };
+        let cx = tx * wf;
+        let cy = ty * hf;
+
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.22);
+        cr.set_line_width(1.5);
+        cr.arc(cx, cy, 26.0, 0.0, std::f64::consts::TAU);
+        let _ = cr.stroke();
+
+        cr.set_source_rgba(0.95, 0.96, 1.0, 0.95);
+        cr.set_line_width(2.0);
+        cr.move_to(cx - 18.0, cy);
+        cr.line_to(cx + 18.0, cy);
+        cr.move_to(cx, cy - 18.0);
+        cr.line_to(cx, cy + 18.0);
+        let _ = cr.stroke();
+
+        cr.set_source_rgba(0.85, 0.47, 0.27, 1.0);
+        cr.arc(cx, cy, 4.5, 0.0, std::f64::consts::TAU);
+        let _ = cr.fill();
+
+        cr.set_source_rgba(0.90, 0.92, 0.96, 0.92);
+        cr.select_font_face(
+            "Inter",
+            gtk::cairo::FontSlant::Normal,
+            gtk::cairo::FontWeight::Bold,
+        );
+        cr.set_font_size(20.0);
+        let msg = format!("Touchscreen Calibration · Tap Target {} of 4", idx + 1);
+        if let Ok(ext) = cr.text_extents(&msg) {
+            cr.move_to((wf - ext.width()) * 0.5, hf * 0.49);
+            let _ = cr.show_text(&msg);
+        }
+        cr.set_source_rgba(0.62, 0.64, 0.72, 0.85);
+        cr.select_font_face(
+            "Inter",
+            gtk::cairo::FontSlant::Normal,
+            gtk::cairo::FontWeight::Normal,
+        );
+        cr.set_font_size(14.0);
+        let sub = "Press Esc at any time to cancel";
+        if let Ok(ext) = cr.text_extents(sub) {
+            cr.move_to((wf - ext.width()) * 0.5, hf * 0.53);
+            let _ = cr.show_text(sub);
+        }
+    });
+
+    let click = GestureClick::new();
+    let area_c = area.clone();
+    let win_c = win.clone();
+    let step_c = step.clone();
+    let deltas_c = deltas.clone();
+    let targets_c = targets.clone();
+    let ctx_c = ctx.clone();
+    click.connect_pressed(move |_, _, x, y| {
+        let wf = area_c.width().max(1) as f64;
+        let hf = area_c.height().max(1) as f64;
+        let mut s = step_c.borrow_mut();
+        if let Some(&(tx, ty)) = targets_c.get(*s) {
+            deltas_c.borrow_mut().push((tx * wf - x, ty * hf - y));
+            *s += 1;
+            if *s >= targets_c.len() {
+                let list = deltas_c.borrow();
+                let n = list.len().max(1) as f64;
+                let mean_x: f64 = list.iter().map(|(dx, _)| *dx).sum::<f64>() / n;
+                let mean_y: f64 = list.iter().map(|(_, dy)| *dy).sum::<f64>() / n;
+                let rms = (list.iter().map(|(dx, dy)| dx * dx + dy * dy).sum::<f64>() / n).sqrt();
+                {
+                    let mut cfg = ctx_c.cfg.borrow_mut();
+                    cfg.input.touch_offset_x = mean_x.clamp(-40.0, 40.0);
+                    cfg.input.touch_offset_y = mean_y.clamp(-40.0, 40.0);
+                }
+                ctx_c.save_and_reload(&format!(
+                    "Calibrated: X {mean_x:+.1}px, Y {mean_y:+.1}px (±{rms:.1}px)"
+                ));
+                win_c.close();
+                return;
+            }
+            area_c.queue_draw();
+        }
+    });
+    area.add_controller(click);
+
+    let key = EventControllerKey::new();
+    let win_k = win.clone();
+    key.connect_key_pressed(move |_, k, _, _| {
+        if k == gdk::Key::Escape {
+            win_k.close();
+            return gtk::glib::Propagation::Stop;
+        }
+        gtk::glib::Propagation::Proceed
+    });
+    win.add_controller(key);
+    win.present();
 }
 
 // ── PAGE 7: KEYBOARD ──────────────────────────────────────────────────────

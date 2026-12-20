@@ -1138,13 +1138,13 @@ fn cursor_for_hit(hit: Option<HitTarget>, edit_mode: bool) -> Option<&'static st
 }
 
 fn compute_panel_height(model: &ControlsModel) -> f64 {
+    if model.active_drawer.is_some() && !model.edit_mode {
+        return (PANEL_PAD * 2.0 + 36.0 + 10.0 + 244.0).min(SURFACE_H as f64 - 20.0);
+    }
     let mut h = PANEL_PAD * 2.0 + 36.0; // header
     let (_, rows) = pack_widgets(&model.layout.widgets);
     if rows > 0 {
         h += 10.0 + rows as f64 * CELL_H + (rows.saturating_sub(1)) as f64 * GRID_GAP;
-    }
-    if model.active_drawer.is_some() && !model.edit_mode {
-        h += 10.0 + 196.0;
     }
     if model.edit_mode {
         let avail = model.available_widgets().len();
@@ -1517,9 +1517,9 @@ fn draw_system_controls(
     }
     cur_y += header_h;
 
-    // ── Unified Freeform 4-Column Resizable Widget Grid (Android 16 / One UI 9) ──
+    // ── Unified Freeform 4-Column Resizable Widget Grid (hidden while in-place detail view is open) ──
     let (placed, rows) = pack_widgets(&model.layout.widgets);
-    if rows > 0 {
+    if rows > 0 && (model.active_drawer.is_none() || model.edit_mode) {
         cur_y += 10.0;
         let grid_top = cur_y;
         for item in &placed {
@@ -1569,12 +1569,12 @@ fn draw_system_controls(
         cur_y += rows as f64 * CELL_H + (rows.saturating_sub(1)) as f64 * GRID_GAP;
     }
 
-    // ── Right-Click Detail Drawer: Wi-Fi Networks / Bluetooth Devices ──
+    // ── Right-Click In-Place Detail View: Wi-Fi Networks / Bluetooth Devices ──
     if let Some(drawer) = model.active_drawer
         && !model.edit_mode
     {
         cur_y += 10.0;
-        let drawer_h = 196.0;
+        let drawer_h = 244.0;
         let drect = RectF {
             x: inner_x,
             y: cur_y,
@@ -1586,9 +1586,16 @@ fn draw_system_controls(
         let _ = cr.fill();
 
         let title = match drawer {
-            DetailDrawer::Wifi => "Wi-Fi Networks",
-            DetailDrawer::Bluetooth => "Bluetooth Devices",
+            DetailDrawer::Wifi => "← Wi-Fi Networks",
+            DetailDrawer::Bluetooth => "← Bluetooth Devices",
         };
+        let back_r = RectF {
+            x: drect.x + 8.0,
+            y: drect.y + 6.0,
+            w: 168.0,
+            h: 24.0,
+        };
+        hits.targets.push((HitTarget::DrawerClose, back_r));
         draw_pango_text(
             cr,
             title,

@@ -340,6 +340,42 @@ pub fn apply_hypr_animations(enabled: bool) {
     hyprctl_keyword("animations:enabled", if enabled { "true" } else { "false" });
 }
 
+pub fn apply_touch_transform(transform: u8) {
+    hyprctl_keyword("input:touchdevice:transform", &transform.min(3).to_string());
+}
+
+/// Reads the raw uncalibrated pitch angle from `accel_3d` for one-click 90° calibration.
+pub fn read_live_hinge_raw_deg() -> Option<f64> {
+    let entries = fs::read_dir("/sys/bus/iio/devices").ok()?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if fs::read_to_string(p.join("name")).ok()?.trim() == "accel_3d" {
+            let scale: f64 = fs::read_to_string(p.join("in_accel_scale"))
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+                .unwrap_or(0.000009806);
+            let y: f64 = fs::read_to_string(p.join("in_accel_y_raw"))
+                .ok()?
+                .trim()
+                .parse::<f64>()
+                .ok()?
+                * scale;
+            let z: f64 = fs::read_to_string(p.join("in_accel_z_raw"))
+                .ok()?
+                .trim()
+                .parse::<f64>()
+                .ok()?
+                * scale;
+            let mut deg = 90.0 + (-z).atan2(-y).to_degrees();
+            if deg < 0.0 {
+                deg += 360.0;
+            }
+            return Some(deg);
+        }
+    }
+    None
+}
+
 /// Lists installed system font families via `fc-list`.
 pub fn list_system_fonts() -> Vec<String> {
     let mut set = BTreeSet::new();

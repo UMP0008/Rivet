@@ -152,6 +152,10 @@ pub struct InputConfig {
     pub touch_ripple_color: String,
     pub gestures_enabled: bool,
     pub two_finger_back: bool,
+    pub touch_transform: u8,
+    pub touch_offset_x: f64,
+    pub touch_offset_y: f64,
+    pub hinge_offset_deg: f64,
 }
 
 impl Default for InputConfig {
@@ -161,6 +165,10 @@ impl Default for InputConfig {
             touch_ripple_color: "#ffffff".to_string(),
             gestures_enabled: true,
             two_finger_back: true,
+            touch_transform: 0,
+            touch_offset_x: 0.0,
+            touch_offset_y: 0.0,
+            hinge_offset_deg: -1.8,
         }
     }
 }
@@ -226,6 +234,10 @@ impl RivetConfig {
         self.dock.icon_size = self.dock.icon_size.clamp(32.0, 64.0);
         self.dock.active_scale = self.dock.active_scale.clamp(1.0, 1.45);
         self.app_finder.columns = self.app_finder.columns.clamp(3, 6);
+        self.input.touch_transform = self.input.touch_transform.min(3);
+        self.input.touch_offset_x = self.input.touch_offset_x.clamp(-40.0, 40.0);
+        self.input.touch_offset_y = self.input.touch_offset_y.clamp(-40.0, 40.0);
+        self.input.hinge_offset_deg = self.input.hinge_offset_deg.clamp(-25.0, 25.0);
     }
 
     pub fn load() -> Self {
