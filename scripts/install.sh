@@ -170,7 +170,12 @@ for f in "\$@"; do
 done
 EOF
     chmod +x "${HOME}/.local/share/nautilus/scripts/Set as Rivet Wallpaper"
-    printf '  %s✓%s Core Rivet binaries & desktop integration installed!\n' "${C_GREEN}" "${C_RESET}"
+
+    # Build & install Rivet-Cursor (Apple-minimal AMOLED cursor theme) if python3 + pycairo + pillow exist.
+    if [[ -f "${REPO_ROOT}/scripts/build-cursor-theme.py" ]] && python3 -c "import cairo, PIL" 2>/dev/null; then
+        python3 "${REPO_ROOT}/scripts/build-cursor-theme.py" "${HOME}/.local/share/icons" >/dev/null || true
+    fi
+    printf '  %s✓%s Core Rivet binaries, cursor theme & desktop integration installed!\n' "${C_GREEN}" "${C_RESET}"
 }
 
 configure_hyprland() {
