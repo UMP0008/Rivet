@@ -2426,12 +2426,12 @@ fn draw_workspace_content(
     let gap = 7.0;
     let mut widths = [dot_d; 8];
     let mut total_dots_w = 0.0;
-    for i in 0..count {
+    for (i, slot_w) in widths.iter_mut().enumerate().take(count) {
         let dist = ((i as f64 + 1.0) - ws_slide).abs();
         let active_t = (1.0 - dist).clamp(0.0, 1.0);
         let smooth_t = active_t * active_t * (3.0 - 2.0 * active_t);
-        widths[i] = dot_d + (active_w - dot_d) * smooth_t;
-        total_dots_w += widths[i];
+        *slot_w = dot_d + (active_w - dot_d) * smooth_t;
+        total_dots_w += *slot_w;
         if i + 1 < count {
             total_dots_w += gap;
         }
@@ -2459,10 +2459,9 @@ fn draw_workspace_content(
             (0.94, 0.95, 0.98, alpha),
         );
         let mut dx = x + w - 15.0 - total_dots_w;
-        for i in 0..count {
+        for (i, &pw) in widths.iter().enumerate().take(count) {
             let dist = ((i as f64 + 1.0) - ws_slide).abs();
             let active_t = (1.0 - dist).clamp(0.0, 1.0);
-            let pw = widths[i];
             pill_path(cr, dx, cy - dot_d * 0.5, pw, dot_d);
             let r = 1.0 * (1.0 - active_t) + accent.0 * active_t;
             let g = 1.0 * (1.0 - active_t) + accent.1 * active_t;
@@ -2474,10 +2473,9 @@ fn draw_workspace_content(
         }
     } else {
         let mut dx = right_area_x + ((right_area_w - total_dots_w) * 0.5).max(0.0);
-        for i in 0..count {
+        for (i, &pw) in widths.iter().enumerate().take(count) {
             let dist = ((i as f64 + 1.0) - ws_slide).abs();
             let active_t = (1.0 - dist).clamp(0.0, 1.0);
-            let pw = widths[i];
             pill_path(cr, dx, cy - dot_d * 0.5, pw, dot_d);
             let r = 1.0 * (1.0 - active_t) + accent.0 * active_t;
             let g = 1.0 * (1.0 - active_t) + accent.1 * active_t;
@@ -3606,6 +3604,11 @@ fn draw_one_ui_ai_quota_card(
         .remaining_pct
         .map(|p| format!("{p}%"))
         .unwrap_or_else(|| "—".into());
+    let pct_rgba = if provider.remaining_pct.is_some() {
+        (0.98, 0.99, 1.0, alpha)
+    } else {
+        (0.56, 0.58, 0.65, alpha)
+    };
     draw_pango_text(
         cr,
         &pct_str,
@@ -3614,7 +3617,7 @@ fn draw_one_ui_ai_quota_card(
         inner_w,
         "Inter Bold 9.2",
         pango::Alignment::Right,
-        (0.98, 0.99, 1.0, alpha),
+        pct_rgba,
     );
 
     // Sleek rounded remaining bar

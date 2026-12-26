@@ -25,17 +25,17 @@ impl Default for AiUsageSnapshot {
             antigravity: AiProviderUsage {
                 name: "Antigravity",
                 remaining_pct: None,
-                detail: "Local JSON".into(),
+                detail: "Unconfigured".into(),
             },
             claude: AiProviderUsage {
                 name: "Claude",
                 remaining_pct: None,
-                detail: "Not found".into(),
+                detail: "Not installed".into(),
             },
             codex: AiProviderUsage {
                 name: "Codex",
                 remaining_pct: None,
-                detail: "No session".into(),
+                detail: "No sessions".into(),
             },
         }
     }

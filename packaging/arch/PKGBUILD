@@ -8,6 +8,16 @@ url="https://github.com/UMP0008/Rivet"
 license=('MIT')
 depends=('gtk4' 'gtk4-layer-shell' 'pam' 'pango' 'cairo' 'hyprland')
 makedepends=('cargo' 'git')
+optdepends=(
+    'awww: smooth animated wallpaper transitions'
+    'playerctl: MPRIS2 media controls in Dynamic Island and Lock Screen'
+    'wireplumber: PipeWire volume OSD and audio visualizer'
+    'brightnessctl: backlight OSD control'
+    'networkmanager: Wi-Fi scanning and connection in Rivet Settings'
+    'hyprsunset: Night Light color temperature toggle'
+    'grim: Wayland screenshots'
+    'slurp: region screenshot selection'
+)
 source=("git+${url}.git")
 sha256sums=('SKIP')
 
@@ -23,4 +33,17 @@ package() {
     install -Dm755 target/release/rivet-settings "$pkgdir/usr/bin/rivet-settings"
     install -Dm644 assets/rivet-logo.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/rivet.png"
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+
+    install -dm755 "$pkgdir/usr/share/applications"
+    cat > "$pkgdir/usr/share/applications/rivet-settings.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Rivet Settings
+GenericName=Desktop Shell Settings
+Comment=Customize Rivet motion, accessibility, clock style, wallpaper, and shortcuts
+Icon=rivet
+Exec=/usr/bin/rivet-settings
+Categories=Settings;DesktopSettings;
+Terminal=false
+EOF
 }

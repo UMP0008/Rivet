@@ -9,29 +9,101 @@
   <strong>Appear with purpose. Disappear with grace.</strong>
 </p>
 
+<p align="center">
+  <a href="https://github.com/UMP0008/Rivet/actions/workflows/ci.yml">
+    <img src="https://github.com/UMP0008/Rivet/actions/workflows/ci.yml/badge.svg" alt="CI" />
+  </a>
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" />
+  </a>
+</p>
+
 ---
 
 ## Features
 
-- **Top-Center Dynamic Island (`rivet-dynamic-island`):** Compositional multi-slot AMOLED notch with MPRIS2 media + 5-band PipeWire visualizer + live synced lyrics, tear-off droplet notifications (`org.freedesktop.Notifications`), hardware Fn-key OSDs, Wi-Fi/Bluetooth/Battery indicators, customizable Idle Hub clock (`Modern`, `Dual Tone`, `Editorial`, `24H Pro`) with CPU/RAM/Temp stats, and monochrome Notch Power Menu (`Lock · Sleep · Restart · Shut Down`).
-- **Bottom-Left Spatial Application Finder (`rivet-app-finder`):** Custom Cairo 4-column visual OLED app grid with exact icon alignment, per-app dynamic accent selection, 60 fps damped scrolling, right-click pinning, and ergonomic bottom-anchored search with a Hero Top-Match card.
-- **Bottom-Center Context-Aware Dock (`rivet-dock`):** Active app centered with real dominant icon accent, persistent Favourite Apps, click-to-minimize/restore with amber indicator, drag-to-reorder, and live window previews.
-- **Bottom-Right System Controls (`rivet-system-controls`):** One UI 9-inspired freeform 4-column drag-to-resize widget grid with wallpaper-derived colors, customizable Night Light (`2200K–6000K`), and live notch OSD feedback.
-- **Workspace Overview (`rivet-overview`):** Fullscreen AMOLED overview (`Super + Tab` / 3-finger swipe up) with predictable workspace pills (`1–4+`), per-window minimize/close/float controls, and a dedicated **Minimized** restore row.
-- **Native Lock Screen (`rivet-lock-screen`):** Real Wayland `ext-session-lock-v1` session locking + Linux PAM authentication (`libpam`), pre-rendered `< 0.5 ms` wallpaper blitting, 60 fps spring password capsule, account avatar pill, privacy-safe notification dots, and live music + synced lyrics.
-- **Trackpad, Touchscreen & Boot Polish:** Direct zero-idle-CPU `evdev` trackpad & touchscreen gesture monitor (including 2-finger swipe-right Go Back + pure expanding touch ripples), right-click `"Set as Rivet Wallpaper"` in Dolphin/Nautilus, matching Qt6 **Rivet SDDM Theme**, pure-AMOLED **Rivet Plymouth Boot Splash**, and **`rivet-settings`** GUI.
+- **Dynamic Island (`rivet-dynamic-island`):**
+  - **Liquid Droplet Notifications (`org.freedesktop.Notifications`):** Viscous top-bezel / active-notch tear-off with elastic recoil, smooth contraction back into a circle, in-place `replaces_id` updates, `CloseNotification` support, urgency badges, 2-line wrapped bodies, hover-pause timers, and right-click or `×` dismissal.
+  - **One UI 7 Idle Hub & Workspace Indicator:** Big animated Hero Clock (`Modern`, `Dual Tone`, `Editorial`, `24H Pro`) with live weather, Focus/DND toggle, battery pill, Device Care CPU & Memory circular-ring cards, Antigravity / Claude / Codex remaining-usage cards, and spring-sliding workspace pill-dots.
+  - **Live Media & Controls:** MPRIS2 playback with 5-band PipeWire visualizer and synced lyrics, hardware Fn-key OSDs, notch-integrated screen/voice recorder, and monochrome Notch Power Menu.
+- **Spatial Application Finder (`rivet-app-finder`):** 4-column Cairo OLED app grid with per-app dynamic accent colors, 60 fps damped scrolling, right-click pinning, and bottom-anchored search.
+- **Context-Aware Dock (`rivet-dock`):** Active app centered with extracted dominant icon accent, pinned favourites, click-to-minimize/restore, drag-to-reorder, and live window previews.
+- **System Controls (`rivet-system-controls`):** 4-column drag-to-resize widget grid with wallpaper-derived colors, customizable Night Light (`2200K–6000K`), and live notch OSD feedback.
+- **Wallpaper Switcher (`rivet-wallpaper-switcher`):** Instant gallery with extracted 5-color palettes, **`+ Custom`** native image picker (`PNG, JPG, WebP, GIF, BMP, AVIF`), live folder rescanning, and Dolphin/Nautilus right-click integration.
+- **Workspace Overview (`rivet-overview`):** Fullscreen AMOLED overview (`Super + Tab` / 3-finger swipe up) with workspace pills, per-window controls, and a Minimized restore row.
+- **Native Lock Screen (`rivet-lock-screen`):** Real Wayland `ext-session-lock-v1` + Linux PAM authentication (`libpam`), pre-rendered wallpaper blitting, privacy-safe notification dots, and live music + lyrics.
+- **Mira Desktop Companion (`rivet-pet`):** Layered animated desktop companion with cursor-tracking eyes, PipeWire audio-reactive bobbing, Groq agentic desktop tools, and optional offline Kokoro TTS voice.
+- **Rivet Settings (`rivet-settings`):** Native GTK4 settings app covering Theme & Wallpaper (with `Choose Image…`), Notch & Clock styles, Wi-Fi management (`nmcli`), Desktop Widgets, Lock Screen, and Shortcuts.
+
+---
+
+## Requirements
+
+- **Hyprland** Wayland compositor
+- **Rust toolchain** (Edition 2024)
+- **Build libraries (Arch Linux):**
+  ```sh
+  sudo pacman -S gtk4 gtk4-layer-shell pam pango cairo pkgconf
+  ```
+- **Recommended runtime tools:**
+  ```sh
+  sudo pacman -S awww playerctl wireplumber brightnessctl networkmanager hyprsunset grim slurp
+  ```
 
 ## Quick Install
 
 ```sh
+git clone https://github.com/UMP0008/Rivet.git
+cd Rivet
 ./scripts/install.sh
 ```
+
+This builds and installs `rivet-shell`, `rivetctl`, and `rivet-settings` into `~/.local/bin/`, along with the Rivet icon, desktop entry, and Dolphin/Nautilus wallpaper menu actions.
 
 Optional system boot & login themes (requires `sudo`):
 ```sh
 sudo ./scripts/install-plymouth-theme.sh
 sudo ./scripts/install-sddm-theme.sh
 ```
+
+## Hyprland Configuration
+
+Add Rivet to your `~/.config/hypr/hyprland.conf`:
+
+```ini
+exec-once = awww-daemon
+exec-once = rivet-shell
+
+bind = SUPER SHIFT, A, exec, rivetctl toggle app-finder
+bind = SUPER, Tab, exec, rivetctl toggle overview
+bind = SUPER ALT, W, exec, rivetctl toggle wallpaper-switcher
+bind = SUPER ALT, C, exec, rivetctl toggle system-controls
+bind = SUPER, L, exec, rivetctl lock
+```
+
+## Optional Setup
+
+### Mira Companion AI & Kokoro Voice
+Edit `~/.config/rivet/companion-ai.toml` (auto-created on first launch) to add your `groq_api_key` and customize Mira's name, personality preset, or voice. To enable offline Kokoro-82M TTS:
+
+```sh
+./scripts/setup-kokoro-tts.sh
+./scripts/test-companion-voices.sh
+```
+
+### AI Usage Cards in the Idle Notch
+- **Codex** is auto-detected from `~/.codex/sessions/**/*.jsonl`.
+- **Claude Code** is auto-detected when `~/.claude/stats-cache.json` is present.
+- You can feed or override live remaining percentages for any provider via `~/.config/rivet/ai-usage.json`:
+  ```json
+  {
+    "antigravity": { "remaining": 85, "detail": "Pro" },
+    "claude": { "remaining": 62, "detail": "5h window" },
+    "codex": { "remaining": 73, "detail": "Monthly" }
+  }
+  ```
+
+---
 
 ## Shortcuts & Gestures
 
