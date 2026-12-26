@@ -47,13 +47,13 @@
 
 - **Dynamic Island (`rivet-dynamic-island`):**
   - **Liquid Droplet Notifications (`org.freedesktop.Notifications`):** Viscous top-bezel / active-notch tear-off with elastic recoil, smooth contraction back into a circle, in-place `replaces_id` updates, `CloseNotification` support, **interactive D-Bus action buttons** (`ActionInvoked` / `NotificationClosed`), urgency badges, 2-line wrapped bodies, hover-pause timers, and right-click or `×` dismissal.
-  - **One UI 7 Idle Hub, Notification History & Workspace Indicator:** Big animated Hero Clock (`Modern`, `Dual Tone`, `Editorial`, `24H Pro`) with live weather, Focus/DND toggle, battery pill, **Notification History drawer**, Device Care CPU & Memory circular-ring cards, Antigravity / Claude / Codex remaining-usage cards, and spring-sliding workspace pill-dots.
+  - **Idle Hub, Notification History & Workspace Indicator:** Big animated Hero Clock (`Modern`, `Dual Tone`, `Editorial`, `24H Pro`) with live weather, Focus/DND toggle, battery pill, **Notification History drawer**, CPU & Memory circular-ring cards, Antigravity / Claude / Codex remaining-usage cards, and spring-sliding workspace pill-dots.
   - **Live Media, Timers & Controls:** MPRIS2 playback with 5-band PipeWire visualizer and synced lyrics, **live Pomodoro / countdown timers** (`rivetctl timer 25m Focus` & Mira integration) with pause/cancel controls, hardware Fn-key OSDs, notch-integrated screen/voice recorder, and monochrome Notch Power Menu.
 - **Spatial Application Finder & Command Palette (`rivet-app-finder`):** 4-column Cairo OLED app grid with per-app dynamic accent colors, 60 fps damped scrolling, right-click pinning, plus built-in **inline calculator** (`=24*60` or bare math), **clipboard history** (`:clip` backed by `wl-paste --watch`), **Rivet commands** (`>timer 25m`, `>lock`, `>settings`), and **web search** (`?query`).
-- **Context-Aware Dock (`rivet-dock`):** Active app centered with extracted dominant icon accent, pinned favourites, click-to-minimize/restore, drag-to-reorder, and live window previews.
+- **Context-Aware Dock (`rivet-dock`):** Active app centered with extracted dominant icon accent, pinned favourites, click-to-minimize/restore, drag-to-reorder, and live window thumbnail previews on hover.
 - **System Controls (`rivet-system-controls`):** 4-column drag-to-resize widget grid with wallpaper-derived colors, right-click **Wi-Fi network picker** (with inline password prompt), **Bluetooth device picker**, **Per-App PipeWire Audio Mixer** (right-click Volume), customizable Night Light (`2200K–6000K`), and live notch OSD feedback.
 - **Wallpaper Switcher (`rivet-wallpaper-switcher`):** Instant gallery with extracted 5-color palettes, **multi-monitor output targeting** (`All Displays` or per-monitor `awww img -o`), **`+ Custom`** native image picker (`PNG, JPG, WebP, GIF, BMP, AVIF`), live folder rescanning, and Dolphin/Nautilus right-click integration.
-- **Workspace Overview (`rivet-overview`):** Fullscreen AMOLED overview (`Super + Tab` / 3-finger swipe up) with workspace pills, per-window controls, and a Minimized restore row.
+- **Workspace Overview (`rivet-overview`):** Fullscreen AMOLED overview (`Super + Tab` / 3-finger swipe up) with **live window thumbnails**, centered adaptive hero cards, **drag-and-drop across workspace pills**, full keyboard navigation (`Left`/`Right`/`1–9`/`Up`/`Down`/`Enter`/`F`/`M`/`Del`), workspace pill app-name peek, per-window controls, and a Minimized restore row.
 - **Native Lock Screen (`rivet-lock-screen`):** Real Wayland `ext-session-lock-v1` + Linux PAM authentication (`libpam`), pre-rendered wallpaper blitting, privacy-safe notification dots, and live music + lyrics.
 - **Mira Desktop Companion (`rivet-pet`):** Layered animated desktop companion with cursor-tracking eyes, PipeWire audio-reactive bobbing, Groq agentic desktop tools (including live Dynamic Island timers), and optional offline Kokoro TTS voice.
 - **Rivet Settings (`rivet-settings`):** Native GTK4 settings app covering Theme & Wallpaper (with **One-Click Theme Profiles**, `.toml` export/import, and `Choose Image…`), Notch & Clock styles, Wi-Fi management (`nmcli`), Desktop Widgets, Lock Screen, and interactive **Keybinds** (live key-capture & Hyprland sync).
@@ -70,7 +70,7 @@
   ```
 - **Recommended runtime tools:**
   ```sh
-  sudo pacman -S awww playerctl wireplumber brightnessctl networkmanager hyprsunset grim slurp
+  sudo pacman -S awww playerctl wireplumber brightnessctl networkmanager hyprsunset grim slurp wl-clipboard
   ```
 
 ## Quick Install
