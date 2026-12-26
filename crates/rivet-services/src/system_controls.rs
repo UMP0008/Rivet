@@ -23,6 +23,7 @@ pub struct WifiNetworkInfo {
     pub signal: u8,
     pub secured: bool,
     pub active: bool,
+    pub saved: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +48,7 @@ pub struct SystemControlSnapshot {
     pub power_profile: String,
     pub brightness_percent: u8,
     pub wifi_networks: Option<Vec<WifiNetworkInfo>>,
+    pub wifi_status: Option<String>,
     pub bt_devices: Option<Vec<BtDeviceInfo>>,
 }
 
@@ -65,6 +67,7 @@ impl Default for SystemControlSnapshot {
             power_profile: "balanced".into(),
             brightness_percent: 70,
             wifi_networks: None,
+            wifi_status: None,
             bt_devices: None,
         }
     }
@@ -74,8 +77,9 @@ impl Default for SystemControlSnapshot {
 pub enum SystemControlCommand {
     Refresh,
     ToggleWifi(bool),
-    ScanWifi,
-    ConnectWifi(String),
+    ScanWifi { rescan: bool },
+    ConnectWifi { ssid: String, password: Option<String> },
+    DisconnectWifi(String),
     ToggleBluetooth(bool),
     ScanBluetooth,
     ToggleBtDevice { mac: String, connect: bool },
@@ -149,21 +153,35 @@ async fn execute_single_cmd(
                 let _ = snap_tx.send(snap).await;
             }
         }
-        SystemControlCommand::ScanWifi => {
-            let nets = scan_wifi_networks().await;
+        SystemControlCommand::ScanWifi { rescan } => {
+            let nets = scan_wifi_networks(rescan).await;
             let mut snap = query_snapshot(sys_conn, hypr).await;
             snap.wifi_networks = Some(nets);
             let _ = snap_tx.send(snap).await;
         }
-        SystemControlCommand::ConnectWifi(ssid) => {
-            let _ = Command::new("nmcli")
-                .args(["dev", "wifi", "connect", &ssid])
-                .kill_on_drop(true)
-                .status()
-                .await;
-            let nets = scan_wifi_networks().await;
+        SystemControlCommand::ConnectWifi { ssid, password } => {
+            let status_msg = connect_wifi_network(&ssid, password.as_deref()).await;
+            let nets = scan_wifi_networks(false).await;
             let mut snap = query_snapshot(sys_conn, hypr).await;
             snap.wifi_networks = Some(nets);
+            snap.wifi_status = Some(status_msg);
+            let _ = snap_tx.send(snap).await;
+        }
+        SystemControlCommand::DisconnectWifi(ssid) => {
+            let ok = Command::new("nmcli")
+                .args(["connection", "down", "id", &ssid])
+                .kill_on_drop(true)
+                .output()
+                .await
+                .is_ok_and(|o| o.status.success());
+            let nets = scan_wifi_networks(false).await;
+            let mut snap = query_snapshot(sys_conn, hypr).await;
+            snap.wifi_networks = Some(nets);
+            snap.wifi_status = Some(if ok {
+                format!("Disconnected from {ssid}")
+            } else {
+                format!("Could not disconnect {ssid}")
+            });
             let _ = snap_tx.send(snap).await;
         }
         SystemControlCommand::ToggleBluetooth(enable) => {
@@ -288,11 +306,124 @@ async fn query_snapshot(
         power_profile,
         brightness_percent,
         wifi_networks: None,
+        wifi_status: None,
         bt_devices: None,
     }
 }
 
-async fn scan_wifi_networks() -> Vec<WifiNetworkInfo> {
+fn split_nmcli_terse(line: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(&next) = chars.peek()
+                && (next == ':' || next == '\\')
+            {
+                cur.push(chars.next().unwrap());
+                continue;
+            }
+            cur.push(c);
+        } else if c == ':' {
+            parts.push(std::mem::take(&mut cur));
+        } else {
+            cur.push(c);
+        }
+    }
+    parts.push(cur);
+    parts
+}
+
+async fn list_saved_wifi_ssids() -> std::collections::HashSet<String> {
+    let mut saved = std::collections::HashSet::new();
+    let Ok(out) = Command::new("nmcli")
+        .args(["-t", "-f", "NAME,TYPE", "connection", "show"])
+        .kill_on_drop(true)
+        .output()
+        .await
+    else {
+        return saved;
+    };
+    if !out.status.success() {
+        return saved;
+    }
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let fields = split_nmcli_terse(line);
+        if fields.len() >= 2 && fields[1] == "802-11-wireless" && !fields[0].is_empty() {
+            saved.insert(fields[0].clone());
+        }
+    }
+    saved
+}
+
+async fn connect_wifi_network(ssid: &str, password: Option<&str>) -> String {
+    let ssid = ssid.trim();
+    if ssid.is_empty() {
+        return "Invalid network name".into();
+    }
+
+    // If no password supplied and a saved profile exists, bring it up directly.
+    if password.is_none() {
+        let saved = list_saved_wifi_ssids().await;
+        if saved.contains(ssid) {
+            let out = Command::new("nmcli")
+                .args(["connection", "up", "id", ssid])
+                .kill_on_drop(true)
+                .output()
+                .await;
+            return match out {
+                Ok(o) if o.status.success() => format!("Connected to {ssid}"),
+                Ok(o) => {
+                    let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                    if err.is_empty() {
+                        format!("Failed to connect to {ssid}")
+                    } else {
+                        err.lines().next().unwrap_or("Connection failed").to_string()
+                    }
+                }
+                Err(_) => "nmcli unavailable".into(),
+            };
+        }
+    }
+
+    let mut args: Vec<&str> = vec!["dev", "wifi", "connect", ssid];
+    if let Some(pw) = password
+        && !pw.is_empty()
+    {
+        args.push("password");
+        args.push(pw);
+    }
+
+    let out = Command::new("nmcli")
+        .args(&args)
+        .kill_on_drop(true)
+        .output()
+        .await;
+    match out {
+        Ok(o) if o.status.success() => format!("Connected to {ssid}"),
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            if err.contains("Secrets were required") || err.contains("802-11-wireless-security") {
+                "Incorrect or missing password".into()
+            } else if err.is_empty() {
+                format!("Could not connect to {ssid}")
+            } else {
+                err.lines().next().unwrap_or("Connection failed").to_string()
+            }
+        }
+        Err(_) => "nmcli unavailable".into(),
+    }
+}
+
+async fn scan_wifi_networks(rescan: bool) -> Vec<WifiNetworkInfo> {
+    if rescan {
+        let _ = Command::new("nmcli")
+            .args(["dev", "wifi", "rescan"])
+            .kill_on_drop(true)
+            .output()
+            .await;
+    }
+    let saved = list_saved_wifi_ssids().await;
     let Ok(out) = Command::new("nmcli")
         .args(["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list"])
         .kill_on_drop(true)
@@ -306,7 +437,7 @@ async fn scan_wifi_networks() -> Vec<WifiNetworkInfo> {
     }
     let mut best_by_ssid: HashMap<String, WifiNetworkInfo> = HashMap::new();
     for line in String::from_utf8_lossy(&out.stdout).lines() {
-        let parts: Vec<&str> = line.split(':').collect();
+        let parts = split_nmcli_terse(line);
         if parts.len() < 4 {
             continue;
         }
@@ -318,6 +449,7 @@ async fn scan_wifi_networks() -> Vec<WifiNetworkInfo> {
         let signal = parts[2].trim().parse::<u8>().unwrap_or(0).min(100);
         let sec = parts[3].trim();
         let secured = !sec.is_empty() && sec != "--";
+        let is_saved = saved.contains(ssid);
         let entry = best_by_ssid
             .entry(ssid.to_string())
             .or_insert_with(|| WifiNetworkInfo {
@@ -325,16 +457,24 @@ async fn scan_wifi_networks() -> Vec<WifiNetworkInfo> {
                 signal,
                 secured,
                 active,
+                saved: is_saved,
             });
         if active {
             entry.active = true;
         }
+        entry.saved |= is_saved;
         if signal > entry.signal {
             entry.signal = signal;
+            entry.secured = secured;
         }
     }
     let mut list: Vec<WifiNetworkInfo> = best_by_ssid.into_values().collect();
-    list.sort_by(|a, b| b.active.cmp(&a.active).then(b.signal.cmp(&a.signal)));
+    list.sort_by(|a, b| {
+        b.active
+            .cmp(&a.active)
+            .then_with(|| b.saved.cmp(&a.saved))
+            .then_with(|| b.signal.cmp(&a.signal))
+    });
     list.truncate(6);
     list
 }

@@ -92,6 +92,8 @@ pub struct ControlsModel {
     pub active_drawer: Option<DetailDrawer>,
     pub drawer_loading: bool,
     pub wifi_networks: Vec<WifiNetworkInfo>,
+    pub wifi_status: Option<String>,
+    pub wifi_password_ssid: Option<String>,
     pub bt_devices: Vec<BtDeviceInfo>,
     pub layout: ControlsLayoutState,
     pub accent_rgb: (f64, f64, f64),
@@ -127,6 +129,8 @@ impl Default for ControlsModel {
             active_drawer: None,
             drawer_loading: false,
             wifi_networks: Vec::new(),
+            wifi_status: None,
+            wifi_password_ssid: None,
             bt_devices: Vec::new(),
             layout: ControlsLayoutState::default(),
             accent_rgb: (0.32, 0.56, 0.94),
@@ -202,6 +206,9 @@ impl ControlsModel {
         if let Some(nets) = snap.wifi_networks {
             self.wifi_networks = nets;
             self.drawer_loading = false;
+        }
+        if let Some(status) = snap.wifi_status {
+            self.wifi_status = Some(status);
         }
         if let Some(devs) = snap.bt_devices {
             self.bt_devices = devs;

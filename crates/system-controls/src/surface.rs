@@ -7,8 +7,8 @@ use gtk::glib;
 use gtk::pango;
 use gtk::prelude::*;
 use gtk::{
-    Application, ApplicationWindow, DrawingArea, EventControllerKey, EventControllerMotion,
-    GestureClick, GestureDrag,
+    Align, Application, ApplicationWindow, Box as GtkBox, Button, DrawingArea, EventControllerKey,
+    EventControllerMotion, GestureClick, GestureDrag, Label, Orientation, Overlay, PasswordEntry,
 };
 use rivet_core::config::{AnimationMode, RivetConfig};
 use rivet_core::fluid::{AnchorOrigin, FluidContour, FluidSpec};
@@ -187,6 +187,9 @@ impl ControlsRuntime {
 pub struct SystemControlsSurface {
     window: ApplicationWindow,
     area: DrawingArea,
+    wifi_pw_box: GtkBox,
+    wifi_pw_title: Label,
+    wifi_pw_entry: PasswordEntry,
     backdrop: BackdropCatcher,
     runtime: Rc<RefCell<ControlsRuntime>>,
     ticking: Rc<Cell<bool>>,
@@ -219,7 +222,44 @@ impl SystemControlsSurface {
         area.set_content_height(SURFACE_H);
         area.set_hexpand(true);
         area.set_vexpand(true);
-        window.set_child(Some(&area));
+
+        // Inline AMOLED Wi-Fi password overlay shown when connecting to an unsaved secured network.
+        install_wifi_pw_css();
+        let wifi_pw_box = GtkBox::new(Orientation::Vertical, 8);
+        wifi_pw_box.add_css_class("ctrl-wifi-pw-box");
+        wifi_pw_box.set_visible(false);
+        wifi_pw_box.set_halign(Align::End);
+        wifi_pw_box.set_valign(Align::End);
+        wifi_pw_box.set_margin_end(PANEL_PAD as i32 + 8);
+        wifi_pw_box.set_margin_bottom(PANEL_PAD as i32 + 12);
+        wifi_pw_box.set_width_request((PANEL_W - PANEL_PAD * 2.0 - 16.0) as i32);
+
+        let wifi_pw_title = Label::new(Some("Wi-Fi Password"));
+        wifi_pw_title.add_css_class("ctrl-wifi-pw-title");
+        wifi_pw_title.set_halign(Align::Start);
+        wifi_pw_title.set_ellipsize(pango::EllipsizeMode::End);
+        wifi_pw_box.append(&wifi_pw_title);
+
+        let wifi_pw_entry = PasswordEntry::new();
+        wifi_pw_entry.add_css_class("ctrl-wifi-pw-entry");
+        wifi_pw_entry.set_show_peek_icon(true);
+        wifi_pw_entry.set_placeholder_text(Some("Enter password…"));
+        wifi_pw_box.append(&wifi_pw_entry);
+
+        let pw_actions = GtkBox::new(Orientation::Horizontal, 8);
+        pw_actions.set_halign(Align::End);
+        let pw_cancel = Button::with_label("Cancel");
+        pw_cancel.add_css_class("ctrl-wifi-pw-cancel");
+        let pw_join = Button::with_label("Join");
+        pw_join.add_css_class("ctrl-wifi-pw-join");
+        pw_actions.append(&pw_cancel);
+        pw_actions.append(&pw_join);
+        wifi_pw_box.append(&pw_actions);
+
+        let overlay = Overlay::new();
+        overlay.set_child(Some(&area));
+        overlay.add_overlay(&wifi_pw_box);
+        window.set_child(Some(&overlay));
 
         let anim_mode = config.borrow().animation_mode;
         let mut model = ControlsModel::default();
@@ -270,18 +310,69 @@ impl SystemControlsSurface {
         let handle = Self {
             window: window.clone(),
             area: area.clone(),
+            wifi_pw_box: wifi_pw_box.clone(),
+            wifi_pw_title: wifi_pw_title.clone(),
+            wifi_pw_entry: wifi_pw_entry.clone(),
             backdrop,
             runtime: runtime.clone(),
             ticking: Rc::new(Cell::new(false)),
             leave_token: Rc::new(Cell::new(0)),
         };
 
-        // 1. Escape exits Edit Mode first, or closes the panel.
+        // Wire inline Wi-Fi password overlay buttons (Join / Enter / Cancel).
+        {
+            let h_cancel = handle.clone();
+            pw_cancel.connect_clicked(move |_| {
+                h_cancel.hide_wifi_password();
+            });
+
+            let submit_pw: Rc<dyn Fn()> = {
+                let h_sub = handle.clone();
+                Rc::new(move || {
+                    let pw = h_sub.wifi_pw_entry.text().to_string();
+                    if pw.is_empty() {
+                        return;
+                    }
+                    let ssid = {
+                        let mut rt = h_sub.runtime.borrow_mut();
+                        let Some(ssid) = rt.model.wifi_password_ssid.take() else {
+                            return;
+                        };
+                        rt.model.drawer_loading = true;
+                        rt.model.wifi_status = Some(format!("Connecting to {ssid}…"));
+                        rt.emit(SystemControlCommand::ConnectWifi {
+                            ssid: ssid.clone(),
+                            password: Some(pw),
+                        });
+                        rt.emit_osd(OsdKind::Wifi, 50, false, format!("Connecting · {ssid}"));
+                        ssid
+                    };
+                    let _ = ssid;
+                    h_sub.wifi_pw_entry.set_text("");
+                    h_sub.wifi_pw_box.set_visible(false);
+                    h_sub.area.queue_draw();
+                })
+            };
+            {
+                let sub = submit_pw.clone();
+                pw_join.connect_clicked(move |_| sub());
+            }
+            {
+                let sub = submit_pw.clone();
+                wifi_pw_entry.connect_activate(move |_| sub());
+            }
+        }
+
+        // 1. Escape closes Wi-Fi password prompt or exits Edit Mode first, or closes the panel.
         let key = EventControllerKey::new();
         {
             let h = handle.clone();
             key.connect_key_pressed(move |_, keyval, _, _| {
                 if keyval == gdk::Key::Escape {
+                    if h.wifi_pw_box.is_visible() {
+                        h.hide_wifi_password();
+                        return glib::Propagation::Stop;
+                    }
                     let was_editing = {
                         let mut rt = h.runtime.borrow_mut();
                         if rt.model.edit_mode {
@@ -413,10 +504,13 @@ impl SystemControlsSurface {
                             Some(HitTarget::Widget(ControlTileId::Wifi)) => {
                                 if rt.model.active_drawer == Some(DetailDrawer::Wifi) {
                                     rt.model.active_drawer = None;
+                                    rt.model.wifi_password_ssid = None;
+                                    h.wifi_pw_box.set_visible(false);
                                 } else {
                                     rt.model.active_drawer = Some(DetailDrawer::Wifi);
+                                    rt.model.wifi_status = None;
                                     rt.model.drawer_loading = true;
-                                    rt.emit(SystemControlCommand::ScanWifi);
+                                    rt.emit(SystemControlCommand::ScanWifi { rescan: false });
                                 }
                                 rt.sync_panel_height(&h.window);
                             }
@@ -718,13 +812,18 @@ impl SystemControlsSurface {
                         }
                         HitTarget::DrawerClose => {
                             rt.model.active_drawer = None;
+                            rt.model.wifi_password_ssid = None;
+                            h.wifi_pw_box.set_visible(false);
                             rt.sync_panel_height(&h.window);
                         }
                         HitTarget::DrawerRefresh => {
                             if let Some(drawer) = rt.model.active_drawer {
                                 rt.model.drawer_loading = true;
                                 match drawer {
-                                    DetailDrawer::Wifi => rt.emit(SystemControlCommand::ScanWifi),
+                                    DetailDrawer::Wifi => {
+                                        rt.model.wifi_status = Some("Scanning…".into());
+                                        rt.emit(SystemControlCommand::ScanWifi { rescan: true });
+                                    }
                                     DetailDrawer::Bluetooth => {
                                         rt.emit(SystemControlCommand::ScanBluetooth)
                                     }
@@ -733,14 +832,39 @@ impl SystemControlsSurface {
                         }
                         HitTarget::ConnectWifi(idx) => {
                             if let Some(net) = rt.model.wifi_networks.get(idx).cloned() {
-                                rt.model.drawer_loading = true;
-                                rt.emit(SystemControlCommand::ConnectWifi(net.ssid.clone()));
-                                rt.emit_osd(
-                                    OsdKind::Wifi,
-                                    net.signal,
-                                    false,
-                                    format!("Connecting · {}", net.ssid),
-                                );
+                                if net.active {
+                                    rt.model.drawer_loading = true;
+                                    rt.model.wifi_status =
+                                        Some(format!("Disconnecting {}…", net.ssid));
+                                    rt.emit(SystemControlCommand::DisconnectWifi(net.ssid.clone()));
+                                    rt.emit_osd(
+                                        OsdKind::Wifi,
+                                        0,
+                                        true,
+                                        format!("Disconnecting · {}", net.ssid),
+                                    );
+                                } else if net.secured && !net.saved {
+                                    rt.model.wifi_password_ssid = Some(net.ssid.clone());
+                                    h.wifi_pw_title
+                                        .set_text(&format!("Password for {}", net.ssid));
+                                    h.wifi_pw_entry.set_text("");
+                                    h.wifi_pw_box.set_visible(true);
+                                    h.wifi_pw_entry.grab_focus();
+                                } else {
+                                    rt.model.drawer_loading = true;
+                                    rt.model.wifi_status =
+                                        Some(format!("Connecting to {}…", net.ssid));
+                                    rt.emit(SystemControlCommand::ConnectWifi {
+                                        ssid: net.ssid.clone(),
+                                        password: None,
+                                    });
+                                    rt.emit_osd(
+                                        OsdKind::Wifi,
+                                        net.signal,
+                                        false,
+                                        format!("Connecting · {}", net.ssid),
+                                    );
+                                }
                             }
                         }
                         HitTarget::ToggleBt(idx) => {
@@ -1032,9 +1156,17 @@ impl SystemControlsSurface {
         rt.open && !rt.closing
     }
 
+    fn hide_wifi_password(&self) {
+        self.runtime.borrow_mut().model.wifi_password_ssid = None;
+        self.wifi_pw_entry.set_text("");
+        self.wifi_pw_box.set_visible(false);
+        self.area.queue_draw();
+    }
+
     pub fn open(&self, source: OpenTriggerSource, monitor: Option<&gdk::Monitor>) {
         set_target_monitor(&self.window, monitor);
         self.leave_token.set(self.leave_token.get().wrapping_add(1));
+        self.wifi_pw_box.set_visible(false);
 
         let (anim, target_h) = {
             let mut rt = self.runtime.borrow_mut();
@@ -1078,6 +1210,7 @@ impl SystemControlsSurface {
     }
 
     pub fn close(&self) {
+        self.wifi_pw_box.set_visible(false);
         let (should_close, anim, generation) = {
             let mut rt = self.runtime.borrow_mut();
             if !rt.open || rt.closing {
@@ -1688,7 +1821,18 @@ fn draw_system_controls(
         let row_h = 30.0;
         match drawer {
             DetailDrawer::Wifi => {
-                if model.wifi_networks.is_empty() {
+                if !model.wifi_enabled {
+                    draw_pango_text(
+                        cr,
+                        "Wi-Fi is turned off",
+                        drect.x + 14.0,
+                        list_y + 22.0,
+                        drect.w - 28.0,
+                        "Inter Medium 8.8",
+                        pango::Alignment::Center,
+                        (0.62, 0.64, 0.70, alpha),
+                    );
+                } else if model.wifi_networks.is_empty() {
                     let msg = if model.drawer_loading {
                         "Scanning nearby Wi-Fi networks..."
                     } else {
@@ -1734,7 +1878,7 @@ fn draw_system_controls(
                             &net.ssid,
                             r.x + 10.0,
                             r.y + 6.0,
-                            r.w - 92.0,
+                            r.w - 104.0,
                             if net.active {
                                 "Inter SemiBold 8.8"
                             } else {
@@ -1744,18 +1888,24 @@ fn draw_system_controls(
                             fg,
                         );
                         let sig_txt = if net.active {
-                            format!("{}% · On", net.signal)
+                            if hov {
+                                "Disconnect".to_string()
+                            } else {
+                                format!("{}% · On", net.signal)
+                            }
+                        } else if net.saved {
+                            format!("{}% · Saved", net.signal)
                         } else if net.secured {
                             format!("{}% · Lock", net.signal)
                         } else {
-                            format!("{}%", net.signal)
+                            format!("{}% · Open", net.signal)
                         };
                         draw_pango_text(
                             cr,
                             &sig_txt,
-                            r.x + r.w - 86.0,
+                            r.x + r.w - 96.0,
                             r.y + 6.5,
-                            56.0,
+                            66.0,
                             "Inter Medium 7.8",
                             pango::Alignment::Right,
                             (0.66, 0.68, 0.74, alpha),
@@ -1772,6 +1922,18 @@ fn draw_system_controls(
                             },
                         );
                     }
+                }
+                if let Some(ref status) = model.wifi_status {
+                    draw_pango_text(
+                        cr,
+                        status,
+                        drect.x + 14.0,
+                        drect.y + drect.h - 20.0,
+                        drect.w - 28.0,
+                        "Inter Medium 7.8",
+                        pango::Alignment::Center,
+                        (0.70, 0.72, 0.80, alpha),
+                    );
                 }
             }
             DetailDrawer::Bluetooth => {
@@ -2807,4 +2969,64 @@ fn draw_pango_text(
     cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
     cr.move_to(x.round(), y.round());
     pangocairo::functions::show_layout(cr, &layout);
+}
+
+fn install_wifi_pw_css() {
+    let Some(display) = gdk::Display::default() else {
+        return;
+    };
+    let provider = gtk::CssProvider::new();
+    provider.load_from_data(
+        "
+        .ctrl-wifi-pw-box {
+            background-color: rgba(14, 14, 20, 0.98);
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            border-radius: 14px;
+            padding: 12px;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+        }
+        .ctrl-wifi-pw-title {
+            font-family: 'Inter', sans-serif;
+            font-size: 11px;
+            font-weight: 600;
+            color: #f4f4f8;
+        }
+        .ctrl-wifi-pw-entry {
+            background-color: rgba(255, 255, 255, 0.08);
+            color: #ffffff;
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            border-radius: 9px;
+            padding: 4px 8px;
+            min-height: 28px;
+            font-size: 12px;
+        }
+        .ctrl-wifi-pw-cancel {
+            font-size: 11px;
+            font-weight: 600;
+            color: #c8cad4;
+            background: rgba(255, 255, 255, 0.08);
+            border: none;
+            border-radius: 999px;
+            padding: 4px 12px;
+            min-height: 26px;
+        }
+        .ctrl-wifi-pw-cancel:hover { background: rgba(255, 255, 255, 0.15); }
+        .ctrl-wifi-pw-join {
+            font-size: 11px;
+            font-weight: 600;
+            color: #ffffff;
+            background: #5b4fe8;
+            border: none;
+            border-radius: 999px;
+            padding: 4px 14px;
+            min-height: 26px;
+        }
+        .ctrl-wifi-pw-join:hover { background: #6d62f5; }
+        ",
+    );
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
+    );
 }
