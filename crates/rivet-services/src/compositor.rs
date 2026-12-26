@@ -260,6 +260,15 @@ impl HyprlandBackend {
         let _ = self.send_cmd(&cmd).await;
     }
 
+    /// Moves a specific window silently to the target workspace (used by Overview drag-and-drop).
+    pub async fn move_window_to_workspace(&self, address: &str, workspace_id: i32) {
+        let target = workspace_id.max(1);
+        let cmd = format!(
+            r#"dispatch hl.dsp.window.move({{ workspace = {target}, window = "address:{address}", silent = true }})"#
+        );
+        let _ = self.send_cmd(&cmd).await;
+    }
+
     /// Silently minimizes the currently focused window to `special:minimized`.
     pub async fn minimize_active_window(&self) {
         let _ = self

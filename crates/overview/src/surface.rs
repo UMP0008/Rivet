@@ -9,7 +9,7 @@ use gtk::pango;
 use gtk::prelude::*;
 use gtk::{
     Application, ApplicationWindow, DrawingArea, EventControllerKey, EventControllerMotion,
-    GestureClick,
+    GestureClick, GestureDrag,
 };
 #[cfg(feature = "layer-shell")]
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
@@ -30,6 +30,7 @@ pub enum OverviewAction {
     CloseWindow(String),
     ToggleWindowFloating(String),
     SwitchWorkspace(i32),
+    MoveWindowToWorkspace { address: String, workspace_id: i32 },
     ToggleWorkspaceTiling,
     Closed,
 }
@@ -86,6 +87,17 @@ impl OverviewHitMap {
 
 type ActionCallback = Rc<dyn Fn(OverviewAction)>;
 
+#[derive(Clone, Debug)]
+struct DragWindowState {
+    address: String,
+    app_name: String,
+    start_x: f64,
+    start_y: f64,
+    cur_x: f64,
+    cur_y: f64,
+    active: bool,
+}
+
 struct OverviewRuntime {
     model: OverviewModel,
     anim_mode: AnimationMode,
@@ -94,6 +106,8 @@ struct OverviewRuntime {
     last_tick_us: Option<i64>,
     pointer_xy: Option<(f64, f64)>,
     pointer_cursor: bool,
+    selected_win_idx: Option<usize>,
+    drag: Option<DragWindowState>,
     desktop_apps: Vec<AppRecord>,
     accent_cache: IconAccentCache,
     thumbnails: HashMap<String, cairo::ImageSurface>,
@@ -152,6 +166,8 @@ impl OverviewSurface {
             last_tick_us: None,
             pointer_xy: None,
             pointer_cursor: false,
+            selected_win_idx: None,
+            drag: None,
             desktop_apps: load_applications(),
             accent_cache: IconAccentCache::default(),
             thumbnails: HashMap::new(),
@@ -167,6 +183,8 @@ impl OverviewSurface {
                 ref model,
                 progress,
                 pointer_xy,
+                selected_win_idx,
+                ref drag,
                 ref desktop_apps,
                 ref mut accent_cache,
                 ref thumbnails,
@@ -179,6 +197,8 @@ impl OverviewSurface {
                 model,
                 progress,
                 pointer_xy,
+                selected_win_idx,
+                drag.as_ref().filter(|d| d.active),
                 desktop_apps,
                 accent_cache,
                 thumbnails,
@@ -194,16 +214,107 @@ impl OverviewSurface {
             ticking: Rc::new(Cell::new(false)),
         };
 
-        // 1. Keyboard: Escape/Enter closes, Left/Right/Tab/Shift+Tab cycle workspaces, 1-9 jump directly.
+        // 1. Keyboard: Escape closes, Enter focuses selected window (or closes),
+        //    Up/Down select windows, F/M/Del act on selected window, Left/Right/Tab/1-9 switch workspaces.
         let key = EventControllerKey::new();
         {
             let h = handle.clone();
             key.connect_key_pressed(move |_, keyval, _, _| {
-                let jump = match keyval {
-                    gdk::Key::Escape | gdk::Key::Return | gdk::Key::KP_Enter => {
+                match keyval {
+                    gdk::Key::Escape => {
                         h.close();
                         return glib::Propagation::Stop;
                     }
+                    gdk::Key::Return | gdk::Key::KP_Enter => {
+                        let sel_addr = {
+                            let rt = h.runtime.borrow();
+                            rt.selected_win_idx.and_then(|i| {
+                                rt.model
+                                    .active_workspace_windows()
+                                    .get(i)
+                                    .map(|w| w.address.clone())
+                            })
+                        };
+                        if let Some(addr) = sel_addr {
+                            h.runtime
+                                .borrow()
+                                .emit(OverviewAction::FocusWindow(addr));
+                        }
+                        h.close();
+                        return glib::Propagation::Stop;
+                    }
+                    gdk::Key::Down => {
+                        let mut rt = h.runtime.borrow_mut();
+                        let count = rt.model.active_workspace_windows().len();
+                        if count > 0 {
+                            rt.selected_win_idx = Some(match rt.selected_win_idx {
+                                None => 0,
+                                Some(i) => (i + 1) % count,
+                            });
+                        }
+                        drop(rt);
+                        h.area.queue_draw();
+                        return glib::Propagation::Stop;
+                    }
+                    gdk::Key::Up => {
+                        let mut rt = h.runtime.borrow_mut();
+                        let count = rt.model.active_workspace_windows().len();
+                        if count > 0 {
+                            rt.selected_win_idx = Some(match rt.selected_win_idx {
+                                None | Some(0) => count - 1,
+                                Some(i) => i - 1,
+                            });
+                        }
+                        drop(rt);
+                        h.area.queue_draw();
+                        return glib::Propagation::Stop;
+                    }
+                    gdk::Key::f | gdk::Key::F => {
+                        let addr = {
+                            let rt = h.runtime.borrow();
+                            let wins = rt.model.active_workspace_windows();
+                            let idx = rt.selected_win_idx.unwrap_or(0);
+                            wins.get(idx).map(|w| w.address.clone())
+                        };
+                        if let Some(addr) = addr {
+                            h.runtime
+                                .borrow()
+                                .emit(OverviewAction::ToggleWindowFloating(addr));
+                        }
+                        return glib::Propagation::Stop;
+                    }
+                    gdk::Key::m | gdk::Key::M => {
+                        let addr = {
+                            let rt = h.runtime.borrow();
+                            let wins = rt.model.active_workspace_windows();
+                            let idx = rt.selected_win_idx.unwrap_or(0);
+                            wins.get(idx).map(|w| w.address.clone())
+                        };
+                        if let Some(addr) = addr {
+                            h.runtime
+                                .borrow()
+                                .emit(OverviewAction::MinimizeWindow(addr));
+                        }
+                        return glib::Propagation::Stop;
+                    }
+                    gdk::Key::Delete | gdk::Key::BackSpace => {
+                        let addr = {
+                            let rt = h.runtime.borrow();
+                            let wins = rt.model.active_workspace_windows();
+                            let idx = rt.selected_win_idx.unwrap_or(0);
+                            wins.get(idx).map(|w| w.address.clone())
+                        };
+                        if let Some(addr) = addr {
+                            h.runtime
+                                .borrow()
+                                .emit(OverviewAction::CloseWindow(addr));
+                        }
+                        return glib::Propagation::Stop;
+                    }
+                    _ => {}
+                }
+
+                let jump = match keyval {
                     gdk::Key::Left | gdk::Key::ISO_Left_Tab => {
                         Some(h.runtime.borrow().model.adjacent_workspace_id(-1))
                     }
@@ -225,6 +336,7 @@ impl OverviewSurface {
                     {
                         let mut rt = h.runtime.borrow_mut();
                         rt.model.active_workspace_id = target;
+                        rt.selected_win_idx = None;
                     }
                     h.area.queue_draw();
                     h.runtime
@@ -274,17 +386,27 @@ impl OverviewSurface {
         }
         area.add_controller(motion);
 
-        // 3. Click: workspace pill, window card, float/tile toggle, close window, or empty backdrop dismiss.
+        // 3. Click (on release so drags don't accidentally focus/close): workspace pill, window card, actions, or backdrop.
         let click = GestureClick::new();
         {
             let h = handle.clone();
-            click.connect_pressed(move |_, _, x, y| {
+            click.connect_released(move |_, _, x, y| {
+                let was_dragging = h
+                    .runtime
+                    .borrow()
+                    .drag
+                    .as_ref()
+                    .is_some_and(|d| d.active);
+                if was_dragging {
+                    return;
+                }
                 let hit = h.runtime.borrow().hits.at(x, y);
                 match hit {
                     Some(HitTarget::Workspace(id)) | Some(HitTarget::AddWorkspace(id)) => {
                         {
                             let mut rt = h.runtime.borrow_mut();
                             rt.model.active_workspace_id = id;
+                            rt.selected_win_idx = None;
                         }
                         h.area.queue_draw();
                         h.runtime
@@ -325,6 +447,90 @@ impl OverviewSurface {
             });
         }
         area.add_controller(click);
+
+        // 4. Drag-and-Drop: grab any window card and drop onto a workspace pill (1..N or +) to move it.
+        let drag = GestureDrag::new();
+        {
+            let h = handle.clone();
+            drag.connect_drag_begin(move |_, sx, sy| {
+                let mut rt = h.runtime.borrow_mut();
+                if let Some(HitTarget::FocusWindow(addr)) = rt.hits.at(sx, sy) {
+                    let app_name = rt
+                        .model
+                        .all_windows
+                        .iter()
+                        .find(|w| w.address == addr)
+                        .map(|w| pretty_class_name(&w.class))
+                        .unwrap_or_else(|| "Window".into());
+                    rt.drag = Some(DragWindowState {
+                        address: addr,
+                        app_name,
+                        start_x: sx,
+                        start_y: sy,
+                        cur_x: sx,
+                        cur_y: sy,
+                        active: false,
+                    });
+                }
+            });
+        }
+        {
+            let h = handle.clone();
+            drag.connect_drag_update(move |_, dx, dy| {
+                let mut rt = h.runtime.borrow_mut();
+                let mut became_active = false;
+                if let Some(ref mut d) = rt.drag {
+                    d.cur_x = d.start_x + dx;
+                    d.cur_y = d.start_y + dy;
+                    if !d.active && (dx * dx + dy * dy).sqrt() > 10.0 {
+                        d.active = true;
+                        became_active = true;
+                    }
+                    rt.pointer_xy = Some((d.cur_x, d.cur_y));
+                }
+                let redraw = rt.drag.as_ref().is_some_and(|d| d.active);
+                drop(rt);
+                if became_active {
+                    h.area.set_cursor_from_name(Some("grabbing"));
+                }
+                if redraw {
+                    h.area.queue_draw();
+                }
+            });
+        }
+        {
+            let h = handle.clone();
+            drag.connect_drag_end(move |_, dx, dy| {
+                let drop_action = {
+                    let mut rt = h.runtime.borrow_mut();
+                    let drag_st = rt.drag.take();
+                    if let Some(d) = drag_st
+                        && d.active
+                    {
+                        let fx = d.start_x + dx;
+                        let fy = d.start_y + dy;
+                        match rt.hits.at(fx, fy) {
+                            Some(HitTarget::Workspace(ws_id))
+                            | Some(HitTarget::AddWorkspace(ws_id)) => {
+                                Some((d.address, ws_id))
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    }
+                };
+                h.area.set_cursor_from_name(None);
+                if let Some((address, workspace_id)) = drop_action {
+                    h.runtime.borrow().emit(OverviewAction::MoveWindowToWorkspace {
+                        address,
+                        workspace_id,
+                    });
+                }
+                h.area.queue_draw();
+            });
+        }
+        area.add_controller(drag);
 
         handle
     }
@@ -502,6 +708,8 @@ fn draw_overview(
     model: &OverviewModel,
     raw_progress: f64,
     pointer_xy: Option<(f64, f64)>,
+    selected_win_idx: Option<usize>,
+    active_drag: Option<&DragWindowState>,
     desktop_apps: &[AppRecord],
     cache: &mut IconAccentCache,
     thumbnails: &HashMap<String, cairo::ImageSurface>,
@@ -514,8 +722,18 @@ fn draw_overview(
     let t = 1.0 - (1.0 - raw_progress.clamp(0.0, 1.0)).powi(3);
     let (ar, ag, ab) = model.accent_rgb;
 
-    // 1. Dimmed AMOLED backdrop
-    cr.set_source_rgba(0.0, 0.0, 0.0, 0.74 * t);
+    // 1. Subtle radial vignette backdrop (pairs with Hyprland `blur = true` layer rule).
+    let vig = cairo::RadialGradient::new(
+        view_w * 0.5,
+        view_h * 0.45,
+        view_w * 0.12,
+        view_w * 0.5,
+        view_h * 0.5,
+        view_w.max(view_h) * 0.72,
+    );
+    vig.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.56 * t);
+    vig.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.80 * t);
+    let _ = cr.set_source(&vig);
     cr.rectangle(0.0, 0.0, view_w, view_h);
     let _ = cr.fill();
 
@@ -530,7 +748,7 @@ fn draw_overview(
     let strip_y = (28.0 - (1.0 - t) * 16.0).round();
 
     rounded_rect_path(cr, strip_x, strip_y, strip_w, strip_h, 24.0);
-    cr.set_source_rgba(0.0, 0.0, 0.0, 0.96 * t);
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.94 * t);
     let _ = cr.fill();
     rounded_rect_path(
         cr,
@@ -540,10 +758,11 @@ fn draw_overview(
         strip_h - 1.0,
         24.0,
     );
-    cr.set_source_rgba(1.0, 1.0, 1.0, 0.12 * t);
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.13 * t);
     cr.set_line_width(1.0);
     let _ = cr.stroke();
 
+    let mut hovered_ws_peek: Option<(i32, f64)> = None;
     for (idx, ws) in model.workspaces.iter().enumerate() {
         let px = (strip_x + 10.0 + idx as f64 * (ws_pill_w + ws_gap)).round();
         let py = (strip_y + 7.0).round();
@@ -551,17 +770,29 @@ fn draw_overview(
         hits.targets.push((HitTarget::Workspace(ws.id), rect));
         let active = ws.id == model.active_workspace_id;
         let hov = pointer_xy.is_some_and(|(mx, my)| rect.contains(mx, my));
+        let is_drop_target = active_drag.is_some() && hov;
+        if hov {
+            hovered_ws_peek = Some((ws.id, px + ws_pill_w * 0.5));
+        }
 
         rounded_rect_path(cr, px, py, ws_pill_w, ws_pill_h, 17.0);
-        if active {
+        if is_drop_target {
+            cr.set_source_rgba(ar, ag, ab, 0.92 * t);
+        } else if active {
             cr.set_source_rgba(ar, ag, ab, t);
         } else {
-            cr.set_source_rgba(1.0, 1.0, 1.0, (if hov { 0.16 } else { 0.07 }) * t);
+            cr.set_source_rgba(1.0, 1.0, 1.0, (if hov { 0.18 } else { 0.07 }) * t);
         }
         let _ = cr.fill();
+        if is_drop_target {
+            rounded_rect_path(cr, px - 1.5, py - 1.5, ws_pill_w + 3.0, ws_pill_h + 3.0, 18.5);
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.75 * t);
+            cr.set_line_width(1.5);
+            let _ = cr.stroke();
+        }
 
         let luma = 0.2126 * ar + 0.7152 * ag + 0.0722 * ab;
-        let fg = if active && luma > 0.55 {
+        let fg = if (active || is_drop_target) && luma > 0.55 {
             (0.04, 0.04, 0.05, t)
         } else {
             (0.96, 0.96, 0.99, t)
@@ -595,8 +826,16 @@ fn draw_overview(
     let plus_rect = RectF { x: plus_x, y: plus_y, w: ws_pill_w, h: ws_pill_h };
     hits.targets.push((HitTarget::AddWorkspace(next_ws), plus_rect));
     let plus_hov = pointer_xy.is_some_and(|(mx, my)| plus_rect.contains(mx, my));
+    let plus_drop = active_drag.is_some() && plus_hov;
+    if plus_hov {
+        hovered_ws_peek = Some((next_ws, plus_x + ws_pill_w * 0.5));
+    }
     rounded_rect_path(cr, plus_x, plus_y, ws_pill_w, ws_pill_h, 17.0);
-    cr.set_source_rgba(1.0, 1.0, 1.0, (if plus_hov { 0.16 } else { 0.06 }) * t);
+    if plus_drop {
+        cr.set_source_rgba(ar, ag, ab, 0.90 * t);
+    } else {
+        cr.set_source_rgba(1.0, 1.0, 1.0, (if plus_hov { 0.18 } else { 0.06 }) * t);
+    }
     let _ = cr.fill();
     draw_pango_text(
         cr,
@@ -606,14 +845,55 @@ fn draw_overview(
         ws_pill_w,
         "Inter Medium 13",
         pango::Alignment::Center,
-        (0.84, 0.86, 0.92, t),
+        (0.90, 0.92, 0.96, t),
     );
 
-    // 3. Current-Workspace Window Grid (centered cleanly across the screen)
-    let max_grid_w = 1140.0_f64.min(view_w - 112.0).max(320.0);
+    // Workspace Pill App-Name Peek tooltip directly under the strip when hovering a pill.
+    if let Some((peek_ws, peek_cx)) = hovered_ws_peek {
+        let peek_text = if active_drag.is_some() {
+            format!("Drop to move to Workspace {peek_ws}")
+        } else {
+            let names: Vec<String> = model
+                .all_windows
+                .iter()
+                .filter(|w| !w.is_minimized() && w.workspace_id == peek_ws)
+                .map(|w| pretty_class_name(&w.class))
+                .take(3)
+                .collect();
+            if names.is_empty() {
+                format!("Workspace {peek_ws} · Empty")
+            } else {
+                format!("Workspace {peek_ws} · {}", names.join(" · "))
+            }
+        };
+        let tip_w = (peek_text.len() as f64 * 6.6 + 26.0).clamp(132.0, 340.0);
+        let tip_h = 26.0;
+        let tip_x = (peek_cx - tip_w * 0.5).clamp(16.0, view_w - tip_w - 16.0);
+        let tip_y = strip_y + strip_h + 8.0;
+        rounded_rect_path(cr, tip_x, tip_y, tip_w, tip_h, 13.0);
+        cr.set_source_rgba(0.05, 0.05, 0.07, 0.94 * t);
+        let _ = cr.fill();
+        rounded_rect_path(cr, tip_x + 0.5, tip_y + 0.5, tip_w - 1.0, tip_h - 1.0, 12.5);
+        cr.set_source_rgba(ar, ag, ab, 0.35 * t);
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
+        draw_pango_text(
+            cr,
+            &peek_text,
+            tip_x + 8.0,
+            tip_y + 5.5,
+            tip_w - 16.0,
+            "Inter Medium 8.4",
+            pango::Alignment::Center,
+            (0.92, 0.93, 0.97, t),
+        );
+    }
+
+    // 3. Current-Workspace Window Grid (adaptive hero sizing & horizontally centered!)
+    let max_grid_w = 1180.0_f64.min(view_w - 112.0).max(320.0);
     let grid_w = max_grid_w;
     let grid_x = ((view_w - grid_w) * 0.5).round();
-    let header_y = (118.0 + (1.0 - t) * 18.0).round();
+    let header_y = (122.0 + (1.0 - t) * 18.0).round();
 
     let wins = model.active_workspace_windows();
     let win_header = format!(
@@ -661,62 +941,75 @@ fn draw_overview(
         );
     }
 
-    let cards_y = header_y + 48.0;
+    let cards_y = header_y + 50.0;
     let minimized = model.minimized_windows();
     let mut next_section_y = cards_y;
 
     if wins.is_empty() {
-        rounded_rect_path(cr, grid_x, cards_y, grid_w.min(460.0), 96.0, 22.0);
-        cr.set_source_rgba(0.05, 0.05, 0.06, 0.90 * t);
+        let empty_w = grid_w.min(460.0);
+        let empty_x = ((view_w - empty_w) * 0.5).round();
+        rounded_rect_path(cr, empty_x, cards_y + 24.0, empty_w, 96.0, 22.0);
+        cr.set_source_rgba(0.05, 0.05, 0.07, 0.90 * t);
         let _ = cr.fill();
+        rounded_rect_path(cr, empty_x + 0.5, cards_y + 24.5, empty_w - 1.0, 95.0, 21.5);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.10 * t);
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
         draw_pango_text(
             cr,
             "No active windows on this workspace",
-            grid_x + 22.0,
-            cards_y + 28.0,
-            400.0,
+            empty_x + 22.0,
+            cards_y + 52.0,
+            empty_w - 44.0,
             "Inter SemiBold 10.5",
-            pango::Alignment::Left,
-            (0.90, 0.90, 0.95, t),
+            pango::Alignment::Center,
+            (0.92, 0.93, 0.97, t),
         );
         draw_pango_text(
             cr,
             if minimized.is_empty() {
-                "Pick another workspace above or launch an app."
+                "Pick another workspace above or drag a window onto a pill."
             } else {
                 "Click a minimized window below to restore it onto this workspace."
             },
-            grid_x + 22.0,
-            cards_y + 54.0,
-            420.0,
+            empty_x + 22.0,
+            cards_y + 78.0,
+            empty_w - 44.0,
             "Inter Medium 8.8",
-            pango::Alignment::Left,
-            (0.58, 0.60, 0.66, t),
+            pango::Alignment::Center,
+            (0.60, 0.62, 0.68, t),
         );
-        next_section_y = cards_y + 124.0;
+        next_section_y = cards_y + 150.0;
     } else {
-        let cols = if wins.len() == 1 {
-            1
-        } else if wins.len() <= 4 || grid_w < 860.0 {
-            2
+        let (cols, card_w, card_h, gap) = if wins.len() == 1 {
+            (1usize, grid_w.min(540.0).floor(), 340.0, 20.0)
+        } else if wins.len() == 2 {
+            let g = 22.0;
+            let cw = ((grid_w - g) * 0.5).min(480.0).floor();
+            (2usize, cw, 310.0, g)
         } else {
-            3
+            let c = if wins.len() <= 4 || grid_w < 860.0 { 2 } else { 3 };
+            let g = 18.0;
+            let cw = ((grid_w - g * (c as f64 - 1.0)) / c as f64)
+                .min(380.0)
+                .floor();
+            (c, cw, 256.0, g)
         };
-        let gap = 18.0;
-        let card_w = ((grid_w - gap * (cols as f64 - 1.0)) / cols as f64)
-            .min(380.0)
-            .floor();
-        let card_h = 256.0;
+
+        let row_total_w = cols as f64 * card_w + (cols.saturating_sub(1)) as f64 * gap;
+        let row_start_x = ((view_w - row_total_w) * 0.5).round();
 
         for (idx, win) in wins.iter().enumerate() {
             let row = idx / cols;
             let col = idx % cols;
-            let cx = (grid_x + col as f64 * (card_w + gap)).round();
+            let cx = (row_start_x + col as f64 * (card_w + gap)).round();
             let cy = (cards_y + row as f64 * (card_h + gap)).round();
             if cy + card_h > view_h - 32.0 {
                 break;
             }
             next_section_y = next_section_y.max(cy + card_h + 28.0);
+            let is_kb_selected = selected_win_idx == Some(idx);
+            let is_being_dragged = active_drag.is_some_and(|d| d.address == win.address);
             draw_window_card(
                 cr,
                 win,
@@ -725,7 +1018,8 @@ fn draw_overview(
                 card_w,
                 card_h,
                 false,
-                t,
+                is_kb_selected,
+                if is_being_dragged { 0.35 * t } else { t },
                 pointer_xy,
                 desktop_apps,
                 cache,
@@ -776,6 +1070,7 @@ fn draw_overview(
                 card_w,
                 card_h,
                 true,
+                false,
                 t,
                 pointer_xy,
                 desktop_apps,
@@ -784,6 +1079,34 @@ fn draw_overview(
                 hits,
             );
         }
+    }
+
+    // 5. Floating Drag Ghost Pill when dragging a window card onto a workspace pill.
+    if let Some(d) = active_drag {
+        let gw = 164.0;
+        let gh = 36.0;
+        let gx = (d.cur_x - gw * 0.5).round();
+        let gy = (d.cur_y - gh * 0.5 - 10.0).round();
+        rounded_rect_path(cr, gx - 2.0, gy + 5.0, gw + 4.0, gh + 2.0, 18.0);
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.42 * t);
+        let _ = cr.fill();
+        rounded_rect_path(cr, gx, gy, gw, gh, 18.0);
+        cr.set_source_rgba(0.08, 0.09, 0.12, 0.96 * t);
+        let _ = cr.fill();
+        rounded_rect_path(cr, gx + 0.5, gy + 0.5, gw - 1.0, gh - 1.0, 17.5);
+        cr.set_source_rgba(ar, ag, ab, 0.85 * t);
+        cr.set_line_width(1.3);
+        let _ = cr.stroke();
+        draw_pango_text(
+            cr,
+            &format!("Move · {}", d.app_name),
+            gx + 10.0,
+            gy + 9.0,
+            gw - 20.0,
+            "Inter SemiBold 8.8",
+            pango::Alignment::Center,
+            (0.97, 0.98, 1.0, t),
+        );
     }
 }
 
@@ -796,6 +1119,7 @@ fn draw_window_card(
     card_w: f64,
     card_h: f64,
     is_minimized_card: bool,
+    is_kb_selected: bool,
     t: f64,
     pointer_xy: Option<(f64, f64)>,
     desktop_apps: &[AppRecord],
@@ -803,15 +1127,23 @@ fn draw_window_card(
     thumbnail: Option<&cairo::ImageSurface>,
     hits: &mut OverviewHitMap,
 ) {
-    let card_rect = RectF { x: cx, y: cy, w: card_w, h: card_h };
+    let base_rect = RectF { x: cx, y: cy, w: card_w, h: card_h };
     hits.targets
-        .push((HitTarget::FocusWindow(win.address.clone()), card_rect));
-    let card_hov = pointer_xy.is_some_and(|(mx, my)| card_rect.contains(mx, my));
+        .push((HitTarget::FocusWindow(win.address.clone()), base_rect));
+    let card_hov = pointer_xy.is_some_and(|(mx, my)| base_rect.contains(mx, my)) || is_kb_selected;
+    let cy = if card_hov { cy - 4.0 } else { cy };
 
     let class_lower = win.class.trim().to_ascii_lowercase();
     let icon_hint = resolve_icon_hint(&class_lower, desktop_apps);
     let resolved = cache.resolve(&class_lower, &icon_hint);
     let (cr_a, cg_a, cb_a) = resolved.accent_rgb;
+
+    // Soft elevated shadow under hovered/selected cards.
+    if card_hov {
+        rounded_rect_path(cr, cx - 2.0, cy + 8.0, card_w + 4.0, card_h + 2.0, 22.0);
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.42 * t);
+        let _ = cr.fill();
+    }
 
     rounded_rect_path(cr, cx, cy, card_w, card_h, 20.0);
     if card_hov {

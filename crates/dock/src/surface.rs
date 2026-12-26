@@ -19,6 +19,7 @@ use rivet_services::compositor::WindowInfo;
 use rivet_services::desktop::{AppRecord, load_applications};
 use rivet_ui::fluid_surface::{LayerKeyboardPolicy, configure_layer_window};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -91,6 +92,7 @@ struct DockRuntime {
     anim_mode: AnimationMode,
     accent_cache: IconAccentCache,
     desktop_apps: Vec<AppRecord>,
+    thumbnails: HashMap<String, cairo::ImageSurface>,
     hits: DockHitRegions,
     pointer_xy: Option<(f64, f64)>,
     pointer_cursor: bool,
@@ -241,6 +243,7 @@ impl DockSurface {
             anim_mode,
             accent_cache,
             desktop_apps,
+            thumbnails: HashMap::new(),
             hits: DockHitRegions::default(),
             pointer_xy: None,
             pointer_cursor: false,
@@ -259,6 +262,7 @@ impl DockSurface {
                 pointer_xy,
                 ref desktop_apps,
                 ref mut accent_cache,
+                ref thumbnails,
                 ..
             } = *rt;
             draw_dock_and_shelves(
@@ -270,6 +274,7 @@ impl DockSurface {
                 pointer_xy,
                 desktop_apps,
                 accent_cache,
+                thumbnails,
                 &mut hits,
             );
             rt.hits = hits;
@@ -619,6 +624,8 @@ impl DockSurface {
     pub fn update_windows(&self, windows: Vec<WindowInfo>) {
         let should_wake = {
             let mut rt = self.runtime.borrow_mut();
+            rt.thumbnails
+                .retain(|addr, _| windows.iter().any(|w| &w.address == addr));
             let DockRuntime {
                 ref mut model,
                 ref desktop_apps,
@@ -635,6 +642,30 @@ impl DockSurface {
         };
         if should_wake {
             self.wake();
+        }
+    }
+
+    pub fn update_thumbnails(&self, thumbs: Vec<(String, i32, i32, i32, Vec<u8>)>) {
+        if thumbs.is_empty() {
+            return;
+        }
+        let redraw = {
+            let mut rt = self.runtime.borrow_mut();
+            for (addr, width, height, stride, bgra) in thumbs {
+                if let Ok(surf) = cairo::ImageSurface::create_for_data(
+                    bgra,
+                    cairo::Format::ARgb32,
+                    width,
+                    height,
+                    stride,
+                ) {
+                    rt.thumbnails.insert(addr, surf);
+                }
+            }
+            rt.model.open && rt.model.hovered_class.is_some()
+        };
+        if redraw {
+            self.area.queue_draw();
         }
     }
 
@@ -785,6 +816,7 @@ fn draw_dock_and_shelves(
     pointer_xy: Option<(f64, f64)>,
     desktop_apps: &[AppRecord],
     cache: &mut IconAccentCache,
+    thumbnails: &HashMap<String, cairo::ImageSurface>,
     hits: &mut DockHitRegions,
 ) {
     if !frame.visible || frame.dock_alpha <= 0.01 {
@@ -990,6 +1022,7 @@ fn draw_dock_and_shelves(
                 pointer_xy,
                 desktop_apps,
                 cache,
+                thumbnails,
                 hits,
             );
         } else {
@@ -1035,10 +1068,16 @@ fn draw_running_preview_shelf(
     pointer_xy: Option<(f64, f64)>,
     desktop_apps: &[AppRecord],
     cache: &mut IconAccentCache,
+    thumbnails: &HashMap<String, cairo::ImageSurface>,
     hits: &mut DockHitRegions,
 ) {
-    let card_w = 188.0;
-    let card_h = 84.0;
+    let has_any_thumb = group
+        .windows
+        .iter()
+        .take(4)
+        .any(|w| thumbnails.contains_key(&w.address));
+    let card_w = if has_any_thumb { 212.0 } else { 188.0 };
+    let card_h = if has_any_thumb { 154.0 } else { 84.0 };
     let gap = 10.0;
     let header_h = 28.0;
     let max_cards = group.windows.len().min(4);
@@ -1211,15 +1250,59 @@ fn draw_running_preview_shelf(
         } else {
             win.title.as_str()
         };
-        draw_pango_multiline(
-            cr,
-            title_text,
-            cx_card + 10.0,
-            cy_card + 40.0,
-            card_w - 20.0,
-            "Inter Medium 9",
-            (0.97, 0.97, 0.99, p_alpha),
-        );
+        if has_any_thumb {
+            let tx = cx_card + 8.0;
+            let ty = cy_card + 36.0;
+            let tw = card_w - 16.0;
+            let th = 90.0;
+            cr.save().ok();
+            rounded_rect_path(cr, tx, ty, tw, th, 8.0);
+            cr.clip();
+            if let Some(surf) = thumbnails.get(&win.address) {
+                let sw = surf.width() as f64;
+                let sh = surf.height() as f64;
+                if sw > 0.0 && sh > 0.0 {
+                    let scale = (tw / sw).max(th / sh);
+                    let dw = sw * scale;
+                    let dh = sh * scale;
+                    cr.translate(tx + (tw - dw) * 0.5, ty + (th - dh) * 0.5);
+                    cr.scale(scale, scale);
+                    let _ = cr.set_source_surface(surf, 0.0, 0.0);
+                    cr.source().set_filter(cairo::Filter::Bilinear);
+                    let _ = cr.paint_with_alpha(p_alpha);
+                }
+            } else {
+                cr.set_source_rgba(0.08, 0.08, 0.11, 0.90 * p_alpha);
+                cr.rectangle(tx, ty, tw, th);
+                let _ = cr.fill();
+            }
+            cr.restore().ok();
+            rounded_rect_path(cr, tx + 0.5, ty + 0.5, tw - 1.0, th - 1.0, 7.5);
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.10 * p_alpha);
+            cr.set_line_width(1.0);
+            let _ = cr.stroke();
+
+            draw_pango_text(
+                cr,
+                title_text,
+                cx_card + 10.0,
+                cy_card + card_h - 22.0,
+                card_w - 20.0,
+                "Inter Medium 8.2",
+                pango::Alignment::Left,
+                (0.90, 0.91, 0.95, p_alpha),
+            );
+        } else {
+            draw_pango_multiline(
+                cr,
+                title_text,
+                cx_card + 10.0,
+                cy_card + 40.0,
+                card_w - 20.0,
+                "Inter Medium 9",
+                (0.97, 0.97, 0.99, p_alpha),
+            );
+        }
     }
     cr.restore().ok();
 }

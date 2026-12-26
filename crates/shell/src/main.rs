@@ -701,8 +701,15 @@ fn start_background_services(
                             .await
                             .unwrap_or_default();
                             if !thumbs.is_empty() {
+                                let dock_thumbs: Vec<_> = thumbs
+                                    .iter()
+                                    .map(|(a, t)| {
+                                        (a.clone(), t.width, t.height, t.stride, t.bgra.clone())
+                                    })
+                                    .collect();
                                 glib::MainContext::default().invoke(move || {
                                     with_overview(|ov| ov.update_thumbnails(thumbs));
+                                    with_dock(|dock| dock.update_thumbnails(dock_thumbs));
                                 });
                             }
                         });
@@ -790,6 +797,15 @@ fn start_background_services(
                             OverviewAction::SwitchWorkspace(id) => {
                                 hypr_ov.switch_workspace(id).await;
                                 Some(id)
+                            }
+                            OverviewAction::MoveWindowToWorkspace {
+                                address,
+                                workspace_id,
+                            } => {
+                                hypr_ov
+                                    .move_window_to_workspace(&address, workspace_id)
+                                    .await;
+                                None
                             }
                             OverviewAction::ToggleWorkspaceTiling => {
                                 let now_floating = hypr_ov.toggle_workspace_tiling().await;
