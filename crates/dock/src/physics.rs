@@ -358,6 +358,8 @@ mod tests {
                     focus_history_id: 1,
                     mapped: true,
                     floating: false,
+                    at: [0, 0],
+                    size: [1280, 720],
                 },
                 WindowInfo {
                     address: "0x2".into(),
@@ -368,6 +370,8 @@ mod tests {
                     focus_history_id: 0,
                     mapped: true,
                     floating: false,
+                    at: [0, 0],
+                    size: [1280, 720],
                 },
                 WindowInfo {
                     address: "0x3".into(),
@@ -378,6 +382,8 @@ mod tests {
                     focus_history_id: 2,
                     mapped: true,
                     floating: false,
+                    at: [0, 0],
+                    size: [1280, 720],
                 },
             ],
             |_, _| (0.11, 0.72, 0.33),

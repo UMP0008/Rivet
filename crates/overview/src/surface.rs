@@ -1,4 +1,5 @@
 use crate::model::OverviewModel;
+use crate::thumbnails::ThumbnailData;
 use gtk::cairo;
 use gtk::gdk;
 use gtk::gdk::prelude::GdkCairoContextExt;
@@ -17,6 +18,7 @@ use rivet_dynamic_island::accent::IconAccentCache;
 use rivet_services::compositor::{WindowInfo, WorkspaceInfo};
 use rivet_services::desktop::{AppRecord, load_applications};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::rc::Rc;
 
@@ -94,6 +96,7 @@ struct OverviewRuntime {
     pointer_cursor: bool,
     desktop_apps: Vec<AppRecord>,
     accent_cache: IconAccentCache,
+    thumbnails: HashMap<String, cairo::ImageSurface>,
     hits: OverviewHitMap,
     on_action: Option<ActionCallback>,
 }
@@ -151,6 +154,7 @@ impl OverviewSurface {
             pointer_cursor: false,
             desktop_apps: load_applications(),
             accent_cache: IconAccentCache::default(),
+            thumbnails: HashMap::new(),
             hits: OverviewHitMap::default(),
             on_action: None,
         }));
@@ -165,6 +169,7 @@ impl OverviewSurface {
                 pointer_xy,
                 ref desktop_apps,
                 ref mut accent_cache,
+                ref thumbnails,
                 ..
             } = *rt;
             draw_overview(
@@ -176,6 +181,7 @@ impl OverviewSurface {
                 pointer_xy,
                 desktop_apps,
                 accent_cache,
+                thumbnails,
                 &mut hits,
             );
             rt.hits = hits;
@@ -340,11 +346,37 @@ impl OverviewSurface {
         workspaces: Vec<WorkspaceInfo>,
         windows: Vec<WindowInfo>,
     ) {
-        self.runtime
-            .borrow_mut()
-            .model
-            .update_state(active_ws, workspaces, windows);
-        if self.is_open() {
+        let mut rt = self.runtime.borrow_mut();
+        rt.thumbnails
+            .retain(|addr, _| windows.iter().any(|w| &w.address == addr));
+        rt.model.update_state(active_ws, workspaces, windows);
+        let open = rt.target_open;
+        drop(rt);
+        if open {
+            self.area.queue_draw();
+        }
+    }
+
+    pub fn update_thumbnails(&self, thumbs: Vec<(String, ThumbnailData)>) {
+        if thumbs.is_empty() {
+            return;
+        }
+        let open = {
+            let mut rt = self.runtime.borrow_mut();
+            for (addr, t) in thumbs {
+                if let Ok(surf) = cairo::ImageSurface::create_for_data(
+                    t.bgra,
+                    cairo::Format::ARgb32,
+                    t.width,
+                    t.height,
+                    t.stride,
+                ) {
+                    rt.thumbnails.insert(addr, surf);
+                }
+            }
+            rt.target_open
+        };
+        if open {
             self.area.queue_draw();
         }
     }
@@ -472,6 +504,7 @@ fn draw_overview(
     pointer_xy: Option<(f64, f64)>,
     desktop_apps: &[AppRecord],
     cache: &mut IconAccentCache,
+    thumbnails: &HashMap<String, cairo::ImageSurface>,
     hits: &mut OverviewHitMap,
 ) {
     if raw_progress <= 0.005 {
@@ -669,11 +702,11 @@ fn draw_overview(
         } else {
             3
         };
-        let gap = 16.0;
+        let gap = 18.0;
         let card_w = ((grid_w - gap * (cols as f64 - 1.0)) / cols as f64)
-            .min(360.0)
+            .min(380.0)
             .floor();
-        let card_h = 152.0;
+        let card_h = 256.0;
 
         for (idx, win) in wins.iter().enumerate() {
             let row = idx / cols;
@@ -696,6 +729,7 @@ fn draw_overview(
                 pointer_xy,
                 desktop_apps,
                 cache,
+                thumbnails.get(&win.address),
                 hits,
             );
         }
@@ -746,6 +780,7 @@ fn draw_overview(
                 pointer_xy,
                 desktop_apps,
                 cache,
+                thumbnails.get(&win.address),
                 hits,
             );
         }
@@ -765,6 +800,7 @@ fn draw_window_card(
     pointer_xy: Option<(f64, f64)>,
     desktop_apps: &[AppRecord],
     cache: &mut IconAccentCache,
+    thumbnail: Option<&cairo::ImageSurface>,
     hits: &mut OverviewHitMap,
 ) {
     let card_rect = RectF { x: cx, y: cy, w: card_w, h: card_h };
@@ -896,17 +932,17 @@ fn draw_window_card(
     } else {
         win.title.as_str()
     };
-    draw_pango_multiline(
-        cr,
-        title_txt,
-        cx + 16.0,
-        cy + 60.0,
-        card_w - 32.0,
-        "Inter Medium 9.2",
-        (0.84, 0.86, 0.90, t),
-    );
 
     if is_minimized_card {
+        draw_pango_multiline(
+            cr,
+            title_txt,
+            cx + 16.0,
+            cy + 60.0,
+            card_w - 32.0,
+            "Inter Medium 9.2",
+            (0.84, 0.86, 0.90, t),
+        );
         let badge_w = 76.0;
         let badge_h = 22.0;
         let bx = cx + 16.0;
@@ -925,11 +961,66 @@ fn draw_window_card(
             (1.0, 0.80, 0.35, t),
         );
     } else {
-        let mode_w = 66.0;
+        // Live window thumbnail preview (concentric rounded rect inside card).
+        let thumb_x = cx + 12.0;
+        let thumb_y = cy + 56.0;
+        let thumb_w = (card_w - 24.0).max(40.0);
+        let thumb_h = (card_h - 102.0).max(60.0);
+        let thumb_r = 12.0;
+
+        cr.save().ok();
+        rounded_rect_path(cr, thumb_x, thumb_y, thumb_w, thumb_h, thumb_r);
+        cr.clip();
+        if let Some(surf) = thumbnail {
+            let sw = surf.width() as f64;
+            let sh = surf.height() as f64;
+            if sw > 0.0 && sh > 0.0 {
+                let scale = (thumb_w / sw).max(thumb_h / sh);
+                let draw_w = sw * scale;
+                let draw_h = sh * scale;
+                let ox = thumb_x + (thumb_w - draw_w) * 0.5;
+                let oy = thumb_y + (thumb_h - draw_h) * 0.5;
+                cr.translate(ox, oy);
+                cr.scale(scale, scale);
+                let _ = cr.set_source_surface(surf, 0.0, 0.0);
+                cr.source().set_filter(cairo::Filter::Bilinear);
+                let _ = cr.paint_with_alpha(t);
+            }
+        } else {
+            cr.set_source_rgba(0.08, 0.08, 0.11, 0.95 * t);
+            cr.rectangle(thumb_x, thumb_y, thumb_w, thumb_h);
+            let _ = cr.fill();
+            draw_app_icon(
+                cr,
+                resolved.pixbuf.as_ref(),
+                &class_lower,
+                thumb_x + (thumb_w - 42.0) * 0.5,
+                thumb_y + (thumb_h - 42.0) * 0.5,
+                42.0,
+                resolved.accent_rgb,
+                0.78 * t,
+            );
+        }
+        cr.restore().ok();
+
+        rounded_rect_path(
+            cr,
+            thumb_x + 0.5,
+            thumb_y + 0.5,
+            thumb_w - 1.0,
+            thumb_h - 1.0,
+            thumb_r,
+        );
+        cr.set_source_rgba(1.0, 1.0, 1.0, (if card_hov { 0.18 } else { 0.10 }) * t);
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
+
+        // Bottom bar: Float/Tile toggle pill on left + single-line window title on right.
+        let mode_w = 64.0;
         let mode_h = 22.0;
         let mode_rect = RectF {
-            x: cx + 16.0,
-            y: cy + card_h - mode_h - 14.0,
+            x: cx + 14.0,
+            y: cy + card_h - mode_h - 12.0,
             w: mode_w,
             h: mode_h,
         };
@@ -952,6 +1043,17 @@ fn draw_window_card(
             "Inter SemiBold 7.8",
             pango::Alignment::Center,
             (0.94, 0.95, 0.98, t),
+        );
+
+        draw_pango_text(
+            cr,
+            title_txt,
+            mode_rect.x + mode_w + 10.0,
+            mode_rect.y + 3.0,
+            (card_w - mode_w - 38.0).max(40.0),
+            "Inter Medium 8.6",
+            pango::Alignment::Left,
+            (0.76, 0.78, 0.84, t),
         );
     }
 }

@@ -13,7 +13,7 @@ use rivet_desktop_widgets::DesktopWidgetsSurface;
 use rivet_dock::{DockAction, DockSurface};
 use rivet_dynamic_island::DynamicIslandSurface;
 use rivet_lock_screen::LockScreenSurface;
-use rivet_overview::{OverviewAction, OverviewSurface};
+use rivet_overview::{OverviewAction, OverviewSurface, capture_workspace_thumbnails};
 use rivet_pet::PetOverlay;
 use rivet_system_controls::SystemControlsSurface;
 use rivet_wallpaper_switcher::WallpaperSwitcherSurface;
@@ -659,6 +659,56 @@ fn start_background_services(
             });
 
             if let Some(hypr) = hypr_backend.clone() {
+                let thumb_gen = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+                let schedule_thumb_capture = {
+                    let thumb_gen = thumb_gen.clone();
+                    let hypr_cap = hypr.clone();
+                    move |delay_ms: u64| {
+                        let token = thumb_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                        let gen_ref = thumb_gen.clone();
+                        let h = hypr_cap.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                            if gen_ref.load(std::sync::atomic::Ordering::SeqCst) != token {
+                                return;
+                            }
+                            let (ov_open_tx, ov_open_rx) = tokio::sync::oneshot::channel::<bool>();
+                            glib::MainContext::default().invoke(move || {
+                                let mut open = false;
+                                with_overview(|ov| open = ov.is_open());
+                                let _ = ov_open_tx.send(open);
+                            });
+                            if ov_open_rx.await.unwrap_or(true) {
+                                return;
+                            }
+                            let (clients, active_ws) = tokio::join!(
+                                h.query_clients(),
+                                h.try_query_active_workspace_id(),
+                            );
+                            let Some(ws_id) = active_ws else {
+                                return;
+                            };
+                            let ws_wins: Vec<_> = clients
+                                .into_iter()
+                                .filter(|w| !w.is_minimized() && w.workspace_id == ws_id)
+                                .collect();
+                            if ws_wins.is_empty() {
+                                return;
+                            }
+                            let thumbs = tokio::task::spawn_blocking(move || {
+                                capture_workspace_thumbnails(&ws_wins)
+                            })
+                            .await
+                            .unwrap_or_default();
+                            if !thumbs.is_empty() {
+                                glib::MainContext::default().invoke(move || {
+                                    with_overview(|ov| ov.update_thumbnails(thumbs));
+                                });
+                            }
+                        });
+                    }
+                };
+
                 let (initial_clients, initial_ws, initial_active_ws) = tokio::join!(
                     hypr.query_clients(),
                     hypr.query_workspaces(),
@@ -671,6 +721,7 @@ fn start_background_services(
                         ov.update_state(initial_active_ws, initial_ws, clients_for_overview);
                     });
                 });
+                schedule_thumb_capture(550);
 
                 let hypr_dock = hypr.clone();
                 tokio::spawn(async move {
@@ -777,6 +828,7 @@ fn start_background_services(
                 let (ws_tx, mut ws_rx) = tokio::sync::mpsc::channel(32);
                 hypr.spawn_event_stream(ws_tx);
                 let hypr_query = hypr.clone();
+                let cap_on_event = schedule_thumb_capture.clone();
                 tokio::spawn(async move {
                     while let Some(ev) = ws_rx.recv().await {
                         match ev {
@@ -801,6 +853,7 @@ fn start_background_services(
                                         ov.update_state(active_ws, ws_list, clients_ov);
                                     });
                                 });
+                                cap_on_event(340);
                             }
                             CompositorEvent::WindowsChanged
                             | CompositorEvent::FocusedMonitorChanged { .. } => {
@@ -818,6 +871,7 @@ fn start_background_services(
                                         });
                                     }
                                 });
+                                cap_on_event(420);
                             }
                         }
                     }

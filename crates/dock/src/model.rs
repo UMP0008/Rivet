@@ -333,6 +333,8 @@ mod tests {
             focus_history_id: fh,
             mapped: true,
             floating: false,
+            at: [0, 0],
+            size: [1280, 720],
         }
     }
 
