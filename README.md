@@ -22,13 +22,21 @@
 
 ## Screenshots
 
-| Liquid Notifications | Spatial App Finder |
-|---|---|
-| ![Liquid Notifications](assets/screenshots/notifications.png) | ![Spatial App Finder](assets/screenshots/app-finder.png) |
+### Native Wayland Lock Screen (`ext-session-lock-v1`)
+![Rivet Lock Screen](assets/screenshots/lock-screen.png)
 
-| Wallpaper Switcher & Accent Sync | One UI System Controls |
+### Dynamic Island & Notifications
+| Liquid Notifications | Dynamic Island Media Notch |
 |---|---|
-| ![Wallpaper Switcher](assets/screenshots/wallpaper-switcher.png) | ![System Controls](assets/screenshots/system-controls.png) |
+| ![Liquid Notifications](assets/screenshots/notifications.png) | ![Media Notch](assets/screenshots/media-notch.png) |
+
+### Wallpaper Switcher & Accent Sync
+![Wallpaper Switcher](assets/screenshots/wallpaper-switcher.png)
+
+### Spatial App Finder & System Controls
+| Spatial App Finder | One UI System Controls |
+|---|---|
+| ![Spatial App Finder](assets/screenshots/app-finder.png) | ![System Controls](assets/screenshots/system-controls.png) |
 
 ---
 
