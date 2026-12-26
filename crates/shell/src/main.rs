@@ -488,6 +488,7 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 shell.overview.close();
                 shell.system_controls.close();
                 shell.wallpaper_switcher.close();
+                shell.dynamic_island.clear();
                 shell.lock_screen.lock();
                 IpcResponse::Ok
             }
@@ -1090,12 +1091,19 @@ fn start_background_services(
                     while let Some(ev) = notif_rx.recv().await {
                         glib::MainContext::default().invoke(move || match ev {
                             NotificationEvent::Notify(n) => {
-                                let mut dot_accent = (0.40, 0.72, 1.0);
-                                with_island(|island| {
-                                    dot_accent = island.on_incoming_notification(n);
-                                });
-                                // Privacy-preserving dot only on lock screen (real app accent, no private text).
-                                with_lock(|lock| lock.on_notification_dot(dot_accent));
+                                let mut is_locked = false;
+                                with_lock(|lock| is_locked = lock.is_locked());
+                                if is_locked {
+                                    // Never pop Dynamic Island overlay cards over the lockscreen clock;
+                                    // only display a privacy-safe accent dot on the lock screen.
+                                    with_lock(|lock| lock.on_notification_dot((0.40, 0.72, 1.0)));
+                                } else {
+                                    let mut dot_accent = (0.40, 0.72, 1.0);
+                                    with_island(|island| {
+                                        dot_accent = island.on_incoming_notification(n);
+                                    });
+                                    with_lock(|lock| lock.on_notification_dot(dot_accent));
+                                }
                             }
                             NotificationEvent::Close(id) => {
                                 with_island(|island| island.on_close_notification(id));

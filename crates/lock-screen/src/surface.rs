@@ -959,10 +959,10 @@ fn draw_lock_screen(
         .unwrap_or_default();
 
     let has_media = is_primary && cfg.show_media_player && model.has_active_media();
-    let lock_clock_y = (if has_media { h * 0.11 } else { h * 0.22 }) + glide_y;
+    let lock_clock_y = (if has_media { h * 0.085 } else { h * 0.19 }) + glide_y;
     let base_clock_size = cfg.clock_size.clamp(64.0, 150.0);
     let active_clock_size = if has_media {
-        (base_clock_size * 0.66).round()
+        (base_clock_size * 0.64).round()
     } else {
         base_clock_size.round()
     };
@@ -982,17 +982,20 @@ fn draw_lock_screen(
     let default_tb = (ab * 0.22 + 0.78).clamp(0.0, 1.0);
     let (cr_r, cr_g, cr_b) = parse_hex_rgb(&cfg.clock_color, (default_tr, default_tg, default_tb));
     let (tr, tg, tb) = parse_hex_rgb(&cfg.accent_color, (default_tr, default_tg, default_tb));
-    let date_y = lock_clock_y + active_clock_size * 1.42;
+    // Pango points at 96 DPI render ~1.333 px per pt; give generous vertical breathing room.
+    let clock_block_h = active_clock_size * 1.58;
+    let date_y = lock_clock_y + clock_block_h + 6.0;
     let date_font = format!("{ui_family} SemiBold 15.5");
     let (dr, dg, db) = parse_hex_rgb(&cfg.date_color, (0.95, 0.96, 0.99));
 
-    if ui_alpha > 0.01 && !cfg.greeting.trim().is_empty() {
+    let has_greeting = !cfg.greeting.trim().is_empty();
+    if ui_alpha > 0.01 && has_greeting {
         let greet_font = format!("{ui_family} Medium 11.5");
         draw_pango_text(
             cr,
             cfg.greeting.trim(),
             0.0,
-            date_y + 28.0,
+            date_y + 32.0,
             w,
             &greet_font,
             pango::Alignment::Center,
@@ -1000,20 +1003,26 @@ fn draw_lock_screen(
         );
     }
 
+    let below_header_y = date_y + if has_greeting { 68.0 } else { 42.0 };
+
     // 4. Privacy-Safe Notification Indicators (dots + count only; NEVER private content)
     if ui_alpha > 0.01 && !model.notification_dots.is_empty() {
         let count = model.notification_dots.len();
-        let pill_w = 156.0 + (count.min(4) as f64) * 10.0;
-        let pill_h = 28.0;
+        let pill_w = 160.0 + (count.min(4) as f64) * 10.0;
+        let pill_h = 30.0;
         let px = ((w - pill_w) * 0.5).round();
-        let py = date_y + 36.0;
-        rounded_rect_path(cr, px, py, pill_w, pill_h, 14.0);
-        cr.set_source_rgba(0.0, 0.0, 0.0, 0.62 * master_alpha);
+        let py = below_header_y + 12.0;
+        rounded_rect_path(cr, px, py, pill_w, pill_h, 15.0);
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.64 * ui_alpha);
         let _ = cr.fill();
+        rounded_rect_path(cr, px + 0.5, py + 0.5, pill_w - 1.0, pill_h - 1.0, 14.5);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.12 * ui_alpha);
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
 
         let mut dx = px + 16.0;
         for &(dr, dg, db) in model.notification_dots.iter().take(4) {
-            cr.set_source_rgba(dr, dg, db, 0.96 * master_alpha);
+            cr.set_source_rgba(dr, dg, db, 0.96 * ui_alpha);
             cr.arc(dx, py + pill_h * 0.5, 4.0, 0.0, std::f64::consts::TAU);
             let _ = cr.fill();
             dx += 11.0;
@@ -1027,11 +1036,11 @@ fn draw_lock_screen(
             cr,
             &label,
             dx + 4.0,
-            py + 6.0,
+            py + 7.0,
             pill_w - (dx - px) - 12.0,
             "Inter Medium 9",
             pango::Alignment::Left,
-            (0.92, 0.93, 0.97, 0.90 * master_alpha),
+            (0.92, 0.93, 0.97, 0.90 * ui_alpha),
         );
     }
 
@@ -1039,18 +1048,19 @@ fn draw_lock_screen(
         return;
     }
 
-    // 5. Music State: Redesigned Editorial Media Card + Repositioned Synced Lyrics BELOW Card
+    // 5. Music State: Editorial Media Card + Synced Lyrics BELOW Card (generous gap below clock/notifications)
     if let Some(ref media) = model.media
         && has_media
+        && ui_alpha > 0.01
     {
         let card_w = 448.0_f64.min(w - 64.0);
         let card_h = 86.0;
         let card_x = ((w - card_w) * 0.5).round();
-        let card_y = (date_y
+        let card_y = (below_header_y
             + if model.notification_dots.is_empty() {
-                48.0
+                26.0
             } else {
-                82.0
+                64.0
             })
             + glide_y * 0.45;
         draw_media_card(
@@ -1063,7 +1073,7 @@ fn draw_lock_screen(
             model,
             art,
             (tr, tg, tb),
-            master_alpha,
+            ui_alpha,
             hits,
         );
 
@@ -1081,7 +1091,7 @@ fn draw_lock_screen(
                     w * 0.68,
                     &lyr_font_sub,
                     pango::Alignment::Center,
-                    (0.90, 0.92, 0.96, 0.36 * master_alpha),
+                    (0.90, 0.92, 0.96, 0.36 * ui_alpha),
                 );
             }
             if let Some(curr) = curr_l {
@@ -1093,7 +1103,7 @@ fn draw_lock_screen(
                     w * 0.76,
                     &lyr_font_cur,
                     pango::Alignment::Center,
-                    (0.99, 0.99, 1.0, 0.96 * master_alpha),
+                    (0.99, 0.99, 1.0, 0.96 * ui_alpha),
                 );
             }
             if let Some(next) = next_l {
@@ -1105,7 +1115,7 @@ fn draw_lock_screen(
                     w * 0.68,
                     &lyr_font_sub,
                     pango::Alignment::Center,
-                    (0.90, 0.92, 0.96, 0.36 * master_alpha),
+                    (0.90, 0.92, 0.96, 0.36 * ui_alpha),
                 );
             }
         }
@@ -1297,7 +1307,7 @@ fn draw_lock_screen(
         let shadow_a = 0.36 * (1.0 - aod_ease) * clock_vis;
         let clock_a = (0.98 - 0.38 * aod_ease) * clock_vis;
         let date_a = (0.88 - 0.42 * aod_ease) * clock_vis;
-        let block_h = active_clock_size * 1.42;
+        let block_h = clock_block_h + 6.0;
 
         cr.save().ok();
         cr.translate(w * 0.5 + shift_x, morphed_y + block_h * 0.5);
