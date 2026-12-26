@@ -2,16 +2,17 @@
 set -euo pipefail
 
 # Replaces Arch's scrolling boot text with the pure-AMOLED Rivet Plymouth splash
-# featuring the Polished Copper Rivet logo, adds `plymouth` to mkinitcpio HOOKS,
+# featuring the Rivet emblem, adds `plymouth` to mkinitcpio HOOKS,
 # enables silent kernel boot parameters, and rebuilds initramfs.
-# Run with: sudo /home/mughal_uzair/DOTS/scripts/install-plymouth-theme.sh
+# Run with: sudo ./scripts/install-plymouth-theme.sh
 
 if [[ "${EUID}" -ne 0 ]]; then
     echo "Please run as root: sudo $0"
     exit 1
 fi
 
-SRC_DIR="/home/mughal_uzair/DOTS/assets/plymouth/rivet"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SRC_DIR="${ROOT_DIR}/assets/plymouth/rivet"
 DEST_DIR="/usr/share/plymouth/themes/rivet"
 STAMP="$(date +%Y%m%d%H%M%S)"
 

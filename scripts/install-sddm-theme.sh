@@ -3,16 +3,17 @@ set -euo pipefail
 
 # Installs and activates the Rivet SDDM theme (matching the Rivet Lock Screen),
 # copying your active Rivet wallpaper and user avatar (~/.face) into the theme.
-# Run with: sudo /home/mughal_uzair/DOTS/scripts/install-sddm-theme.sh
+# Run with: sudo ./scripts/install-sddm-theme.sh
 
 if [[ "${EUID}" -ne 0 ]]; then
     echo "Please run as root: sudo $0"
     exit 1
 fi
 
-REAL_USER="${SUDO_USER:-mughal_uzair}"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REAL_USER="${SUDO_USER:-$USER}"
 REAL_HOME="$(getent passwd "${REAL_USER}" | cut -d: -f6)"
-SRC_DIR="/home/mughal_uzair/DOTS/assets/sddm/rivet"
+SRC_DIR="${ROOT_DIR}/assets/sddm/rivet"
 DEST_DIR="/usr/share/sddm/themes/rivet"
 
 echo "==> 1. Installing Rivet SDDM theme to ${DEST_DIR}..."

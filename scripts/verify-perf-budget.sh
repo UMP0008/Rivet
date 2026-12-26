@@ -9,8 +9,9 @@ if [[ -z "${PID}" ]]; then
     exit 1
 fi
 
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RIVETCTL="${HOME}/.local/bin/rivetctl"
-[[ -x "${RIVETCTL}" ]] || RIVETCTL="/home/mughal_uzair/DOTS/target/release/rivetctl"
+[[ -x "${RIVETCTL}" ]] || RIVETCTL="${ROOT_DIR}/target/release/rivetctl"
 
 PING_OUT="$("${RIVETCTL}" ping 2>&1 || true)"
 if [[ "${PING_OUT}" != "pong" ]]; then

@@ -1477,7 +1477,7 @@ fn load_rivet_logo_pixbuf(size: i32) -> Option<Pixbuf> {
     if let Ok(home) = std::env::var("HOME") {
         candidates.push(format!("{home}/.local/share/icons/hicolor/256x256/apps/rivet.png"));
     }
-    candidates.push("/home/mughal_uzair/DOTS/assets/rivet-logo.png".to_string());
+    candidates.push("/usr/share/icons/hicolor/256x256/apps/rivet.png".to_string());
     candidates.push("assets/rivet-logo.png".to_string());
     for p in candidates {
         if Path::new(&p).is_file()
