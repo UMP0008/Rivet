@@ -189,28 +189,37 @@ impl DynamicIslandSurface {
         area.set_vexpand(true);
 
         install_island_sudo_css();
-        let sudo_box = GtkBox::new(Orientation::Horizontal, 8);
+        let sudo_box = GtkBox::new(Orientation::Horizontal, 6);
         sudo_box.set_visible(false);
         sudo_box.set_halign(Align::Center);
         sudo_box.set_valign(Align::Start);
-        sudo_box.set_margin_top(64);
-        sudo_box.set_width_request(396);
+        sudo_box.set_margin_top(48);
+        sudo_box.set_width_request(332);
         sudo_box.add_css_class("island-sudo-row");
 
         let sudo_entry = PasswordEntry::new();
         sudo_entry.set_show_peek_icon(true);
-        sudo_entry.set_placeholder_text(Some("Enter sudo password…"));
+        sudo_entry.set_placeholder_text(Some("Password"));
         sudo_entry.set_hexpand(true);
         sudo_entry.add_css_class("island-sudo-entry");
 
-        let sudo_cancel = Button::with_label("Cancel");
-        sudo_cancel.add_css_class("island-sudo-cancel");
-        let sudo_ok = Button::with_label("Unlock");
+        let sudo_ok = Button::with_label("→");
+        sudo_ok.set_width_request(32);
+        sudo_ok.set_height_request(32);
+        sudo_ok.set_valign(Align::Center);
+        sudo_ok.set_tooltip_text(Some("Authenticate"));
         sudo_ok.add_css_class("island-sudo-ok");
 
+        let sudo_cancel = Button::with_label("×");
+        sudo_cancel.set_width_request(32);
+        sudo_cancel.set_height_request(32);
+        sudo_cancel.set_valign(Align::Center);
+        sudo_cancel.set_tooltip_text(Some("Cancel (Esc)"));
+        sudo_cancel.add_css_class("island-sudo-cancel");
+
         sudo_box.append(&sudo_entry);
-        sudo_box.append(&sudo_cancel);
         sudo_box.append(&sudo_ok);
+        sudo_box.append(&sudo_cancel);
 
         let overlay = Overlay::new();
         overlay.set_child(Some(&area));
@@ -2656,24 +2665,11 @@ fn draw_workspace_content(
     id: i32,
     name: &str,
     ws_slide: f64,
-    accent: (f64, f64, f64),
+    _accent: (f64, f64, f64),
     expanded: bool,
     alpha: f64,
 ) {
     let cy = y + h * 0.5;
-    let badge_sz = (h - 16.0).clamp(24.0, 30.0);
-    let bx = x + 13.0;
-    let by = cy - badge_sz * 0.5;
-
-    // Soft One UI squircle numeral badge tinted with the active accent color.
-    rounded_rect_path(cr, bx, by, badge_sz, badge_sz, 10.0);
-    cr.set_source_rgba(accent.0, accent.1, accent.2, 0.24 * alpha);
-    let _ = cr.fill();
-    rounded_rect_path(cr, bx + 0.5, by + 0.5, badge_sz - 1.0, badge_sz - 1.0, 9.5);
-    cr.set_source_rgba(accent.0, accent.1, accent.2, 0.42 * alpha);
-    cr.set_line_width(1.0);
-    let _ = cr.stroke();
-
     let badge_text = if id > 0 {
         id.to_string()
     } else {
@@ -2682,24 +2678,32 @@ fn draw_workspace_content(
             .map(|c| c.to_string())
             .unwrap_or_else(|| "·".into())
     };
+
+    // Minimal Apple monochrome numeral on the left (no colored box, no border clutter).
     draw_pango_label_centered_y(
         cr,
         &badge_text,
-        bx,
+        x + 15.0,
         cy,
-        badge_sz,
-        "Inter Bold 10.5",
-        pango::Alignment::Center,
-        (0.98, 0.98, 1.0, alpha),
+        18.0,
+        "Inter SemiBold 9.5",
+        pango::Alignment::Left,
+        (0.95, 0.95, 0.97, 0.94 * alpha),
     );
 
-    // One UI fluid morphing pill-dots: inactive spaces are soft dots, active space
-    // smoothly glides and elongates into an accent capsule via `ws_slide`.
-    let count = id.clamp(5, 8) as usize;
-    let dot_d = 7.5;
-    let active_w = 24.0;
-    let gap = 7.0;
-    let mut widths = [dot_d; 8];
+    // Subtle vertical hairline separator.
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.14 * alpha);
+    cr.set_line_width(1.0);
+    cr.move_to(x + 34.5, cy - 6.0);
+    cr.line_to(x + 34.5, cy + 6.0);
+    let _ = cr.stroke();
+
+    // iOS-style minimal monochrome page-control dots: 5px inactive dots, 16px pure-white active capsule.
+    let count = id.clamp(4, 6) as usize;
+    let dot_d = 5.0;
+    let active_w = 16.0;
+    let gap = 5.5;
+    let mut widths = [dot_d; 6];
     let mut total_dots_w = 0.0;
     for (i, slot_w) in widths.iter_mut().enumerate().take(count) {
         let dist = ((i as f64 + 1.0) - ws_slide).abs();
@@ -2713,36 +2717,33 @@ fn draw_workspace_content(
     }
 
     let has_custom_name = !name.trim().is_empty() && name.trim() != badge_text;
-    let right_area_x = bx + badge_sz + 14.0;
-    let right_area_w = (x + w - 14.0 - right_area_x).max(20.0);
+    let right_area_x = x + 44.0;
+    let right_area_w = (x + w - 16.0 - right_area_x).max(20.0);
 
-    if (expanded || has_custom_name) && right_area_w > total_dots_w + 54.0 {
+    if (expanded || has_custom_name) && right_area_w > total_dots_w + 42.0 {
         let label = if has_custom_name {
             name.trim().to_string()
         } else {
-            format!("Space {badge_text}")
+            format!("Desktop {badge_text}")
         };
-        let label_w = (right_area_w - total_dots_w - 10.0).max(36.0);
+        let label_w = (right_area_w - total_dots_w - 8.0).max(32.0);
         draw_pango_label_centered_y(
             cr,
             &label,
             right_area_x,
             cy,
             label_w,
-            "Inter SemiBold 10",
+            "Inter Medium 8.8",
             pango::Alignment::Left,
-            (0.94, 0.95, 0.98, alpha),
+            (0.72, 0.73, 0.77, alpha),
         );
-        let mut dx = x + w - 15.0 - total_dots_w;
+        let mut dx = x + w - 16.0 - total_dots_w;
         for (i, &pw) in widths.iter().enumerate().take(count) {
             let dist = ((i as f64 + 1.0) - ws_slide).abs();
             let active_t = (1.0 - dist).clamp(0.0, 1.0);
             pill_path(cr, dx, cy - dot_d * 0.5, pw, dot_d);
-            let r = 1.0 * (1.0 - active_t) + accent.0 * active_t;
-            let g = 1.0 * (1.0 - active_t) + accent.1 * active_t;
-            let b = 1.0 * (1.0 - active_t) + accent.2 * active_t;
-            let a = (0.22 + 0.76 * active_t) * alpha;
-            cr.set_source_rgba(r, g, b, a);
+            let a = (0.22 + 0.74 * active_t) * alpha;
+            cr.set_source_rgba(1.0, 1.0, 1.0, a);
             let _ = cr.fill();
             dx += pw + gap;
         }
@@ -2752,11 +2753,8 @@ fn draw_workspace_content(
             let dist = ((i as f64 + 1.0) - ws_slide).abs();
             let active_t = (1.0 - dist).clamp(0.0, 1.0);
             pill_path(cr, dx, cy - dot_d * 0.5, pw, dot_d);
-            let r = 1.0 * (1.0 - active_t) + accent.0 * active_t;
-            let g = 1.0 * (1.0 - active_t) + accent.1 * active_t;
-            let b = 1.0 * (1.0 - active_t) + accent.2 * active_t;
-            let a = (0.22 + 0.76 * active_t) * alpha;
-            cr.set_source_rgba(r, g, b, a);
+            let a = (0.22 + 0.74 * active_t) * alpha;
+            cr.set_source_rgba(1.0, 1.0, 1.0, a);
             let _ = cr.fill();
             dx += pw + gap;
         }
@@ -5238,65 +5236,59 @@ fn draw_sudo_prompt_content(
     w: f64,
     h: f64,
     sudo: &SudoPromptState,
-    accent: (f64, f64, f64),
+    _accent: (f64, f64, f64),
     alpha: f64,
 ) {
-    if alpha <= 0.02 || h < 80.0 {
+    if alpha <= 0.02 || h < 64.0 {
         return;
     }
     let pad_x = 20.0;
-    // Lock badge icon on top-left
-    let bx = x + pad_x;
-    let by = y + 16.0;
-    rounded_rect_path(cr, bx, by, 32.0, 32.0, 10.0);
-    cr.set_source_rgba(accent.0, accent.1, accent.2, 0.22 * alpha);
+    let is_err = sudo.error.is_some();
+
+    // Pure vector minimal padlock silhouette (SF Symbols aesthetic, zero emoji).
+    let lock_cx = x + pad_x + 7.0;
+    let lock_top = y + 17.0;
+    cr.save().ok();
+    if is_err {
+        cr.set_source_rgba(1.0, 0.27, 0.23, 0.95 * alpha);
+    } else {
+        cr.set_source_rgba(0.95, 0.95, 0.97, 0.86 * alpha);
+    }
+    cr.set_line_width(1.5);
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.arc(lock_cx, lock_top + 4.0, 3.4, PI, 2.0 * PI);
+    cr.move_to(lock_cx - 3.4, lock_top + 4.0);
+    cr.line_to(lock_cx - 3.4, lock_top + 6.8);
+    cr.move_to(lock_cx + 3.4, lock_top + 4.0);
+    cr.line_to(lock_cx + 3.4, lock_top + 6.8);
+    let _ = cr.stroke();
+    rounded_rect_path(cr, lock_cx - 5.2, lock_top + 6.5, 10.4, 8.2, 2.4);
     let _ = cr.fill();
+    cr.restore().ok();
+
     draw_pango_label_centered_y(
         cr,
-        "🔒",
-        bx,
-        by + 16.0,
-        32.0,
-        "Inter Bold 11",
-        pango::Alignment::Center,
-        (0.96, 0.97, 1.0, alpha),
-    );
-
-    let tx = bx + 42.0;
-    let tw = (w - pad_x * 2.0 - 42.0).max(80.0);
-    draw_pango_text(
-        cr,
         &sudo.title,
-        tx,
-        y + 14.0,
-        tw,
-        "Inter SemiBold 10.5",
+        x + pad_x + 22.0,
+        y + 24.5,
+        (w - pad_x * 2.0 - 26.0).max(80.0),
+        "Inter Medium 9.8",
         pango::Alignment::Left,
-        (0.97, 0.98, 1.0, alpha),
-    );
-    draw_pango_text(
-        cr,
-        &sudo.command_preview,
-        tx,
-        y + 34.0,
-        tw,
-        "JetBrains Mono 8.0",
-        pango::Alignment::Left,
-        (0.60, 0.63, 0.70, alpha),
+        (0.96, 0.96, 0.98, 0.95 * alpha),
     );
 
-    // Status or error message cleanly below the GTK PasswordEntry row.
-    let footer_y = y + h - 26.0;
+    // Quiet single-line status ONLY when verifying or on wrong password.
+    let footer_y = y + h - 22.0;
     if sudo.busy {
         draw_pango_text(
             cr,
-            "Authenticating & running command…",
+            "Verifying…",
             x + pad_x,
             footer_y,
             w - pad_x * 2.0,
-            "Inter Medium 8.4",
+            "Inter Medium 8.2",
             pango::Alignment::Center,
-            (accent.0, accent.1, accent.2, 0.95 * alpha),
+            (0.68, 0.70, 0.76, alpha),
         );
     } else if let Some(ref err) = sudo.error {
         draw_pango_text(
@@ -5305,20 +5297,9 @@ fn draw_sudo_prompt_content(
             x + pad_x,
             footer_y,
             w - pad_x * 2.0,
-            "Inter SemiBold 8.4",
+            "Inter Medium 8.2",
             pango::Alignment::Center,
-            (1.0, 0.36, 0.34, 0.96 * alpha),
-        );
-    } else {
-        draw_pango_text(
-            cr,
-            "Press Enter to authorize · Esc to cancel",
-            x + pad_x,
-            footer_y,
-            w - pad_x * 2.0,
-            "Inter Medium 8.0",
-            pango::Alignment::Center,
-            (0.52, 0.54, 0.60, alpha),
+            (1.0, 0.34, 0.30, 0.95 * alpha),
         );
     }
 }
@@ -5328,43 +5309,47 @@ fn install_island_sudo_css() {
     provider.load_from_data(
         "
         .island-sudo-entry {
-            background: rgba(255, 255, 255, 0.08);
+            background: rgba(255, 255, 255, 0.09);
             color: #f5f5f7;
-            border: 1px solid rgba(255, 255, 255, 0.16);
-            border-radius: 11px;
-            padding: 4px 10px;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            border-radius: 17px;
+            padding: 0 12px;
             min-height: 32px;
             font-size: 13px;
+            box-shadow: none;
         }
         .island-sudo-entry:focus-within {
-            border-color: rgba(102, 173, 255, 0.78);
-            background: rgba(255, 255, 255, 0.11);
-        }
-        .island-sudo-cancel {
-            background: rgba(255, 255, 255, 0.08);
-            color: rgba(240, 242, 248, 0.88);
-            border: none;
-            border-radius: 11px;
-            padding: 4px 12px;
-            min-height: 32px;
-            font-size: 12px;
-            font-weight: 600;
-        }
-        .island-sudo-cancel:hover {
-            background: rgba(255, 255, 255, 0.16);
+            background: rgba(255, 255, 255, 0.12);
+            border-color: rgba(255, 255, 255, 0.28);
         }
         .island-sudo-ok {
-            background: rgba(102, 173, 255, 0.28);
-            color: #ffffff;
-            border: 1px solid rgba(102, 173, 255, 0.55);
-            border-radius: 11px;
-            padding: 4px 13px;
+            background: #f5f5f7;
+            color: #000000;
+            border: none;
+            border-radius: 999px;
+            padding: 0;
+            min-width: 32px;
             min-height: 32px;
-            font-size: 12px;
-            font-weight: 600;
+            font-size: 14px;
+            font-weight: 700;
         }
         .island-sudo-ok:hover {
-            background: rgba(102, 173, 255, 0.42);
+            background: #ffffff;
+        }
+        .island-sudo-cancel {
+            background: rgba(255, 255, 255, 0.10);
+            color: rgba(245, 245, 247, 0.80);
+            border: none;
+            border-radius: 999px;
+            padding: 0;
+            min-width: 32px;
+            min-height: 32px;
+            font-size: 15px;
+            font-weight: 500;
+        }
+        .island-sudo-cancel:hover {
+            background: rgba(255, 255, 255, 0.18);
+            color: #ffffff;
         }
         ",
     );

@@ -678,8 +678,13 @@ pub fn integrated_osd_width(kind: OsdKind) -> f64 {
 }
 
 fn target_notch_size(state: &IslandState) -> (f64, f64) {
-    if state.sudo_prompt.is_some() {
-        return (436.0, 148.0);
+    if let Some(ref sudo) = state.sudo_prompt {
+        let h = if sudo.busy || sudo.error.is_some() {
+            116.0
+        } else {
+            98.0
+        };
+        return (368.0, h);
     }
     if state.power_menu_open {
         return (412.0, 86.0);
@@ -767,9 +772,9 @@ fn target_notch_size(state: &IslandState) -> (f64, f64) {
 
     if state.workspace.is_some() {
         return if state.is_expanded_detail() {
-            (236.0 + dots_w, 50.0)
+            (182.0 + dots_w, 36.0)
         } else {
-            (196.0 + dots_w, 46.0)
+            (148.0 + dots_w, 34.0)
         };
     }
 
