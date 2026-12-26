@@ -81,13 +81,15 @@ cd Rivet
 ./scripts/install.sh
 ```
 
-This builds and installs `rivet-shell`, `rivetctl`, and `rivet-settings` into `~/.local/bin/`, along with the Rivet icon, desktop entry, and Dolphin/Nautilus wallpaper menu actions.
+Running `./scripts/install.sh` launches an **interactive TUI menu** (`↑/↓` navigate, `Space` toggle, `Enter` run) with live dependency checks and checkboxes for:
+- Installing Arch build/runtime dependencies (`pacman`)
+- Building & installing `rivet-shell`, `rivetctl`, `rivet-settings`, Rivet icon, and Dolphin/Nautilus wallpaper menus
+- Configuring Hyprland autostart & keybinds
+- Installing the Rivet Plymouth Boot Splash & SDDM Login Theme
+- Setting up Mira Companion's offline Kokoro-82M TTS voice
+- Starting / restarting `rivet-shell` or uninstalling cleanly
 
-Optional system boot & login themes (requires `sudo`):
-```sh
-sudo ./scripts/install-plymouth-theme.sh
-sudo ./scripts/install-sddm-theme.sh
-```
+Non-interactive flags: `./scripts/install.sh --yes` (core install) and `./scripts/install.sh --uninstall`.
 
 ## Hyprland Configuration
 
