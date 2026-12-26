@@ -282,7 +282,7 @@ fn build_ui(app: &Application) {
             "System",
             &[
                 ("datetime", "Date & Time"),
-                ("apps", "Default Apps"),
+                ("apps", "Apps & Uninstall"),
                 ("storage", "Storage & Account"),
                 ("shortcuts", "Shortcuts"),
                 ("system", "About & Reset"),
@@ -4116,11 +4116,11 @@ fn build_datetime_page(ctx: &AppCtx) -> GtkBox {
     page
 }
 
-// ── PAGE 10: DEFAULT APPS ─────────────────────────────────────────────────
+// ── PAGE 10: APPS & UNINSTALLER ───────────────────────────────────────────
 fn build_default_apps_page(ctx: &AppCtx) -> GtkBox {
     let page = page_shell(
-        "Default Apps",
-        "Choose your preferred browser, terminal, and file manager (syncs with xdg-mime and hyprland.lua).",
+        "Apps & Uninstall",
+        "Set your preferred apps or cleanly uninstall installed desktop applications.",
     );
 
     page.append(&section_title("Preferred Applications"));
@@ -4207,6 +4207,169 @@ fn build_default_apps_page(ctx: &AppCtx) -> GtkBox {
     g1.append(&br_row);
 
     page.append(&g1);
+
+    // Installed Apps & Uninstaller
+    page.append(&section_title("Installed Applications"));
+    let filter_bar = GtkBox::new(Orientation::Horizontal, 8);
+    let search_entry = gtk::Entry::new();
+    search_entry.set_placeholder_text(Some("Search installed apps or packages…"));
+    search_entry.set_hexpand(true);
+    let count_lbl = Label::new(Some("Loading…"));
+    count_lbl.add_css_class("row-desc");
+    let refresh_btn = Button::with_label("Refresh");
+    refresh_btn.add_css_class("action-btn");
+    filter_bar.append(&search_entry);
+    filter_bar.append(&count_lbl);
+    filter_bar.append(&refresh_btn);
+    page.append(&filter_bar);
+
+    let apps_card = group_box();
+    apps_card.set_margin_top(6);
+    page.append(&apps_card);
+
+    let installed_cache: Rc<RefCell<Vec<hypr::InstalledAppPkg>>> =
+        Rc::new(RefCell::new(Vec::new()));
+
+    let render_list: Rc<dyn Fn(&str)> = {
+        let apps_card_r = apps_card.clone();
+        let cache_r = installed_cache.clone();
+        let count_r = count_lbl.clone();
+        let ctx_r = ctx.clone();
+        Rc::new(move |query: &str| {
+            while let Some(child) = apps_card_r.first_child() {
+                apps_card_r.remove(&child);
+            }
+            let q = query.trim().to_ascii_lowercase();
+            let items: Vec<hypr::InstalledAppPkg> = cache_r
+                .borrow()
+                .iter()
+                .filter(|a| {
+                    q.is_empty()
+                        || a.name.to_ascii_lowercase().contains(&q)
+                        || a.pkg.to_ascii_lowercase().contains(&q)
+                })
+                .cloned()
+                .collect();
+            count_r.set_text(&format!("{} apps", items.len()));
+
+            if items.is_empty() {
+                let empty = Label::new(Some("No matching installed applications."));
+                empty.add_css_class("row-desc");
+                empty.set_margin_top(14);
+                empty.set_margin_bottom(14);
+                apps_card_r.append(&empty);
+                return;
+            }
+
+            for (idx, app) in items.into_iter().enumerate() {
+                if idx > 0 {
+                    apps_card_r.append(&row_sep());
+                }
+                let meta = if app.size.is_empty() {
+                    format!("{} · {}", app.pkg, app.version)
+                } else {
+                    format!("{} · {} · {}", app.pkg, app.version, app.size)
+                };
+                let row = setting_row(&app.name, &meta);
+                let btn = Button::with_label("Uninstall");
+                btn.add_css_class("action-btn");
+                let armed = Rc::new(std::cell::Cell::new(false));
+                let pkg_name = app.pkg.clone();
+                let ctx_u = ctx_r.clone();
+                let cache_u = cache_r.clone();
+                let row_u = row.clone();
+                let count_u = count_r.clone();
+                btn.connect_clicked(move |b| {
+                    if !armed.get() {
+                        armed.set(true);
+                        b.set_label("Confirm");
+                        b.add_css_class("danger-btn");
+                        return;
+                    }
+                    b.set_sensitive(false);
+                    b.set_label("Removing…");
+                    let pkg = pkg_name.clone();
+                    let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(hypr::uninstall_package(&pkg));
+                    });
+                    let b_c = b.clone();
+                    let ctx_c = ctx_u.clone();
+                    let cache_c = cache_u.clone();
+                    let row_c = row_u.clone();
+                    let count_c = count_u.clone();
+                    let pkg_c = pkg_name.clone();
+                    let armed_c = armed.clone();
+                    glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
+                        match rx.try_recv() {
+                            Ok(Ok(msg)) => {
+                                cache_c.borrow_mut().retain(|a| a.pkg != pkg_c);
+                                row_c.set_visible(false);
+                                count_c.set_text(&format!("{} apps", cache_c.borrow().len()));
+                                ctx_c.set_status(&msg);
+                                glib::ControlFlow::Break
+                            }
+                            Ok(Err(err)) => {
+                                armed_c.set(false);
+                                b_c.remove_css_class("danger-btn");
+                                b_c.set_label("Uninstall");
+                                b_c.set_sensitive(true);
+                                ctx_c.set_status(&err);
+                                glib::ControlFlow::Break
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                                glib::ControlFlow::Continue
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                glib::ControlFlow::Break
+                            }
+                        }
+                    });
+                });
+                row.append(&btn);
+                apps_card_r.append(&row);
+            }
+        })
+    };
+
+    let load_apps: Rc<dyn Fn()> = {
+        let cache_l = installed_cache.clone();
+        let render_l = render_list.clone();
+        let search_l = search_entry.clone();
+        let count_l = count_lbl.clone();
+        Rc::new(move || {
+            count_l.set_text("Scanning…");
+            let (tx, rx) = std::sync::mpsc::channel::<Vec<hypr::InstalledAppPkg>>();
+            std::thread::spawn(move || {
+                let _ = tx.send(hypr::list_installed_gui_apps());
+            });
+            let cache_c = cache_l.clone();
+            let render_c = render_l.clone();
+            let search_c = search_l.clone();
+            glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
+                match rx.try_recv() {
+                    Ok(list) => {
+                        *cache_c.borrow_mut() = list;
+                        render_c(&search_c.text());
+                        glib::ControlFlow::Break
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
+                }
+            });
+        })
+    };
+
+    {
+        let render_s = render_list.clone();
+        search_entry.connect_changed(move |e| render_s(&e.text()));
+    }
+    {
+        let load_r = load_apps.clone();
+        refresh_btn.connect_clicked(move |_| load_r());
+    }
+    load_apps();
+
     page
 }
 

@@ -1223,6 +1223,202 @@ pub fn sync_rivet_keybinds(cfg: &rivet_core::keybinds::KeybindsConfig) -> Result
     Ok("Keybinds synced to Hyprland".into())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstalledAppPkg {
+    pub name: String,
+    pub pkg: String,
+    pub version: String,
+    pub size: String,
+}
+
+const PROTECTED_PKGS: &[&str] = &[
+    "base",
+    "base-devel",
+    "linux",
+    "linux-firmware",
+    "systemd",
+    "glibc",
+    "pacman",
+    "sudo",
+    "hyprland",
+    "gtk4",
+    "gtk4-layer-shell",
+    "pipewire",
+    "wireplumber",
+    "sddm",
+    "plymouth",
+    "networkmanager",
+    "polkit-gnome",
+    "hyprpolkitagent",
+    "xdg-desktop-portal-gtk",
+    "xdg-desktop-portal-hyprland",
+];
+
+/// Lists installed GUI desktop apps mapped to their owning Arch packages (with version & size),
+/// excluding core system/compositor packages so users cannot accidentally break their desktop.
+pub fn list_installed_gui_apps() -> Vec<InstalledAppPkg> {
+    let mut desktop_files: Vec<(String, String)> = Vec::new();
+    if let Ok(entries) = fs::read_dir("/usr/share/applications") {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("desktop") {
+                continue;
+            }
+            let Ok(raw) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let mut in_entry = false;
+            let mut name: Option<String> = None;
+            let mut hidden = false;
+            let mut is_app = true;
+            for line in raw.lines() {
+                let t = line.trim();
+                if t.starts_with('[') {
+                    in_entry = t == "[Desktop Entry]";
+                    continue;
+                }
+                if !in_entry {
+                    continue;
+                }
+                if let Some(v) = t.strip_prefix("Name=") && name.is_none() {
+                    name = Some(v.trim().to_string());
+                } else if t.eq_ignore_ascii_case("NoDisplay=true")
+                    || t.eq_ignore_ascii_case("Hidden=true")
+                {
+                    hidden = true;
+                } else if let Some(v) = t.strip_prefix("Type=")
+                    && v.trim() != "Application"
+                {
+                    is_app = false;
+                }
+            }
+            if !hidden && is_app
+                && let Some(app_name) = name.filter(|n| !n.is_empty())
+            {
+                desktop_files.push((path.to_string_lossy().into_owned(), app_name));
+            }
+        }
+    }
+    if desktop_files.is_empty() {
+        return Vec::new();
+    }
+
+    // Batch-resolve owning packages in one single `pacman -Qo` call (~20ms).
+    let mut cmd = Command::new("pacman");
+    cmd.arg("-Qo");
+    for (path, _) in &desktop_files {
+        cmd.arg(path);
+    }
+    let Ok(out) = cmd.output() else {
+        return Vec::new();
+    };
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let mut pkg_to_name: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+    for line in stdout.lines() {
+        // Format: `/usr/share/applications/foo.desktop is owned by pkgname 1.2.3-1`
+        let Some((left, right)) = line.split_once(" is owned by ") else {
+            continue;
+        };
+        let path = left.trim();
+        let Some(pkg) = right.split_whitespace().next() else {
+            continue;
+        };
+        if PROTECTED_PKGS.contains(&pkg) {
+            continue;
+        }
+        if let Some((_, app_name)) = desktop_files.iter().find(|(p, _)| p == path) {
+            pkg_to_name
+                .entry(pkg.to_string())
+                .or_insert_with(|| app_name.clone());
+        }
+    }
+    if pkg_to_name.is_empty() {
+        return Vec::new();
+    }
+
+    // Batch-query version & installed size in one single `pacman -Qi` call (~25ms).
+    let mut qi = Command::new("pacman");
+    qi.arg("-Qi");
+    for pkg in pkg_to_name.keys() {
+        qi.arg(pkg);
+    }
+    let mut meta: std::collections::HashMap<String, (String, String)> =
+        std::collections::HashMap::new();
+    if let Ok(qi_out) = qi.output() {
+        let text = String::from_utf8_lossy(&qi_out.stdout);
+        let mut cur_name = String::new();
+        let mut cur_ver = String::new();
+        let mut cur_size = String::new();
+        for line in text.lines() {
+            if let Some(v) = line.strip_prefix("Name")
+                && let Some((_, val)) = v.split_once(':')
+            {
+                if !cur_name.is_empty() {
+                    meta.insert(cur_name.clone(), (cur_ver.clone(), cur_size.clone()));
+                }
+                cur_name = val.trim().to_string();
+                cur_ver.clear();
+                cur_size.clear();
+            } else if let Some(v) = line.strip_prefix("Version")
+                && let Some((_, val)) = v.split_once(':')
+            {
+                cur_ver = val.trim().to_string();
+            } else if let Some(v) = line.strip_prefix("Installed Size")
+                && let Some((_, val)) = v.split_once(':')
+            {
+                cur_size = val.trim().to_string();
+            }
+        }
+        if !cur_name.is_empty() {
+            meta.insert(cur_name, (cur_ver, cur_size));
+        }
+    }
+
+    let mut result: Vec<InstalledAppPkg> = pkg_to_name
+        .into_iter()
+        .map(|(pkg, name)| {
+            let (version, size) = meta.remove(&pkg).unwrap_or_default();
+            InstalledAppPkg {
+                name,
+                pkg,
+                version,
+                size,
+            }
+        })
+        .collect();
+    result.sort_by_key(|a| a.name.to_lowercase());
+    result
+}
+
+/// Uninstalls an Arch package using PolicyKit (`pkexec pacman -R --noconfirm <pkg>`).
+pub fn uninstall_package(pkg: &str) -> Result<String, String> {
+    let clean = pkg.trim();
+    if clean.is_empty()
+        || PROTECTED_PKGS.contains(&clean)
+        || !clean
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '+' | '@'))
+    {
+        return Err("Refused to uninstall protected or invalid package".into());
+    }
+    let out = Command::new("pkexec")
+        .args(["pacman", "-R", "--noconfirm", clean])
+        .output()
+        .map_err(|e| format!("Failed to launch pkexec: {e}"))?;
+    if out.status.success() {
+        Ok(format!("Uninstalled {clean}"))
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        if stderr.is_empty() {
+            Err("Uninstall cancelled or failed".into())
+        } else {
+            let short = stderr.lines().last().unwrap_or(&stderr);
+            Err(short.to_string())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

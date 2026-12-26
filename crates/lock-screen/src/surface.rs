@@ -209,7 +209,7 @@ impl LockAnim {
             && model.auth_phase == AuthPhase::Ambient
             && now.duration_since(self.last_activity).as_secs() >= cfg.aod_timeout_secs.clamp(5, 180);
         let aod_target = if want_aod { 1.0 } else { 0.0 };
-        let aod_dur = if want_aod { 0.65 } else { 0.22 };
+        let aod_dur = if want_aod { 0.85 } else { 0.28 };
         if (self.aod_t - aod_target).abs() > 0.005 {
             if want_aod {
                 self.aod_t = (self.aod_t + dt / aod_dur).min(1.0);
@@ -919,6 +919,10 @@ fn draw_lock_screen(
         1.0
     };
     let master_alpha = open_ease * exit_alpha;
+    let aod_raw = anim.aod_t.clamp(0.0, 1.0);
+    // Smooth cubic-in-out ease for the continuous Lock Screen <-> AOD morph.
+    let aod_ease = aod_raw * aod_raw * (3.0 - 2.0 * aod_raw);
+    let ui_alpha = master_alpha * (1.0 - aod_ease * 1.35).clamp(0.0, 1.0);
     let glide_y = (1.0 - open_ease) * 24.0 - if anim.unlocking { anim.unlock_t * 28.0 } else { 0.0 };
 
     let (ar, ag, ab) = model.accent_rgb;
@@ -932,13 +936,16 @@ fn draw_lock_screen(
         let _ = cr.paint();
     }
 
-    // 2. Subtle Top-Left Rivet Brand Mark + Minimal Top-Right Status Strip
-    if cfg.show_brand_mark {
-        draw_brand_mark(cr, logo, master_alpha);
+    // 2. Subtle Top-Left Rivet Brand Mark + Minimal Top-Right Status Strip (fade out into AOD)
+    if ui_alpha > 0.01 {
+        if cfg.show_brand_mark {
+            draw_brand_mark(cr, logo, ui_alpha);
+        }
+        draw_status_strip(cr, w, model, ui_alpha);
     }
-    draw_status_strip(cr, w, model, master_alpha);
 
-    // 3. Monumental Expressive Clock + Date (fully customizable font, size & colors)
+    // Compute shared Clock & Date layout (rendered AFTER the AOD blackout veil so the exact same
+    // lockscreen clock smoothly morphs in place into Always-On Display!).
     let now_dt = glib::DateTime::now_local().ok();
     let time_str = now_dt
         .as_ref()
@@ -952,7 +959,7 @@ fn draw_lock_screen(
         .unwrap_or_default();
 
     let has_media = is_primary && cfg.show_media_player && model.has_active_media();
-    let clock_y = (if has_media { h * 0.11 } else { h * 0.22 }) + glide_y;
+    let lock_clock_y = (if has_media { h * 0.11 } else { h * 0.22 }) + glide_y;
     let base_clock_size = cfg.clock_size.clamp(64.0, 150.0);
     let active_clock_size = if has_media {
         (base_clock_size * 0.66).round()
@@ -970,47 +977,16 @@ fn draw_lock_screen(
         cfg.font_family.trim()
     };
     let clock_font = format!("{clock_family} Black {active_clock_size}");
-
-    draw_pango_text(
-        cr,
-        &time_str,
-        0.0,
-        clock_y + 4.0,
-        w,
-        &clock_font,
-        pango::Alignment::Center,
-        (0.0, 0.0, 0.0, 0.36 * master_alpha),
-    );
     let default_tr = (ar * 0.22 + 0.78).clamp(0.0, 1.0);
     let default_tg = (ag * 0.22 + 0.78).clamp(0.0, 1.0);
     let default_tb = (ab * 0.22 + 0.78).clamp(0.0, 1.0);
     let (cr_r, cr_g, cr_b) = parse_hex_rgb(&cfg.clock_color, (default_tr, default_tg, default_tb));
     let (tr, tg, tb) = parse_hex_rgb(&cfg.accent_color, (default_tr, default_tg, default_tb));
-    draw_pango_text(
-        cr,
-        &time_str,
-        0.0,
-        clock_y,
-        w,
-        &clock_font,
-        pango::Alignment::Center,
-        (cr_r, cr_g, cr_b, 0.98 * master_alpha),
-    );
-
-    let date_y = clock_y + active_clock_size * 1.42;
+    let date_y = lock_clock_y + active_clock_size * 1.42;
     let date_font = format!("{ui_family} SemiBold 15.5");
     let (dr, dg, db) = parse_hex_rgb(&cfg.date_color, (0.95, 0.96, 0.99));
-    draw_pango_text(
-        cr,
-        &date_str,
-        0.0,
-        date_y,
-        w,
-        &date_font,
-        pango::Alignment::Center,
-        (dr, dg, db, 0.88 * master_alpha),
-    );
-    if !cfg.greeting.trim().is_empty() {
+
+    if ui_alpha > 0.01 && !cfg.greeting.trim().is_empty() {
         let greet_font = format!("{ui_family} Medium 11.5");
         draw_pango_text(
             cr,
@@ -1020,12 +996,12 @@ fn draw_lock_screen(
             w,
             &greet_font,
             pango::Alignment::Center,
-            (dr, dg, db, 0.68 * master_alpha),
+            (dr, dg, db, 0.68 * ui_alpha),
         );
     }
 
     // 4. Privacy-Safe Notification Indicators (dots + count only; NEVER private content)
-    if !model.notification_dots.is_empty() {
+    if ui_alpha > 0.01 && !model.notification_dots.is_empty() {
         let count = model.notification_dots.len();
         let pill_w = 156.0 + (count.min(4) as f64) * 10.0;
         let pill_h = 28.0;
@@ -1293,63 +1269,109 @@ fn draw_lock_screen(
         );
     }
 
-    // 8. Pure-AMOLED Always-On Display (AOD) Crossfade Overlay
-    if anim.aod_t > 0.005 {
-        let aod_a = anim.aod_t.clamp(0.0, 1.0);
-        cr.set_source_rgba(0.0, 0.0, 0.0, aod_a);
+    // 8. Pure-AMOLED Always-On Display (AOD) Blackout Veil + Continuous Morphing Clock
+    if aod_ease > 0.002 {
+        cr.set_source_rgba(0.0, 0.0, 0.0, aod_ease);
         cr.rectangle(0.0, 0.0, w, h);
         let _ = cr.fill();
+    }
 
-        if is_primary && aod_a > 0.15 {
-            let min_num = now_dt
-                .as_ref()
-                .map(|dt| dt.minute() as f64)
-                .unwrap_or(0.0);
-            let shift_x = ((min_num * 0.5).sin() * 6.0).round();
-            let shift_y = ((min_num * 0.35).cos() * 6.0).round();
-            let content_a = ((aod_a - 0.15) / 0.85).clamp(0.0, 1.0);
-            let aod_clock_font = format!("{clock_family} Light 92");
-            let aod_y = h * 0.34 + shift_y;
+    // Keep the exact same lockscreen clock continuously on-screen as it glides, scales, and dims
+    // smoothly into pure-AMOLED Always-On Display (and morphs right back on wake).
+    let clock_vis = if is_primary {
+        master_alpha
+    } else {
+        master_alpha * (1.0 - aod_ease)
+    };
+    if clock_vis > 0.01 {
+        let min_num = now_dt
+            .as_ref()
+            .map(|dt| dt.minute() as f64)
+            .unwrap_or(0.0);
+        let burn_x = (min_num * 0.5).sin() * 6.0;
+        let burn_y = (min_num * 0.35).cos() * 6.0;
+        let shift_x = burn_x * aod_ease;
+        let aod_target_y = h * 0.32 + burn_y;
+        let morphed_y = lock_clock_y + (aod_target_y - lock_clock_y) * aod_ease;
+        let morphed_scale = 1.0 - 0.14 * aod_ease;
+        let shadow_a = 0.36 * (1.0 - aod_ease) * clock_vis;
+        let clock_a = (0.98 - 0.38 * aod_ease) * clock_vis;
+        let date_a = (0.88 - 0.42 * aod_ease) * clock_vis;
+        let block_h = active_clock_size * 1.42;
 
+        cr.save().ok();
+        cr.translate(w * 0.5 + shift_x, morphed_y + block_h * 0.5);
+        cr.scale(morphed_scale, morphed_scale);
+        cr.translate(-w * 0.5, -block_h * 0.5);
+
+        if shadow_a > 0.01 {
             draw_pango_text(
                 cr,
                 &time_str,
-                shift_x,
-                aod_y,
+                0.0,
+                4.0,
                 w,
-                &aod_clock_font,
+                &clock_font,
                 pango::Alignment::Center,
-                (0.84, 0.86, 0.90, 0.56 * content_a),
+                (0.0, 0.0, 0.0, shadow_a),
             );
+        }
+        draw_pango_text(
+            cr,
+            &time_str,
+            0.0,
+            0.0,
+            w,
+            &clock_font,
+            pango::Alignment::Center,
+            (cr_r, cr_g, cr_b, clock_a),
+        );
+        draw_pango_text(
+            cr,
+            &date_str,
+            0.0,
+            block_h,
+            w,
+            &date_font,
+            pango::Alignment::Center,
+            (dr, dg, db, date_a),
+        );
+
+        // Subtle AOD unread notification dots right below the morphed date.
+        if is_primary && aod_ease > 0.20 && !model.notification_dots.is_empty() {
+            let dot_a = ((aod_ease - 0.20) / 0.80).clamp(0.0, 1.0) * clock_vis;
+            let count = model.notification_dots.len().min(5);
+            let dot_gap = 12.0;
+            let start_x = w * 0.5 - (count as f64 - 1.0) * dot_gap * 0.5;
+            let dot_y = block_h + 36.0;
+            for (i, &(r, g, b)) in model.notification_dots.iter().take(count).enumerate() {
+                cr.arc(start_x + i as f64 * dot_gap, dot_y, 3.6, 0.0, 2.0 * PI);
+                cr.set_source_rgba(r, g, b, 0.72 * dot_a);
+                let _ = cr.fill();
+            }
+        }
+        cr.restore().ok();
+
+        if is_primary && aod_ease > 0.25
+            && let Some(pct) = model.battery_percent
+        {
+            let bat_a = ((aod_ease - 0.25) / 0.75).clamp(0.0, 1.0) * clock_vis;
+            let bat_str = if model.battery_charging {
+                format!("Charging · {pct}%")
+            } else {
+                format!("{pct}%")
+            };
+            let bat_font = format!("{ui_family} Medium 9.5");
             draw_pango_text(
                 cr,
-                &date_str,
+                &bat_str,
                 shift_x,
-                aod_y + 126.0,
+                h - 54.0 + burn_y * 0.5 * aod_ease,
                 w,
-                &date_font,
+                &bat_font,
                 pango::Alignment::Center,
-                (0.72, 0.74, 0.80, 0.42 * content_a),
+                (0.70, 0.72, 0.78, 0.44 * bat_a),
             );
-
-            if let Some(pct) = model.battery_percent {
-                let bat_str = if model.battery_charging {
-                    format!("Charging · {pct}%")
-                } else {
-                    format!("{pct}%")
-                };
-                let bat_font = format!("{ui_family} Medium 9.5");
-                draw_pango_text(
-                    cr,
-                    &bat_str,
-                    shift_x,
-                    h - 54.0 + shift_y * 0.5,
-                    w,
-                    &bat_font,
-                    pango::Alignment::Center,
-                    (0.70, 0.72, 0.78, 0.38 * content_a),
-                );
-            }
         }
     }
 }
