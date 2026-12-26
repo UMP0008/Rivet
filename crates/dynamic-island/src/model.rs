@@ -317,6 +317,7 @@ pub struct IslandState {
     pub osd: Option<OsdSlot>,
     pub recording: Option<RecordingSlot>,
     pub sudo_prompt: Option<SudoPromptState>,
+    pub fullscreen_active: bool,
     pub timer: Option<TimerSlot>,
     pub notifications: Vec<NotificationToast>,
     pub collected_notifications: Vec<CollectedNotification>,
@@ -359,8 +360,16 @@ pub struct IslandState {
 }
 
 impl IslandState {
+    pub fn visible_media(&self) -> Option<&MediaSummary> {
+        if self.fullscreen_active {
+            None
+        } else {
+            self.persistent_media.as_ref()
+        }
+    }
+
     pub fn active_slot_count(&self) -> usize {
-        usize::from(self.persistent_media.is_some())
+        usize::from(self.visible_media().is_some())
             + usize::from(self.workspace.is_some())
             + usize::from(self.charging.is_some())
             + usize::from(self.osd.is_some())

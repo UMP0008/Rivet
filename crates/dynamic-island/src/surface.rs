@@ -422,7 +422,7 @@ impl DynamicIslandSurface {
                 let clickable = rt.hits.is_clickable(x, y);
                 let cursor_changed = rt.pointer_cursor != clickable;
                 rt.pointer_cursor = clickable;
-                let needs_hover_redraw = (rt.state.persistent_media.is_some()
+                let needs_hover_redraw = (rt.state.visible_media().is_some()
                     && rt.state.is_expanded_detail())
                     || (rt.state.peek_open && rt.state.peek_expanded);
                 drop(rt);
@@ -795,6 +795,18 @@ impl DynamicIslandSurface {
             rt.state.start_timer(secs, label, now);
         }
         self.wake();
+    }
+
+    pub fn set_fullscreen_active(&self, active: bool) {
+        let changed = {
+            let mut rt = self.runtime.borrow_mut();
+            let prev = rt.state.fullscreen_active;
+            rt.state.fullscreen_active = active;
+            prev != active
+        };
+        if changed {
+            self.wake();
+        }
     }
 
     pub fn on_cancel_timer(&self) {
@@ -1444,7 +1456,7 @@ fn draw_notch_and_stack(
                 pointer_xy,
                 hits,
             );
-        } else if let Some(ref media) = state.persistent_media {
+        } else if let Some(media) = state.visible_media() {
             draw_media_content(
                 cr,
                 notch_x,
@@ -1532,7 +1544,7 @@ fn draw_notch_and_stack(
         // Draw collected unread notification dots neatly on the right side of the notch.
         let standalone_charging = slots == 1 && state.charging.is_some();
         if !state.collected_notifications.is_empty() && !standalone_charging {
-            let dots_cy = if (state.persistent_media.is_some() && frame.media_expand > 0.35)
+            let dots_cy = if (state.visible_media().is_some() && frame.media_expand > 0.35)
                 || (state.peek_open && frame.peek_expand > 0.35)
             {
                 24.0
@@ -2011,7 +2023,7 @@ fn draw_integrated_notch_slots(
         return;
     }
     let avail_w = (w - dots_reserved_w).max(60.0);
-    let expanded_media = state.persistent_media.is_some() && frame.media_expand > 0.35;
+    let expanded_media = state.visible_media().is_some() && frame.media_expand > 0.35;
     let row_h = if expanded_media { 56.0 } else { h };
 
     // Calculate proportional slot widths so every active slot fits cleanly inside `avail_w`.
@@ -2028,7 +2040,7 @@ fn draw_integrated_notch_slots(
         0.0
     };
     let want_timer = if state.timer.is_some() { 136.0 } else { 0.0 };
-    let want_media = if state.persistent_media.is_some() {
+    let want_media = if state.visible_media().is_some() {
         (avail_w - want_ws - want_charge - want_osd - want_rec - want_timer).max(160.0)
     } else {
         0.0
@@ -2096,7 +2108,7 @@ fn draw_integrated_notch_slots(
         drew_any = true;
     }
 
-    if let Some(ref media) = state.persistent_media {
+    if let Some(media) = state.visible_media() {
         if drew_any {
             draw_slot_divider(cr, cur_x, y, row_h, alpha);
         }
@@ -2155,7 +2167,7 @@ fn draw_integrated_notch_slots(
     }
 
     // If media is hover-expanded while integrated with other slots, show lyrics + controls below.
-    if let Some(ref media) = state.persistent_media
+    if let Some(media) = state.visible_media()
         && frame.media_expand > 0.35
     {
         draw_media_expanded_drawer(

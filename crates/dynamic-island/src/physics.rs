@@ -162,7 +162,7 @@ impl IslandPhysics {
 
         let (target_w, target_h) = target_notch_size(state);
         let target_notch_alpha = if active { 1.0 } else { 0.0 };
-        let target_media_expand = if state.persistent_media.is_some() && state.is_expanded_detail()
+        let target_media_expand = if state.visible_media().is_some() && state.is_expanded_detail()
         {
             1.0
         } else {
@@ -238,8 +238,7 @@ impl IslandPhysics {
         }
 
         let target_bars = state
-            .persistent_media
-            .as_ref()
+            .visible_media()
             .filter(|m| m.playing)
             .map(|m| m.viz_bars)
             .unwrap_or([0.0; VIZ_BANDS]);
@@ -401,7 +400,7 @@ impl IslandPhysics {
             || state.timer.is_some()
             || state.peek_open
             || !state.notifications.is_empty()
-            || state.persistent_media.as_ref().is_some_and(|m| m.playing);
+            || state.visible_media().is_some_and(|m| m.playing);
 
         IslandRenderFrame {
             visible: !settled_hidden,
@@ -705,7 +704,7 @@ fn target_notch_size(state: &IslandState) -> (f64, f64) {
         if state.workspace.is_some() {
             total_w += 46.0;
         }
-        if state.persistent_media.is_some() {
+        if state.visible_media().is_some() {
             total_w += 252.0;
         }
         if state.charging.is_some() {
@@ -722,7 +721,7 @@ fn target_notch_size(state: &IslandState) -> (f64, f64) {
         }
         total_w += dots_w;
 
-        if let Some(ref media) = state.persistent_media
+        if let Some(media) = state.visible_media()
             && state.is_expanded_detail()
         {
             let has_lyrics = media.lyrics.as_ref().is_some_and(|l| !l.is_empty());
@@ -741,7 +740,7 @@ fn target_notch_size(state: &IslandState) -> (f64, f64) {
         return (248.0 + dots_w, 46.0);
     }
 
-    if let Some(ref media) = state.persistent_media {
+    if let Some(media) = state.visible_media() {
         if state.is_expanded_detail() {
             let has_lyrics = media.lyrics.as_ref().is_some_and(|l| !l.is_empty());
             return if has_lyrics {

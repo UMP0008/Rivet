@@ -839,8 +839,12 @@ fn start_background_services(
                     hypr.query_workspaces(),
                     hypr.query_active_workspace_id(),
                 );
+                let initial_fs = initial_clients
+                    .iter()
+                    .any(|w| w.workspace_id == initial_active_ws && w.fullscreen >= 2);
                 let clients_for_overview = initial_clients.clone();
                 glib::MainContext::default().invoke(move || {
+                    with_island(|island| island.set_fullscreen_active(initial_fs));
                     with_dock(|dock| dock.update_windows(initial_clients));
                     with_overview(|ov| {
                         ov.update_state(initial_active_ws, initial_ws, clients_for_overview);
@@ -980,8 +984,12 @@ fn start_background_services(
                                 } else {
                                     queried_ws.unwrap_or(1)
                                 };
+                                let has_fs = clients
+                                    .iter()
+                                    .any(|w| w.workspace_id == active_ws && w.fullscreen >= 2);
                                 let clients_ov = clients.clone();
                                 glib::MainContext::default().invoke(move || {
+                                    with_island(|island| island.set_fullscreen_active(has_fs));
                                     with_dock(|dock| dock.update_windows(clients));
                                     with_overview(|ov| {
                                         ov.update_state(active_ws, ws_list, clients_ov);
@@ -996,8 +1004,14 @@ fn start_background_services(
                                     hypr_query.query_workspaces(),
                                     hypr_query.try_query_active_workspace_id(),
                                 );
+                                let has_fs = queried_ws.is_some_and(|ws_id| {
+                                    clients
+                                        .iter()
+                                        .any(|w| w.workspace_id == ws_id && w.fullscreen >= 2)
+                                });
                                 let clients_ov = clients.clone();
                                 glib::MainContext::default().invoke(move || {
+                                    with_island(|island| island.set_fullscreen_active(has_fs));
                                     with_dock(|dock| dock.update_windows(clients));
                                     if let Some(active_ws) = queried_ws {
                                         with_overview(|ov| {

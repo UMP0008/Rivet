@@ -14,6 +14,7 @@ pub struct WindowInfo {
     pub focus_history_id: i32,
     pub mapped: bool,
     pub floating: bool,
+    pub fullscreen: i32,
     pub at: [i32; 2],
     pub size: [i32; 2],
 }
@@ -151,6 +152,7 @@ pub fn parse_hyprland_clients_json(raw: &str) -> Vec<WindowInfo> {
             focus_history_id: c.focus_history_id,
             mapped: c.mapped,
             floating: c.floating,
+            fullscreen: c.fullscreen,
             at: c.at,
             size: c.size,
         })
