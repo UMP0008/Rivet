@@ -887,7 +887,6 @@ fn start_background_services(
                                         });
                                     }
                                 });
-                                cap_on_event(420);
                             }
                         }
                     }
