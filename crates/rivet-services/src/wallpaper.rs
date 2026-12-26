@@ -84,28 +84,87 @@ pub fn query_current_wallpaper() -> Option<PathBuf> {
     parse_awww_query(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// Parses connected monitor output names (e.g. `eDP-1`, `DP-1`) from `awww query`.
+pub fn parse_awww_outputs(output: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        let Some((head, _)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let name = head
+            .split_whitespace()
+            .last()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if !name.is_empty() && !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
+}
+
+/// Lists active Wayland monitor output names for per-monitor wallpaper targeting.
+pub fn list_wallpaper_outputs() -> Vec<String> {
+    if let Ok(out) = Command::new("awww").arg("query").output()
+        && out.status.success()
+    {
+        let parsed = parse_awww_outputs(&String::from_utf8_lossy(&out.stdout));
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
+    if let Ok(out) = Command::new("hyprctl").args(["monitors", "-j"]).output()
+        && out.status.success()
+        && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout)
+        && let Some(arr) = val.as_array()
+    {
+        let mut names = Vec::new();
+        for m in arr {
+            if let Some(name) = m.get("name").and_then(|v| v.as_str())
+                && !name.is_empty()
+                && !names.contains(&name.to_string())
+            {
+                names.push(name.to_string());
+            }
+        }
+        return names;
+    }
+    Vec::new()
+}
+
 /// Applies the selected wallpaper asynchronously via `awww img` (falling back to `hyprpaper`).
 pub fn apply_wallpaper(path: &Path) {
+    apply_wallpaper_on_output(path, None);
+}
+
+/// Applies the selected wallpaper on all displays (`output = None`) or a specific monitor (`Some("DP-1")`).
+pub fn apply_wallpaper_on_output(path: &Path, output: Option<&str>) {
     let path_str = path.to_string_lossy().into_owned();
+    let target_output = output.map(str::to_string);
     std::thread::spawn(move || {
         // Clear any legacy static wallpaper layer (e.g. `skwd-wall-still`) stacked above `awww-daemon`.
         let _ = Command::new("pkill")
             .args(["-x", "skwd-wall-still"])
             .status();
         let run_awww = || {
-            Command::new("awww")
-                .args([
-                    "img",
-                    &path_str,
-                    "--transition-type",
-                    "grow",
-                    "--transition-fps",
-                    "60",
-                    "--transition-duration",
-                    "0.55",
-                ])
-                .status()
-                .is_ok_and(|s| s.success())
+            let mut cmd = Command::new("awww");
+            cmd.arg("img");
+            if let Some(ref out_name) = target_output {
+                cmd.args(["-o", out_name]);
+            }
+            cmd.args([
+                &path_str,
+                "--transition-type",
+                "grow",
+                "--transition-fps",
+                "60",
+                "--transition-duration",
+                "0.55",
+            ])
+            .status()
+            .is_ok_and(|s| s.success())
         };
         let mut ok = run_awww();
         if !ok {
@@ -122,8 +181,12 @@ pub fn apply_wallpaper(path: &Path) {
             let _ = Command::new("/usr/bin/hyprctl")
                 .args(["hyprpaper", "preload", &path_str])
                 .status();
+            let spec = match target_output {
+                Some(ref out_name) => format!("{out_name},{path_str}"),
+                None => format!(",{path_str}"),
+            };
             let _ = Command::new("/usr/bin/hyprctl")
-                .args(["hyprpaper", "wallpaper", &format!(",{path_str}")])
+                .args(["hyprpaper", "wallpaper", &spec])
                 .status();
         }
     });

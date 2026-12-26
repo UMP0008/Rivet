@@ -1,6 +1,6 @@
 use rivet_core::state::{ControlTileId, ControlWidget, ControlsLayoutState};
 use rivet_services::system_controls::{
-    BtDeviceInfo, PowerAction, SystemControlSnapshot, WifiNetworkInfo,
+    AppAudioStream, BtDeviceInfo, PowerAction, SystemControlSnapshot, WifiNetworkInfo,
 };
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -64,6 +64,7 @@ pub fn pack_widgets(widgets: &[ControlWidget]) -> (Vec<PlacedWidget>, usize) {
 pub enum DetailDrawer {
     Wifi,
     Bluetooth,
+    AudioMixer,
 }
 
 #[derive(Clone, Debug)]
@@ -95,6 +96,7 @@ pub struct ControlsModel {
     pub wifi_status: Option<String>,
     pub wifi_password_ssid: Option<String>,
     pub bt_devices: Vec<BtDeviceInfo>,
+    pub audio_streams: Vec<AppAudioStream>,
     pub layout: ControlsLayoutState,
     pub accent_rgb: (f64, f64, f64),
     tile_holds: HashMap<ControlTileId, Instant>,
@@ -132,6 +134,7 @@ impl Default for ControlsModel {
             wifi_status: None,
             wifi_password_ssid: None,
             bt_devices: Vec::new(),
+            audio_streams: Vec::new(),
             layout: ControlsLayoutState::default(),
             accent_rgb: (0.32, 0.56, 0.94),
             tile_holds: HashMap::new(),
@@ -212,6 +215,10 @@ impl ControlsModel {
         }
         if let Some(devs) = snap.bt_devices {
             self.bt_devices = devs;
+            self.drawer_loading = false;
+        }
+        if let Some(streams) = snap.audio_streams {
+            self.audio_streams = streams;
             self.drawer_loading = false;
         }
     }

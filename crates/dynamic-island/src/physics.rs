@@ -398,6 +398,7 @@ impl IslandPhysics {
         let needs_continuous_tick = is_charging_wave
             || state.workspace.is_some()
             || state.osd.is_some()
+            || state.timer.is_some()
             || state.peek_open
             || !state.notifications.is_empty()
             || state.persistent_media.as_ref().is_some_and(|m| m.playing);
@@ -708,6 +709,9 @@ fn target_notch_size(state: &IslandState) -> (f64, f64) {
         if state.recording.is_some() {
             total_w += 148.0;
         }
+        if state.timer.is_some() {
+            total_w += 136.0;
+        }
         total_w += dots_w;
 
         if let Some(ref media) = state.persistent_media
@@ -723,6 +727,10 @@ fn target_notch_size(state: &IslandState) -> (f64, f64) {
     // Single-slot standalone modes
     if state.recording.is_some() {
         return (236.0 + dots_w, 46.0);
+    }
+
+    if state.timer.is_some() {
+        return (248.0 + dots_w, 46.0);
     }
 
     if let Some(ref media) = state.persistent_media {

@@ -35,6 +35,14 @@ pub struct BtDeviceInfo {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppAudioStream {
+    pub id: u32,
+    pub name: String,
+    pub volume: u8,
+    pub muted: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SystemControlSnapshot {
     pub wifi_enabled: bool,
     pub wifi_ssid: Option<String>,
@@ -50,6 +58,7 @@ pub struct SystemControlSnapshot {
     pub wifi_networks: Option<Vec<WifiNetworkInfo>>,
     pub wifi_status: Option<String>,
     pub bt_devices: Option<Vec<BtDeviceInfo>>,
+    pub audio_streams: Option<Vec<AppAudioStream>>,
 }
 
 impl Default for SystemControlSnapshot {
@@ -69,6 +78,7 @@ impl Default for SystemControlSnapshot {
             wifi_networks: None,
             wifi_status: None,
             bt_devices: None,
+            audio_streams: None,
         }
     }
 }
@@ -83,6 +93,9 @@ pub enum SystemControlCommand {
     ToggleBluetooth(bool),
     ScanBluetooth,
     ToggleBtDevice { mac: String, connect: bool },
+    ScanAudioStreams,
+    SetAppStreamVolume { id: u32, percent: u8 },
+    ToggleAppStreamMute(u32),
     ToggleNightLight(bool, u16),
     SetNightLightTemp(u16),
     ToggleFloating,
@@ -210,6 +223,35 @@ async fn execute_single_cmd(
             snap.bt_devices = Some(devs);
             let _ = snap_tx.send(snap).await;
         }
+        SystemControlCommand::ScanAudioStreams => {
+            let streams = scan_audio_streams().await;
+            let mut snap = query_snapshot(sys_conn, hypr).await;
+            snap.audio_streams = Some(streams);
+            let _ = snap_tx.send(snap).await;
+        }
+        SystemControlCommand::SetAppStreamVolume { id, percent } => {
+            let pct = format!("{}%", percent.min(100));
+            let _ = Command::new("pactl")
+                .args(["set-sink-input-volume", &id.to_string(), &pct])
+                .kill_on_drop(true)
+                .status()
+                .await;
+            let streams = scan_audio_streams().await;
+            let mut snap = query_snapshot(sys_conn, hypr).await;
+            snap.audio_streams = Some(streams);
+            let _ = snap_tx.send(snap).await;
+        }
+        SystemControlCommand::ToggleAppStreamMute(id) => {
+            let _ = Command::new("pactl")
+                .args(["set-sink-input-mute", &id.to_string(), "toggle"])
+                .kill_on_drop(true)
+                .status()
+                .await;
+            let streams = scan_audio_streams().await;
+            let mut snap = query_snapshot(sys_conn, hypr).await;
+            snap.audio_streams = Some(streams);
+            let _ = snap_tx.send(snap).await;
+        }
         SystemControlCommand::ToggleNightLight(enable, temp_k) => {
             execute_hub_command(HubCommand::SetNightLightTemp {
                 enabled: enable,
@@ -308,6 +350,7 @@ async fn query_snapshot(
         wifi_networks: None,
         wifi_status: None,
         bt_devices: None,
+        audio_streams: None,
     }
 }
 
@@ -781,5 +824,127 @@ async fn execute_power_action(action: PowerAction) {
                 .status()
                 .await;
         }
+    }
+}
+
+async fn scan_audio_streams() -> Vec<AppAudioStream> {
+    let Ok(out) = Command::new("pactl")
+        .args(["list", "sink-inputs"])
+        .kill_on_drop(true)
+        .output()
+        .await
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    parse_pactl_sink_inputs(&String::from_utf8_lossy(&out.stdout))
+}
+
+pub fn parse_pactl_sink_inputs(raw: &str) -> Vec<AppAudioStream> {
+    let mut streams = Vec::new();
+    let mut cur_id: Option<u32> = None;
+    let mut cur_name: Option<String> = None;
+    let mut cur_vol: u8 = 100;
+    let mut cur_muted = false;
+
+    let flush = |streams: &mut Vec<AppAudioStream>,
+                 id: &mut Option<u32>,
+                 name: &mut Option<String>,
+                 vol: &mut u8,
+                 muted: &mut bool| {
+        if let Some(sid) = id.take() {
+            let label = name
+                .take()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("Stream #{sid}"));
+            streams.push(AppAudioStream {
+                id: sid,
+                name: label,
+                volume: (*vol).min(100),
+                muted: *muted,
+            });
+        }
+        *vol = 100;
+        *muted = false;
+    };
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Sink Input #") {
+            flush(
+                &mut streams,
+                &mut cur_id,
+                &mut cur_name,
+                &mut cur_vol,
+                &mut cur_muted,
+            );
+            cur_id = rest.trim().parse::<u32>().ok();
+        } else if let Some(rest) = trimmed.strip_prefix("Mute:") {
+            cur_muted = rest.trim().eq_ignore_ascii_case("yes");
+        } else if trimmed.starts_with("Volume:") {
+            if let Some(pct_pos) = trimmed.find('%') {
+                let before = &trimmed[..pct_pos];
+                if let Some(digits) = before
+                    .rsplit(|c: char| !c.is_ascii_digit())
+                    .next()
+                    .filter(|d| !d.is_empty())
+                    && let Ok(v) = digits.parse::<u16>()
+                {
+                    cur_vol = v.min(100) as u8;
+                }
+            }
+        } else if let Some(val) = trimmed
+            .strip_prefix("application.name = ")
+            .or_else(|| trimmed.strip_prefix("node.name = "))
+        {
+            let clean = val.trim().trim_matches('"').trim();
+            if !clean.is_empty() && (cur_name.is_none() || trimmed.starts_with("application.name"))
+            {
+                cur_name = Some(clean.to_string());
+            }
+        }
+    }
+    flush(
+        &mut streams,
+        &mut cur_id,
+        &mut cur_name,
+        &mut cur_vol,
+        &mut cur_muted,
+    );
+    streams
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_pactl_sink_inputs_cleanly() {
+        let sample = r#"Sink Input #42
+	Driver: PipeWire
+	Mute: no
+	Volume: front-left: 49152 /  75% / -7.50 dB,   front-right: 49152 /  75% / -7.50 dB
+	Properties:
+		application.name = "Firefox"
+		node.name = "firefox"
+
+Sink Input #58
+	Driver: PipeWire
+	Mute: yes
+	Volume: front-left: 65536 / 100% / 0.00 dB
+	Properties:
+		application.name = "Spotify"
+"#;
+        let parsed = parse_pactl_sink_inputs(sample);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].id, 42);
+        assert_eq!(parsed[0].name, "Firefox");
+        assert_eq!(parsed[0].volume, 75);
+        assert!(!parsed[0].muted);
+        assert_eq!(parsed[1].id, 58);
+        assert_eq!(parsed[1].name, "Spotify");
+        assert!(parsed[1].muted);
     }
 }

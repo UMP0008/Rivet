@@ -72,6 +72,8 @@ enum HitTarget {
     DrawerRefresh,
     ConnectWifi(usize),
     ToggleBt(usize),
+    AppStreamMute(u32),
+    AppStreamBar(u32),
 }
 
 #[derive(Default)]
@@ -551,6 +553,21 @@ impl SystemControlsSurface {
                                 }
                                 rt.sync_panel_height(&h.window);
                             }
+                            Some(
+                                HitTarget::VolumeTrack(_)
+                                | HitTarget::VolumeMute
+                                | HitTarget::Widget(ControlTileId::VolumeSlider)
+                                | HitTarget::Widget(ControlTileId::MuteAudio),
+                            ) => {
+                                if rt.model.active_drawer == Some(DetailDrawer::AudioMixer) {
+                                    rt.model.active_drawer = None;
+                                } else {
+                                    rt.model.active_drawer = Some(DetailDrawer::AudioMixer);
+                                    rt.model.drawer_loading = true;
+                                    rt.emit(SystemControlCommand::ScanAudioStreams);
+                                }
+                                rt.sync_panel_height(&h.window);
+                            }
                             _ => {}
                         }
                         drop(rt);
@@ -855,6 +872,9 @@ impl SystemControlsSurface {
                                     DetailDrawer::Bluetooth => {
                                         rt.emit(SystemControlCommand::ScanBluetooth)
                                     }
+                                    DetailDrawer::AudioMixer => {
+                                        rt.emit(SystemControlCommand::ScanAudioStreams)
+                                    }
                                 }
                             }
                         }
@@ -913,6 +933,36 @@ impl SystemControlsSurface {
                                         dev.name
                                     ),
                                 );
+                            }
+                        }
+                        HitTarget::AppStreamMute(id) => {
+                            if let Some(st) = rt.model.audio_streams.iter_mut().find(|s| s.id == id)
+                            {
+                                st.muted = !st.muted;
+                            }
+                            rt.emit(SystemControlCommand::ToggleAppStreamMute(id));
+                        }
+                        HitTarget::AppStreamBar(id) => {
+                            if let Some((_, rect)) = rt
+                                .hits
+                                .targets
+                                .iter()
+                                .find(|(t, _)| *t == HitTarget::AppStreamBar(id))
+                                .copied()
+                            {
+                                let pct = (((x - rect.x) / rect.w.max(1.0)).clamp(0.0, 1.0)
+                                    * 100.0)
+                                    .round() as u8;
+                                if let Some(st) =
+                                    rt.model.audio_streams.iter_mut().find(|s| s.id == id)
+                                {
+                                    st.volume = pct;
+                                    st.muted = false;
+                                }
+                                rt.emit(SystemControlCommand::SetAppStreamVolume {
+                                    id,
+                                    percent: pct,
+                                });
                             }
                         }
                     }
@@ -1853,6 +1903,7 @@ fn draw_system_controls(
         let title = match drawer {
             DetailDrawer::Wifi => "← Wi-Fi Networks",
             DetailDrawer::Bluetooth => "← Bluetooth Devices",
+            DetailDrawer::AudioMixer => "← App Volume Mixer",
         };
         let back_r = RectF {
             x: drect.x + 8.0,
@@ -2111,6 +2162,107 @@ fn draw_system_controls(
                                 (0.62, 0.64, 0.70, alpha)
                             },
                         );
+                    }
+                }
+            }
+            DetailDrawer::AudioMixer => {
+                if model.audio_streams.is_empty() {
+                    let msg = if model.drawer_loading {
+                        "Checking active audio apps..."
+                    } else {
+                        "No apps currently playing audio"
+                    };
+                    draw_pango_text(
+                        cr,
+                        msg,
+                        drect.x + 14.0,
+                        list_y + 22.0,
+                        drect.w - 28.0,
+                        "Inter Medium 8.8",
+                        pango::Alignment::Center,
+                        (0.62, 0.64, 0.70, alpha),
+                    );
+                } else {
+                    let stream_row_h = 38.0;
+                    for (i, st) in model.audio_streams.iter().take(5).enumerate() {
+                        let ry = list_y + i as f64 * stream_row_h;
+                        let mute_r = RectF {
+                            x: drect.x + 10.0,
+                            y: ry + 4.0,
+                            w: 24.0,
+                            h: 24.0,
+                        };
+                        hits.targets.push((HitTarget::AppStreamMute(st.id), mute_r));
+                        let m_hov = pointer_xy.is_some_and(|(mx, my)| mute_r.contains(mx, my));
+                        rounded_rect_path(cr, mute_r.x, mute_r.y, mute_r.w, mute_r.h, 8.0);
+                        if st.muted {
+                            cr.set_source_rgba(0.95, 0.30, 0.28, (if m_hov { 0.32 } else { 0.20 }) * alpha);
+                        } else {
+                            cr.set_source_rgba(1.0, 1.0, 1.0, (if m_hov { 0.14 } else { 0.07 }) * alpha);
+                        }
+                        let _ = cr.fill();
+                        draw_pango_text(
+                            cr,
+                            if st.muted { "×" } else { "♪" },
+                            mute_r.x,
+                            mute_r.y + 4.0,
+                            mute_r.w,
+                            "Inter SemiBold 9",
+                            pango::Alignment::Center,
+                            if st.muted {
+                                (0.98, 0.45, 0.42, alpha)
+                            } else {
+                                (0.90, 0.92, 0.96, alpha)
+                            },
+                        );
+
+                        let label_x = mute_r.x + mute_r.w + 8.0;
+                        let bar_w = (drect.w - (label_x - drect.x) - 12.0).max(80.0);
+                        draw_pango_text(
+                            cr,
+                            &st.name,
+                            label_x,
+                            ry + 1.0,
+                            bar_w - 36.0,
+                            "Inter SemiBold 8.4",
+                            pango::Alignment::Left,
+                            (0.93, 0.94, 0.98, alpha),
+                        );
+                        let pct_lbl = if st.muted {
+                            "Muted".into()
+                        } else {
+                            format!("{}%", st.volume)
+                        };
+                        draw_pango_text(
+                            cr,
+                            &pct_lbl,
+                            label_x + bar_w - 38.0,
+                            ry + 1.5,
+                            38.0,
+                            "Inter Medium 7.8",
+                            pango::Alignment::Right,
+                            (0.64, 0.66, 0.72, alpha),
+                        );
+
+                        let bar_r = RectF {
+                            x: label_x,
+                            y: ry + 18.0,
+                            w: bar_w,
+                            h: 10.0,
+                        };
+                        hits.targets.push((HitTarget::AppStreamBar(st.id), bar_r));
+                        rounded_rect_path(cr, bar_r.x, bar_r.y + 2.0, bar_r.w, 6.0, 3.0);
+                        cr.set_source_rgba(1.0, 1.0, 1.0, 0.10 * alpha);
+                        let _ = cr.fill();
+
+                        let fill_w = (bar_r.w * (st.volume as f64 / 100.0)).clamp(4.0, bar_r.w);
+                        rounded_rect_path(cr, bar_r.x, bar_r.y + 2.0, fill_w, 6.0, 3.0);
+                        if st.muted {
+                            cr.set_source_rgba(0.55, 0.56, 0.62, 0.55 * alpha);
+                        } else {
+                            cr.set_source_rgba(accent.0, accent.1, accent.2, 0.92 * alpha);
+                        }
+                        let _ = cr.fill();
                     }
                 }
             }

@@ -113,6 +113,32 @@ pub struct RecordingSlot {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TimerSlot {
+    pub label: String,
+    pub total_ms: u64,
+    pub ends_at_ms: u64,
+    pub paused_remaining_ms: Option<u64>,
+}
+
+impl TimerSlot {
+    pub fn remaining_ms(&self, now_ms: u64) -> u64 {
+        self.paused_remaining_ms
+            .unwrap_or_else(|| self.ends_at_ms.saturating_sub(now_ms))
+    }
+
+    pub fn progress_ratio(&self, now_ms: u64) -> f64 {
+        if self.total_ms == 0 {
+            return 0.0;
+        }
+        (self.remaining_ms(now_ms) as f64 / self.total_ms as f64).clamp(0.0, 1.0)
+    }
+
+    pub fn is_finished(&self, now_ms: u64) -> bool {
+        self.paused_remaining_ms.is_none() && now_ms >= self.ends_at_ms
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OsdSlot {
     pub kind: OsdKind,
     pub percent: u8,
@@ -144,6 +170,7 @@ pub struct NotificationToast {
     pub app_icon: String,
     pub summary: String,
     pub body: String,
+    pub actions: Vec<(String, String)>,
     pub action_path: Option<String>,
     pub urgency: NotificationUrgency,
     pub accent_rgb: (f64, f64, f64),
@@ -225,15 +252,21 @@ impl NotificationToast {
         }
     }
 
-    /// Adaptive card height: compact 66px for short notifications, 82px when body wraps to 2 lines.
+    /// Adaptive card height: compact 64-68px for short notifications, 82px for 2-line bodies,
+    /// plus 28px when interactive D-Bus action buttons are present.
     pub fn card_height(&self) -> f64 {
         let body = self.body.trim();
-        if body.is_empty() {
+        let base = if body.is_empty() {
             64.0
         } else if body.chars().count() > 42 || body.contains('\n') {
             82.0
         } else {
             68.0
+        };
+        if self.actions.is_empty() {
+            base
+        } else {
+            base + 28.0
         }
     }
 
@@ -257,6 +290,7 @@ pub struct CollectedNotification {
     pub app_icon: String,
     pub summary: String,
     pub body: String,
+    pub actions: Vec<(String, String)>,
     pub action_path: Option<String>,
     pub urgency: NotificationUrgency,
     pub accent_rgb: (f64, f64, f64),
@@ -274,8 +308,13 @@ pub struct IslandState {
     pub charging: Option<ChargingSlot>,
     pub osd: Option<OsdSlot>,
     pub recording: Option<RecordingSlot>,
+    pub timer: Option<TimerSlot>,
     pub notifications: Vec<NotificationToast>,
     pub collected_notifications: Vec<CollectedNotification>,
+    /// Persistent history of the last 25 notifications accessible from the expanded Idle Hub.
+    pub notification_history: Vec<CollectedNotification>,
+    /// True when the expanded Idle Hub is showing the Notification History drawer.
+    pub history_view_open: bool,
     /// True when the user hovers the top-middle screen edge while idle to peek at
     /// activities, clock, workspace, battery, and notifications.
     pub peek_open: bool,
@@ -317,6 +356,36 @@ impl IslandState {
             + usize::from(self.charging.is_some())
             + usize::from(self.osd.is_some())
             + usize::from(self.recording.is_some())
+            + usize::from(self.timer.is_some())
+    }
+
+    pub fn start_timer(&mut self, secs: u64, label: String, now_ms: u64) {
+        let total_ms = secs.clamp(1, 86_400).saturating_mul(1_000);
+        let clean_label = if label.trim().is_empty() {
+            "Timer".into()
+        } else {
+            label.trim().to_string()
+        };
+        self.timer = Some(TimerSlot {
+            label: clean_label,
+            total_ms,
+            ends_at_ms: now_ms.saturating_add(total_ms),
+            paused_remaining_ms: None,
+        });
+    }
+
+    pub fn toggle_timer_pause(&mut self, now_ms: u64) {
+        if let Some(ref mut t) = self.timer {
+            if let Some(rem) = t.paused_remaining_ms.take() {
+                t.ends_at_ms = now_ms.saturating_add(rem);
+            } else {
+                t.paused_remaining_ms = Some(t.ends_at_ms.saturating_sub(now_ms));
+            }
+        }
+    }
+
+    pub fn cancel_timer(&mut self) {
+        self.timer = None;
     }
 
     pub fn set_recording(&mut self, kind: RecordingKind, audio_enabled: bool) {
@@ -603,6 +672,29 @@ impl IslandState {
 
         self.next_seq = self.next_seq.wrapping_add(1);
         let seq = self.next_seq;
+
+        // Record into persistent notification history (last 25 items).
+        self.notification_history.insert(
+            0,
+            CollectedNotification {
+                seq,
+                dbus_id,
+                app_name: app_name.clone(),
+                app_icon: app_icon.clone(),
+                summary: summary.clone(),
+                body: body.clone(),
+                action_path: resolved_path.clone(),
+                actions: Vec::new(),
+                urgency,
+                accent_rgb,
+                received_at_ms: now_ms,
+                expires_at_ms: now_ms.saturating_add(3_600_000),
+            },
+        );
+        if self.notification_history.len() > 25 {
+            self.notification_history.truncate(25);
+        }
+
         // Critical notifications bypass Do Not Disturb so urgent alerts are never missed.
         if self.dnd_enabled && urgency != NotificationUrgency::Critical {
             self.collected_notifications.insert(
@@ -615,6 +707,7 @@ impl IslandState {
                     summary,
                     body,
                     action_path: resolved_path,
+                    actions: Vec::new(),
                     urgency,
                     accent_rgb,
                     received_at_ms: now_ms,
@@ -640,6 +733,7 @@ impl IslandState {
                 app_icon,
                 summary,
                 body,
+                actions: Vec::new(),
                 action_path: resolved_path,
                 urgency,
                 accent_rgb,
@@ -700,6 +794,7 @@ impl IslandState {
                 app_icon: collected.app_icon,
                 summary: collected.summary,
                 body: collected.body,
+                actions: Vec::new(),
                 action_path: collected.action_path,
                 urgency: collected.urgency,
                 accent_rgb: collected.accent_rgb,
@@ -737,6 +832,8 @@ impl IslandState {
         self.osd = None;
         self.notifications.clear();
         self.collected_notifications.clear();
+        self.timer = None;
+        self.history_view_open = false;
         self.peek_open = false;
         self.peek_expanded = false;
         self.pinned_expanded = false;
@@ -745,6 +842,25 @@ impl IslandState {
     }
 
     pub fn expire_at(&mut self, now_ms: u64) {
+        if let Some(t) = self.timer.as_ref()
+            && t.is_finished(now_ms)
+        {
+            let label = t.label.clone();
+            self.timer = None;
+            self.push_notification_full(
+                None,
+                "Rivet Timer".into(),
+                "alarm-symbolic".into(),
+                format!("{label} Complete"),
+                "Your countdown timer has finished.".into(),
+                None,
+                NotificationUrgency::Normal,
+                6_000,
+                self.theme_accent_rgb.unwrap_or((0.40, 0.68, 1.0)),
+                now_ms,
+            );
+        }
+
         if self.hovered {
             // Pause notification countdowns cleanly while hovered so reading never races expiry.
             for notif in &mut self.notifications {
@@ -801,6 +917,7 @@ impl IslandState {
                             summary: n.summary,
                             body: n.body,
                             action_path: n.action_path,
+                            actions: n.actions,
                             urgency: n.urgency,
                             accent_rgb: n.accent_rgb,
                             received_at_ms: n.received_at_ms,

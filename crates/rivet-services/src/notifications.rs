@@ -26,8 +26,16 @@ pub struct IncomingNotification {
     pub image_path: Option<String>,
     pub summary: String,
     pub body: String,
+    /// Action pairs `(action_key, label)` from `org.freedesktop.Notifications.Notify`.
+    pub actions: Vec<(String, String)>,
     pub urgency: NotificationUrgency,
     pub timeout_ms: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotificationReply {
+    ActionInvoked { id: u32, action_key: String },
+    Closed { id: u32, reason: u32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -173,6 +181,21 @@ pub fn sanitize_notification_text(raw: &str) -> String {
     out.trim_end().to_string()
 }
 
+fn parse_action_pairs(raw: &[String]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for [key, label] in raw.as_chunks::<2>().0 {
+        let key = key.trim();
+        let label = label.trim();
+        if !key.is_empty() && !label.is_empty() && key != "default" {
+            out.push((key.to_string(), label.to_string()));
+        }
+        if out.len() >= 3 {
+            break;
+        }
+    }
+    out
+}
+
 #[interface(name = "org.freedesktop.Notifications")]
 impl NotificationsDbus {
     #[allow(clippy::too_many_arguments)]
@@ -183,12 +206,13 @@ impl NotificationsDbus {
         app_icon: String,
         summary: String,
         body: String,
-        _actions: Vec<String>,
+        actions: Vec<String>,
         hints: HashMap<String, OwnedValue>,
         expire_timeout: i32,
     ) -> u32 {
         let id = self.alloc.allocate(replaces_id);
         let (urgency, desktop_entry, image_path) = parse_hints(&hints);
+        let parsed_actions = parse_action_pairs(&actions);
         let _ = self
             .tx
             .send(NotificationEvent::Notify(IncomingNotification {
@@ -200,6 +224,7 @@ impl NotificationsDbus {
                 image_path,
                 summary: sanitize_notification_text(&summary),
                 body: sanitize_notification_text(&body),
+                actions: parsed_actions,
                 urgency,
                 timeout_ms: expire_timeout,
             }))
@@ -214,8 +239,27 @@ impl NotificationsDbus {
     }
 
     fn get_capabilities(&self) -> Vec<String> {
-        vec!["body".into(), "body-markup".into(), "persistence".into()]
+        vec![
+            "actions".into(),
+            "body".into(),
+            "body-markup".into(),
+            "persistence".into(),
+        ]
     }
+
+    #[zbus(signal)]
+    async fn action_invoked(
+        emitter: &zbus::object_server::SignalEmitter<'_>,
+        id: u32,
+        action_key: &str,
+    ) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn notification_closed(
+        emitter: &zbus::object_server::SignalEmitter<'_>,
+        id: u32,
+        reason: u32,
+    ) -> zbus::Result<()>;
 
     fn get_server_information(&self) -> (String, String, String, String) {
         (
@@ -230,6 +274,7 @@ impl NotificationsDbus {
 pub async fn spawn_notification_server(
     replace_existing: bool,
     tx: mpsc::Sender<NotificationEvent>,
+    mut reply_rx: mpsc::Receiver<NotificationReply>,
 ) -> NotificationServerStatus {
     let service = NotificationsDbus {
         alloc: NotificationIdAllocator::new(),
@@ -277,8 +322,27 @@ pub async fn spawn_notification_server(
     {
         Ok(zbus::fdo::RequestNameReply::PrimaryOwner | zbus::fdo::RequestNameReply::AlreadyOwner) =>
         {
-            // Keep D-Bus connection alive in background task.
+            // Keep D-Bus connection alive and emit ActionInvoked / NotificationClosed signals.
             tokio::spawn(async move {
+                let iface_ref = conn
+                    .object_server()
+                    .interface::<_, NotificationsDbus>("/org/freedesktop/Notifications")
+                    .await
+                    .ok();
+                while let Some(reply) = reply_rx.recv().await {
+                    let Some(ref iface) = iface_ref else {
+                        continue;
+                    };
+                    let emitter = iface.signal_emitter();
+                    match reply {
+                        NotificationReply::ActionInvoked { id, action_key } => {
+                            let _ = NotificationsDbus::action_invoked(emitter, id, &action_key).await;
+                        }
+                        NotificationReply::Closed { id, reason } => {
+                            let _ = NotificationsDbus::notification_closed(emitter, id, reason).await;
+                        }
+                    }
+                }
                 let _keep_alive = conn;
                 std::future::pending::<()>().await;
             });
@@ -345,7 +409,7 @@ fn spawn_notification_monitor(tx: mpsc::Sender<NotificationEvent>) {
                 HashMap<String, OwnedValue>,
                 i32,
             );
-            let Ok((app_name, replaces_id, app_icon, summary, body, _actions, hints, expire_timeout)) =
+            let Ok((app_name, replaces_id, app_icon, summary, body, actions, hints, expire_timeout)) =
                 msg.body().deserialize::<NotifyArgs>()
             else {
                 continue;
@@ -362,6 +426,7 @@ fn spawn_notification_monitor(tx: mpsc::Sender<NotificationEvent>) {
                     image_path,
                     summary: sanitize_notification_text(&summary),
                     body: sanitize_notification_text(&body),
+                    actions: parse_action_pairs(&actions),
                     urgency,
                     timeout_ms: expire_timeout,
                 }))

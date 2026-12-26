@@ -55,6 +55,11 @@ pub enum IpcRequest {
     },
     ToggleVoiceRecord,
     StopRecording,
+    StartTimer {
+        secs: u64,
+        label: String,
+    },
+    CancelTimer,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

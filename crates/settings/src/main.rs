@@ -603,6 +603,132 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
     custom_color_container.append(&custom_card);
     page.append(&custom_color_container);
 
+    // One-Click Theme Profiles (Built-in Presets + Export / Import .toml)
+    page.append(&section_title("Theme Profiles"));
+    let prof_card = group_box();
+    let presets_row = setting_row(
+        "Curated Presets",
+        "Switch Rivet's accent, clock style, and corner geometry in one click",
+    );
+    let preset_tray = GtkBox::new(Orientation::Horizontal, 6);
+    for preset in rivet_core::profile::RivetProfile::builtin_presets() {
+        let btn = Button::with_label(&preset.name);
+        btn.add_css_class("action-btn");
+        btn.set_tooltip_text(Some(&preset.description));
+        let ctx_p = ctx.clone();
+        btn.connect_clicked(move |_| {
+            {
+                let mut c = ctx_p.cfg.borrow_mut();
+                c.theme.use_wallpaper_accent = preset.config.theme.use_wallpaper_accent;
+                c.theme.accent_color = preset.config.theme.accent_color.clone();
+                c.theme.corner_radius = preset.config.theme.corner_radius;
+                c.notch.clock_style = preset.config.notch.clock_style.clone();
+                c.notch.clock_color = preset.config.notch.clock_color.clone();
+            }
+            if let Some(rgb) = preset.theme.accent_rgb {
+                let mut st = ThemeState::load();
+                st.accent_rgb = Some(rgb);
+                let _ = st.save();
+            }
+            ctx_p.save_and_reload(&format!("Applied {} profile", preset.name));
+        });
+        preset_tray.append(&btn);
+    }
+    presets_row.append(&preset_tray);
+    prof_card.append(&presets_row);
+    prof_card.append(&row_sep());
+
+    let io_row = setting_row(
+        "Shareable Profile (.toml)",
+        "Export or import your full Rivet theme, notch, dock, and keybinds",
+    );
+    let io_btns = GtkBox::new(Orientation::Horizontal, 8);
+    let export_btn = Button::with_label("Export Profile…");
+    export_btn.add_css_class("action-btn");
+    let ctx_exp = ctx.clone();
+    export_btn.connect_clicked(move |btn| {
+        #[allow(deprecated)]
+        {
+            let parent = btn.root().and_downcast::<gtk::Window>();
+            let dialog = gtk::FileChooserNative::new(
+                Some("Export Rivet Profile"),
+                parent.as_ref(),
+                gtk::FileChooserAction::Save,
+                Some("Export"),
+                Some("Cancel"),
+            );
+            dialog.set_current_name("rivet-profile.toml");
+            let ctx_c = ctx_exp.clone();
+            dialog.connect_response(move |dlg, resp| {
+                if resp == gtk::ResponseType::Accept
+                    && let Some(file) = dlg.file()
+                    && let Some(path) = file.path()
+                {
+                    let name = path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Rivet Profile")
+                        .to_string();
+                    let prof = rivet_core::profile::RivetProfile::capture_current(name);
+                    match prof.save_to(&path) {
+                        Ok(()) => ctx_c.set_status("Profile exported"),
+                        Err(e) => ctx_c.set_status(&format!("Export failed: {e}")),
+                    }
+                }
+                dlg.destroy();
+            });
+            dialog.show();
+        }
+    });
+
+    let import_btn = Button::with_label("Import Profile…");
+    import_btn.add_css_class("action-btn");
+    let ctx_imp = ctx.clone();
+    import_btn.connect_clicked(move |btn| {
+        #[allow(deprecated)]
+        {
+            let parent = btn.root().and_downcast::<gtk::Window>();
+            let dialog = gtk::FileChooserNative::new(
+                Some("Import Rivet Profile"),
+                parent.as_ref(),
+                gtk::FileChooserAction::Open,
+                Some("Import"),
+                Some("Cancel"),
+            );
+            let filter = gtk::FileFilter::new();
+            filter.set_name(Some("Rivet Profiles (*.toml)"));
+            filter.add_pattern("*.toml");
+            dialog.add_filter(&filter);
+            let ctx_c = ctx_imp.clone();
+            dialog.connect_response(move |dlg, resp| {
+                if resp == gtk::ResponseType::Accept
+                    && let Some(file) = dlg.file()
+                    && let Some(path) = file.path()
+                {
+                    match rivet_core::profile::RivetProfile::load_from(&path) {
+                        Ok(prof) => {
+                            if let Err(e) = prof.apply() {
+                                ctx_c.set_status(&format!("Import failed: {e}"));
+                            } else {
+                                *ctx_c.cfg.borrow_mut() = prof.config.clone();
+                                ctx_c.save_and_reload(&format!("Imported {} profile", prof.name));
+                            }
+                        }
+                        Err(e) => ctx_c.set_status(&format!("Invalid profile: {e}")),
+                    }
+                }
+                dlg.destroy();
+            });
+            dialog.show();
+        }
+    });
+
+    io_btns.append(&export_btn);
+    io_btns.append(&import_btn);
+    io_row.append(&io_btns);
+    prof_card.append(&io_row);
+    page.append(&prof_card);
+
     // Surface & Typography
     page.append(&section_title("Surfaces & Motion"));
     let g1 = group_box();

@@ -1,3 +1,5 @@
+mod palette;
+
 use gtk::cairo;
 use gtk::gdk;
 use gtk::gdk::prelude::GdkCairoContextExt;
@@ -11,10 +13,12 @@ use gtk::{
     EventControllerScroll, EventControllerScrollFlags, GestureClick, Image, Label, Orientation,
     Overlay,
 };
+use palette::PaletteItem;
 use rivet_core::config::RivetConfig;
 use rivet_core::fluid::{AnchorOrigin, FluidSpec};
 use rivet_core::state::FinderState;
 use rivet_dynamic_island::accent::IconAccentCache;
+use rivet_services::clipboard::{ClipboardEntry, ClipboardHistory};
 use rivet_services::desktop::{self, AppRecord};
 use rivet_ui::fluid_surface::{
     BackdropCatcher, FluidWidget, LayerKeyboardPolicy, OpenTriggerSource,
@@ -178,6 +182,9 @@ struct FinderRuntime {
     query: String,
     /// Flat ordered list of apps currently shown (used for keyboard navigation).
     entries: Vec<VisibleEntry>,
+    /// Active Command Palette / Calculator / Clipboard items when a palette query matches.
+    palette_items: Vec<PaletteItem>,
+    clipboard_cache: Vec<ClipboardEntry>,
     /// Section boundaries `(label, start_index, count)` for grid mode.
     sections: Vec<(&'static str, usize, usize)>,
     selected: usize,
@@ -198,6 +205,8 @@ impl FinderRuntime {
             state,
             query: String::new(),
             entries: Vec::new(),
+            palette_items: Vec::new(),
+            clipboard_cache: ClipboardHistory::load().entries,
             sections: Vec::new(),
             selected: 0,
             scroll_y: 0.0,
@@ -215,10 +224,21 @@ impl FinderRuntime {
 
     fn rebuild(&mut self) {
         self.entries.clear();
+        self.palette_items.clear();
         self.sections.clear();
         let trimmed = self.query.trim();
 
         if !trimmed.is_empty() {
+            if trimmed.starts_with(':') {
+                self.clipboard_cache = ClipboardHistory::load().entries;
+            }
+            self.palette_items = palette::build_palette_items(trimmed, &self.clipboard_cache);
+            if !self.palette_items.is_empty() {
+                self.selected = 0;
+                self.scroll_y = 0.0;
+                self.target_scroll_y = 0.0;
+                return;
+            }
             let matches = desktop::search_apps(&self.apps, trimmed);
             for app in matches {
                 if let Some(idx) = self.apps.iter().position(|a| a.id == app.id) {
@@ -269,10 +289,15 @@ impl FinderRuntime {
     }
 
     fn move_selection(&mut self, delta: isize) {
-        if self.entries.is_empty() {
+        let total = if !self.palette_items.is_empty() {
+            self.palette_items.len()
+        } else {
+            self.entries.len()
+        };
+        if total == 0 {
             return;
         }
-        let len = self.entries.len() as isize;
+        let len = total as isize;
         let next = (self.selected as isize + delta).clamp(0, len - 1) as usize;
         self.selected = next;
         self.ensure_selected_visible();
@@ -379,7 +404,7 @@ impl AppFinderSurface {
         search_wrap.append(&search_icon);
 
         let search = Entry::builder()
-            .placeholder_text("Search apps…")
+            .placeholder_text("Apps · =calc · :clip · >cmd · ?web")
             .hexpand(true)
             .build();
         search.set_activates_default(false);
@@ -444,6 +469,15 @@ impl AppFinderSurface {
             let close_fn = close_fn.clone();
             let needs_refresh = needs_refresh.clone();
             Rc::new(move |entry_idx: usize| {
+                let palette_opt = {
+                    let rt = rt_launch.borrow();
+                    rt.palette_items.get(entry_idx).cloned()
+                };
+                if let Some(item) = palette_opt {
+                    item.execute();
+                    close_fn();
+                    return;
+                }
                 let app_opt = {
                     let rt = rt_launch.borrow();
                     rt.entries
@@ -625,7 +659,11 @@ impl AppFinderSurface {
                 let mut rt = rt_q.borrow_mut();
                 rt.query = text;
                 rt.rebuild();
-                let count = rt.entries.len();
+                let count = if !rt.palette_items.is_empty() {
+                    rt.palette_items.len()
+                } else {
+                    rt.entries.len()
+                };
                 let searching = !rt.query.trim().is_empty();
                 drop(rt);
                 if searching {
@@ -818,14 +856,21 @@ fn draw_finder_canvas(cr: &cairo::Context, w: f64, h: f64, rt: &mut FinderRuntim
     }
 
     let searching = !rt.query.trim().is_empty();
+    if !rt.palette_items.is_empty() {
+        draw_palette_results(cr, w, h, rt);
+        return;
+    }
     if rt.entries.is_empty() {
+        let empty_msg = if rt.query.trim().starts_with(':') {
+            "Clipboard history is empty"
+        } else if searching {
+            "No matching apps or commands"
+        } else {
+            "No applications found"
+        };
         draw_pango_text(
             cr,
-            if searching {
-                "No matching apps"
-            } else {
-                "No applications found"
-            },
+            empty_msg,
             0.0,
             h * 0.45,
             w,
@@ -841,6 +886,167 @@ fn draw_finder_canvas(cr: &cairo::Context, w: f64, h: f64, rt: &mut FinderRuntim
         draw_search_results(cr, w, h, rt);
     } else {
         draw_spatial_grid(cr, w, h, rt);
+    }
+}
+
+fn draw_palette_results(cr: &cairo::Context, w: f64, h: f64, rt: &mut FinderRuntime) {
+    rt.max_scroll = 0.0;
+    rt.scroll_y = 0.0;
+
+    let hero_h = 74.0;
+    let row_h = 54.0;
+    let gap = 8.0;
+    let hero_y = (h - hero_h - 4.0).max(4.0);
+
+    if let Some(item) = rt.palette_items.first().cloned() {
+        let rect = RectF {
+            x: 0.0,
+            y: hero_y,
+            w,
+            h: hero_h,
+        };
+        rt.hit_rects.push((0, rect));
+        let selected = rt.selected == 0;
+        let (ar, ag, ab) = item.accent_rgb();
+
+        rounded_rect_path(cr, rect.x, rect.y, rect.w, rect.h, 20.0);
+        if selected {
+            cr.set_source_rgba(ar, ag, ab, 0.16);
+        } else {
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.06);
+        }
+        let _ = cr.fill();
+
+        rounded_rect_path(cr, rect.x + 0.5, rect.y + 0.5, rect.w - 1.0, rect.h - 1.0, 19.5);
+        cr.set_source_rgba(ar, ag, ab, if selected { 0.52 } else { 0.16 });
+        cr.set_line_width(1.2);
+        let _ = cr.stroke();
+
+        // Squircle icon glyph
+        rounded_rect_path(cr, rect.x + 16.0, rect.y + 17.0, 40.0, 40.0, 12.0);
+        cr.set_source_rgba(ar, ag, ab, 0.22);
+        let _ = cr.fill();
+        draw_pango_text(
+            cr,
+            item.icon_glyph(),
+            rect.x + 16.0,
+            rect.y + 25.0,
+            40.0,
+            "Inter Bold 14",
+            pango::Alignment::Center,
+            (ar, ag, ab, 1.0),
+        );
+
+        let tx = rect.x + 68.0;
+        let tw = rect.w - 154.0;
+        draw_pango_text(
+            cr,
+            item.title(),
+            tx,
+            rect.y + 16.0,
+            tw,
+            "Inter Bold 12.5",
+            pango::Alignment::Left,
+            (0.98, 0.99, 1.0, 1.0),
+        );
+        draw_pango_text(
+            cr,
+            &item.subtitle(),
+            tx,
+            rect.y + 41.0,
+            tw,
+            "Inter Medium 8.4",
+            pango::Alignment::Left,
+            (0.66, 0.68, 0.75, 0.94),
+        );
+
+        let pill_w = 72.0;
+        let pill_h = 26.0;
+        let px = rect.x + rect.w - pill_w - 14.0;
+        let py = rect.y + (rect.h - pill_h) * 0.5;
+        rounded_rect_path(cr, px, py, pill_w, pill_h, 13.0);
+        cr.set_source_rgba(ar, ag, ab, if selected { 0.30 } else { 0.14 });
+        let _ = cr.fill();
+        draw_pango_text(
+            cr,
+            item.badge(),
+            px,
+            py + 5.5,
+            pill_w,
+            "Inter SemiBold 8.2",
+            pango::Alignment::Center,
+            (0.98, 0.98, 1.0, 0.96),
+        );
+    }
+
+    let mut cur_y = hero_y - gap - row_h;
+    for idx in 1..rt.palette_items.len() {
+        if cur_y < 4.0 {
+            break;
+        }
+        let item = rt.palette_items[idx].clone();
+        let rect = RectF {
+            x: 0.0,
+            y: cur_y,
+            w,
+            h: row_h,
+        };
+        rt.hit_rects.push((idx, rect));
+        let selected = rt.selected == idx;
+        let (ar, ag, ab) = item.accent_rgb();
+
+        rounded_rect_path(cr, rect.x, rect.y, rect.w, rect.h, 15.0);
+        if selected {
+            cr.set_source_rgba(ar, ag, ab, 0.16);
+        } else {
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.035);
+        }
+        let _ = cr.fill();
+        if selected {
+            rounded_rect_path(cr, rect.x + 0.5, rect.y + 0.5, rect.w - 1.0, rect.h - 1.0, 14.5);
+            cr.set_source_rgba(ar, ag, ab, 0.45);
+            cr.set_line_width(1.1);
+            let _ = cr.stroke();
+        }
+
+        rounded_rect_path(cr, rect.x + 12.0, rect.y + 12.0, 30.0, 30.0, 9.0);
+        cr.set_source_rgba(ar, ag, ab, 0.18);
+        let _ = cr.fill();
+        draw_pango_text(
+            cr,
+            item.icon_glyph(),
+            rect.x + 12.0,
+            rect.y + 18.0,
+            30.0,
+            "Inter Bold 10.5",
+            pango::Alignment::Center,
+            (ar, ag, ab, 0.96),
+        );
+
+        let tx = rect.x + 52.0;
+        let tw = rect.w - 68.0;
+        draw_pango_text(
+            cr,
+            item.title(),
+            tx,
+            rect.y + 9.0,
+            tw,
+            "Inter SemiBold 9.5",
+            pango::Alignment::Left,
+            (0.95, 0.96, 0.99, 0.98),
+        );
+        draw_pango_text(
+            cr,
+            &item.subtitle(),
+            tx,
+            rect.y + 28.0,
+            tw,
+            "Inter Medium 8.0",
+            pango::Alignment::Left,
+            (0.60, 0.62, 0.68, 0.90),
+        );
+
+        cur_y -= row_h + gap;
     }
 }
 

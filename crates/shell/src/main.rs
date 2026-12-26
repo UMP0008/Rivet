@@ -24,7 +24,7 @@ use rivet_services::ipc_bus::{BindOutcome, IpcServer, default_socket_path};
 use rivet_services::lyrics::fetch_synced_lyrics;
 use rivet_services::media::{MediaCommand, MediaPlaybackStatus, spawn_mpris_watcher};
 use rivet_services::notifications::{
-    NotificationEvent, NotificationServerStatus, spawn_notification_server,
+    NotificationEvent, NotificationReply, NotificationServerStatus, spawn_notification_server,
 };
 use rivet_services::osd::{OsdEvent, OsdKind, spawn_osd_watchers};
 use rivet_services::power::{PowerEvent, spawn_upower_watcher};
@@ -355,6 +355,14 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
             }
             IpcRequest::IslandClear => {
                 shell.dynamic_island.clear();
+                IpcResponse::Ok
+            }
+            IpcRequest::StartTimer { secs, label } => {
+                shell.dynamic_island.on_start_timer(secs, label);
+                IpcResponse::Ok
+            }
+            IpcRequest::CancelTimer => {
+                shell.dynamic_island.on_cancel_timer();
                 IpcResponse::Ok
             }
             IpcRequest::LockScreen => {
@@ -853,10 +861,26 @@ fn start_background_services(
                 });
             }
 
-            // 3. Coexistence-safe org.freedesktop.Notifications D-Bus server.
+            // 3. Coexistence-safe org.freedesktop.Notifications D-Bus server + interactive actions.
             {
                 let (notif_tx, mut notif_rx) = tokio::sync::mpsc::channel(32);
-                match spawn_notification_server(replace_notifications, notif_tx).await {
+                let (notif_reply_tx, notif_reply_rx) =
+                    tokio::sync::mpsc::channel::<NotificationReply>(32);
+                let reply_tx_ui = notif_reply_tx.clone();
+                glib::MainContext::default().invoke(move || {
+                    with_island(|island| {
+                        let tx = reply_tx_ui.clone();
+                        island.set_notification_action_handler(move |id, action_key| {
+                            let _ = tx.try_send(NotificationReply::ActionInvoked {
+                                id,
+                                action_key,
+                            });
+                        });
+                    });
+                });
+                match spawn_notification_server(replace_notifications, notif_tx, notif_reply_rx)
+                    .await
+                {
                     NotificationServerStatus::PrimaryOwned => {}
                     NotificationServerStatus::CoexistenceFallback(reason) => {
                         eprintln!("Rivet: notification coexistence mode: {reason}");
@@ -880,6 +904,9 @@ fn start_background_services(
                     }
                 });
             }
+
+            // 3b. Event-driven Wayland clipboard history watcher (`wl-paste --watch`).
+            rivet_services::clipboard::spawn_clipboard_watcher();
 
             // 4. Live MPRIS2 media watcher + on-demand PipeWire audio visualizer + synced lyrics.
             {

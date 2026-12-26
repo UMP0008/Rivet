@@ -54,6 +54,7 @@ struct HitRegions {
     clear_collected_btn: Option<RectF>,
     notif_cards: Vec<(u64, RectF)>,
     notif_close_btns: Vec<(u64, RectF)>,
+    notif_actions: Vec<(u64, Option<u32>, String, RectF)>,
     media_prev: Option<RectF>,
     media_play_pause: Option<RectF>,
     media_next: Option<RectF>,
@@ -69,6 +70,11 @@ struct HitRegions {
     power_btns: Vec<(PowerAction, RectF)>,
     power_close_btn: Option<RectF>,
     recording_stop_btn: Option<RectF>,
+    timer_pause_btn: Option<RectF>,
+    timer_cancel_btn: Option<RectF>,
+    hub_history_btn: Option<RectF>,
+    hub_history_clear_btn: Option<RectF>,
+    hub_history_items: Vec<(Option<String>, RectF)>,
 }
 
 impl HitRegions {
@@ -76,6 +82,7 @@ impl HitRegions {
         self.collected_dots.iter().any(|(_, r)| r.contains(x, y))
             || self.clear_collected_btn.is_some_and(|r| r.contains(x, y))
             || self.notif_close_btns.iter().any(|(_, r)| r.contains(x, y))
+            || self.notif_actions.iter().any(|(_, _, _, r)| r.contains(x, y))
             || self.notif_cards.iter().any(|(_, r)| r.contains(x, y))
             || self.media_prev.is_some_and(|r| r.contains(x, y))
             || self.media_play_pause.is_some_and(|r| r.contains(x, y))
@@ -92,8 +99,15 @@ impl HitRegions {
             || self.power_close_btn.is_some_and(|r| r.contains(x, y))
             || self.power_btns.iter().any(|(_, r)| r.contains(x, y))
             || self.recording_stop_btn.is_some_and(|r| r.contains(x, y))
+            || self.timer_pause_btn.is_some_and(|r| r.contains(x, y))
+            || self.timer_cancel_btn.is_some_and(|r| r.contains(x, y))
+            || self.hub_history_btn.is_some_and(|r| r.contains(x, y))
+            || self.hub_history_clear_btn.is_some_and(|r| r.contains(x, y))
+            || self.hub_history_items.iter().any(|(_, r)| r.contains(x, y))
     }
 }
+
+type NotifActionCallback = Rc<dyn Fn(u32, String)>;
 
 type MediaCmdCallback = Rc<dyn Fn(MediaCommand)>;
 type HubCmdCallback = Rc<dyn Fn(HubCommand)>;
@@ -122,6 +136,7 @@ struct IslandRuntime {
     on_clock_style: Option<ClockStyleCallback>,
     on_power_action: Option<PowerActionCallback>,
     on_stop_recording: Option<StopRecordingCallback>,
+    on_notif_action: Option<NotifActionCallback>,
 }
 
 impl IslandRuntime {
@@ -192,6 +207,7 @@ impl DynamicIslandSurface {
             on_clock_style: None,
             on_power_action: None,
             on_stop_recording: None,
+            on_notif_action: None,
         }));
 
         let rt_draw = runtime.clone();
@@ -377,13 +393,18 @@ impl DynamicIslandSurface {
                 let mut hub_action: Option<(HubCmdCallback, HubCommand)> = None;
                 let mut power_action: Option<(PowerActionCallback, PowerAction)> = None;
                 let mut stop_rec_action: Option<StopRecordingCallback> = None;
+                let mut notif_action: Option<(NotifActionCallback, u32, String)> = None;
                 {
                     let mut rt = handle.runtime.borrow_mut();
                     let now_ms = rt.now_ms();
 
-                    // 0a. Active Recording Stop button in notch
+                    // 0a. Active Recording Stop / Live Timer controls in notch
                     if rt.hits.recording_stop_btn.is_some_and(|r| r.contains(x, y)) {
                         stop_rec_action = rt.on_stop_recording.clone();
+                    } else if rt.hits.timer_pause_btn.is_some_and(|r| r.contains(x, y)) {
+                        rt.state.toggle_timer_pause(now_ms);
+                    } else if rt.hits.timer_cancel_btn.is_some_and(|r| r.contains(x, y)) {
+                        rt.state.cancel_timer();
                     }
                     // 0b. Notch Power Menu buttons (Lock / Sleep / Reboot / Shut Down)
                     else if rt.state.power_menu_open {
@@ -450,6 +471,21 @@ impl DynamicIslandSurface {
                     {
                         rt.state.dismiss_notification(seq, now_ms);
                     }
+                    // 2c. Interactive D-Bus action pill on a notification card
+                    else if let Some((seq, dbus_id, key, _)) = rt
+                        .hits
+                        .notif_actions
+                        .iter()
+                        .find(|(_, _, _, r)| r.contains(x, y))
+                        .cloned()
+                    {
+                        if let Some(id) = dbus_id
+                            && let Some(cb) = rt.on_notif_action.clone()
+                        {
+                            notif_action = Some((cb, id, key));
+                        }
+                        rt.state.dismiss_notification(seq, now_ms);
+                    }
                     // 3. Active notification card -> open attached file/folder (if any) & smooth dismiss
                     else if let Some((seq, _)) = rt
                         .hits
@@ -494,6 +530,21 @@ impl DynamicIslandSurface {
                         }
                     } else if rt.hits.hub_dnd_btn.is_some_and(|r| r.contains(x, y)) {
                         rt.state.dnd_enabled = !rt.state.dnd_enabled;
+                    } else if rt.hits.hub_history_btn.is_some_and(|r| r.contains(x, y)) {
+                        rt.state.history_view_open = !rt.state.history_view_open;
+                    } else if rt.hits.hub_history_clear_btn.is_some_and(|r| r.contains(x, y)) {
+                        rt.state.notification_history.clear();
+                        rt.state.clear_collected();
+                    } else if let Some((path, _)) = rt
+                        .hits
+                        .hub_history_items
+                        .iter()
+                        .find(|(_, r)| r.contains(x, y))
+                        .cloned()
+                    {
+                        if let Some(p) = path {
+                            open_notification_path(&p);
+                        }
                     } else if rt.hits.hub_night_btn.is_some_and(|r| r.contains(x, y)) {
                         let next = !rt.state.night_light_enabled;
                         rt.state.night_light_enabled = next;
@@ -583,6 +634,9 @@ impl DynamicIslandSurface {
                 if let Some(cb) = stop_rec_action {
                     cb();
                 }
+                if let Some((cb, id, key)) = notif_action {
+                    cb(id, key);
+                }
                 handle.wake();
             });
         }
@@ -623,6 +677,24 @@ impl DynamicIslandSurface {
 
     pub fn set_stop_recording_handler(&self, handler: impl Fn() + 'static) {
         self.runtime.borrow_mut().on_stop_recording = Some(Rc::new(handler));
+    }
+
+    pub fn set_notification_action_handler(&self, handler: impl Fn(u32, String) + 'static) {
+        self.runtime.borrow_mut().on_notif_action = Some(Rc::new(handler));
+    }
+
+    pub fn on_start_timer(&self, secs: u64, label: String) {
+        {
+            let mut rt = self.runtime.borrow_mut();
+            let now = rt.now_ms();
+            rt.state.start_timer(secs, label, now);
+        }
+        self.wake();
+    }
+
+    pub fn on_cancel_timer(&self) {
+        self.runtime.borrow_mut().state.cancel_timer();
+        self.wake();
     }
 
     pub fn on_recording_started(&self, kind: RecordingKind, audio_enabled: bool) {
@@ -794,6 +866,9 @@ impl DynamicIslandSurface {
                 accent,
                 now,
             ) {
+                if let Some(toast) = rt.state.notifications.iter_mut().find(|t| t.seq == seq) {
+                    toast.actions = n.actions;
+                }
                 rt.notif_icons.insert(seq, resolved.surface);
             }
             accent
@@ -1180,6 +1255,21 @@ fn draw_notch_and_stack(
                 rec.kind,
                 rec.elapsed_secs,
                 rec.level,
+                content_alpha,
+                pointer_xy,
+                hits,
+            );
+        } else if let Some(ref timer) = state.timer {
+            let accent = state.theme_accent_rgb.unwrap_or((0.40, 0.68, 1.0));
+            draw_timer_content(
+                cr,
+                notch_x,
+                0.0,
+                notch_w - dots_reserved_w,
+                notch_h,
+                now_ms,
+                timer,
+                accent,
                 content_alpha,
                 pointer_xy,
                 hits,
@@ -1767,12 +1857,13 @@ fn draw_integrated_notch_slots(
     } else {
         0.0
     };
+    let want_timer = if state.timer.is_some() { 136.0 } else { 0.0 };
     let want_media = if state.persistent_media.is_some() {
-        (avail_w - want_ws - want_charge - want_osd - want_rec).max(160.0)
+        (avail_w - want_ws - want_charge - want_osd - want_rec - want_timer).max(160.0)
     } else {
         0.0
     };
-    let want_sum = (want_ws + want_media + want_charge + want_osd + want_rec).max(1.0);
+    let want_sum = (want_ws + want_media + want_charge + want_osd + want_rec + want_timer).max(1.0);
     let scale = (avail_w / want_sum).min(1.0);
 
     let ws_w = want_ws * scale;
@@ -1780,6 +1871,7 @@ fn draw_integrated_notch_slots(
     let charge_w = want_charge * scale;
     let osd_w = want_osd * scale;
     let rec_w = want_rec * scale;
+    let timer_w = want_timer * scale;
 
     let mut cur_x = x;
     let mut drew_any = false;
@@ -1799,6 +1891,28 @@ fn draw_integrated_notch_slots(
             hits,
         );
         cur_x += rec_w;
+        drew_any = true;
+    }
+
+    if let Some(ref timer) = state.timer {
+        if drew_any {
+            draw_slot_divider(cr, cur_x, y, row_h, alpha);
+        }
+        let accent = state.theme_accent_rgb.unwrap_or((0.40, 0.68, 1.0));
+        draw_timer_content(
+            cr,
+            cur_x,
+            y,
+            timer_w,
+            row_h,
+            now_ms,
+            timer,
+            accent,
+            alpha,
+            pointer_xy,
+            hits,
+        );
+        cur_x += timer_w;
         drew_any = true;
     }
 
@@ -2591,9 +2705,11 @@ fn draw_notification_content(
     let _ = cr.fill();
 
     // Real app icon rendered from pre-cached Cairo ImageSurface in a rounded squircle.
+    let actions_h = if notif.actions.is_empty() { 0.0 } else { 28.0 };
+    let body_h = (h - actions_h).max(46.0);
     let icon_size = 40.0;
     let ix = x + 15.0;
-    let iy = y + (h - icon_size) * 0.5;
+    let iy = y + (body_h - icon_size) * 0.5;
     if let Some(surf) = icon_surface {
         draw_rounded_surface(cr, surf, ix, iy, icon_size, icon_size, 11.0, alpha);
     } else {
@@ -2773,7 +2889,7 @@ fn draw_notification_content(
             pango::Alignment::Left,
             (0.97, 0.97, 0.99, alpha),
         );
-        let max_lines = if h >= 76.0 { 2 } else { 1 };
+        let max_lines = if body_h >= 76.0 { 2 } else { 1 };
         draw_pango_body_wrapped(
             cr,
             body,
@@ -2807,7 +2923,7 @@ fn draw_notification_content(
                 (0.54, 0.54, 0.60, age_alpha),
             );
         }
-        let max_lines = if h >= 76.0 { 2 } else { 1 };
+        let max_lines = if body_h >= 76.0 { 2 } else { 1 };
         draw_pango_body_wrapped(
             cr,
             body,
@@ -2817,6 +2933,196 @@ fn draw_notification_content(
             max_lines,
             "Inter Regular 8.6",
             (0.72, 0.72, 0.78, alpha),
+        );
+    }
+
+    // Interactive D-Bus notification action buttons along the bottom of the card.
+    if !notif.actions.is_empty() {
+        let count = notif.actions.len().min(3);
+        let btn_h = 22.0;
+        let btn_y = y + h - btn_h - 8.0;
+        let btn_gap = 6.0;
+        let row_x = text_x;
+        let row_w = max_w;
+        let btn_w = ((row_w - btn_gap * (count as f64 - 1.0)) / count as f64).max(44.0);
+        for (idx, (key, label)) in notif.actions.iter().take(count).enumerate() {
+            let bx = row_x + idx as f64 * (btn_w + btn_gap);
+            let rect = RectF {
+                x: bx,
+                y: btn_y,
+                w: btn_w,
+                h: btn_h,
+            };
+            let hov = pointer_xy.is_some_and(|(px, py)| rect.contains(px, py));
+            if let Some(dbus_id) = notif.dbus_id {
+                hits.notif_actions
+                    .push((notif.seq, Some(dbus_id), key.clone(), rect));
+            }
+            pill_path(cr, bx, btn_y, btn_w, btn_h);
+            if idx == 0 {
+                cr.set_source_rgba(
+                    accent_rgb.0,
+                    accent_rgb.1,
+                    accent_rgb.2,
+                    (if hov { 0.36 } else { 0.22 }) * alpha,
+                );
+            } else {
+                cr.set_source_rgba(1.0, 1.0, 1.0, (if hov { 0.18 } else { 0.09 }) * alpha);
+            }
+            let _ = cr.fill();
+            draw_pango_label_centered_y(
+                cr,
+                label,
+                bx + 6.0,
+                btn_y + btn_h * 0.5,
+                (btn_w - 12.0).max(16.0),
+                "Inter SemiBold 8.2",
+                pango::Alignment::Center,
+                (0.96, 0.97, 1.0, alpha),
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_timer_content(
+    cr: &cairo::Context,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    now_ms: u64,
+    timer: &crate::model::TimerSlot,
+    accent: (f64, f64, f64),
+    alpha: f64,
+    pointer_xy: Option<(f64, f64)>,
+    hits: &mut HitRegions,
+) {
+    if alpha <= 0.02 || w < 60.0 {
+        return;
+    }
+    let cy = y + h * 0.5;
+    let rem_secs = timer.remaining_ms(now_ms).div_ceil(1000);
+    let time_str = if rem_secs >= 3600 {
+        format!(
+            "{}:{:02}:{:02}",
+            rem_secs / 3600,
+            (rem_secs % 3600) / 60,
+            rem_secs % 60
+        )
+    } else {
+        format!("{:02}:{:02}", rem_secs / 60, rem_secs % 60)
+    };
+    let ratio = timer.progress_ratio(now_ms);
+    let paused = timer.paused_remaining_ms.is_some();
+
+    // Circular countdown progress ring on the left.
+    let ring_r = 9.0;
+    let ring_cx = x + 22.0;
+    cr.save().ok();
+    cr.set_line_width(2.2);
+    cr.arc(ring_cx, cy, ring_r, 0.0, 2.0 * PI);
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.16 * alpha);
+    let _ = cr.stroke();
+    let start_a = -PI * 0.5;
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.arc(ring_cx, cy, ring_r, start_a, start_a + 2.0 * PI * ratio);
+    if paused {
+        cr.set_source_rgba(0.95, 0.72, 0.25, 0.95 * alpha);
+    } else {
+        cr.set_source_rgba(accent.0, accent.1, accent.2, 0.98 * alpha);
+    }
+    let _ = cr.stroke();
+    cr.restore().ok();
+
+    let btn_sz = 20.0;
+    let show_controls = w >= 165.0;
+    let right_reserved = if show_controls { 56.0 } else { 12.0 };
+    let text_x = ring_cx + ring_r + 10.0;
+    let text_w = (w - (text_x - x) - right_reserved).max(32.0);
+
+    if show_controls && !timer.label.is_empty() {
+        draw_pango_text(
+            cr,
+            &time_str,
+            text_x,
+            y + 7.5,
+            text_w,
+            "Inter Bold 11",
+            pango::Alignment::Left,
+            (0.98, 0.99, 1.0, alpha),
+        );
+        draw_pango_text(
+            cr,
+            &timer.label,
+            text_x,
+            y + 24.5,
+            text_w,
+            "Inter Medium 7.8",
+            pango::Alignment::Left,
+            (0.68, 0.70, 0.76, alpha),
+        );
+    } else {
+        draw_pango_label_centered_y(
+            cr,
+            &time_str,
+            text_x,
+            cy,
+            text_w,
+            "Inter Bold 10.5",
+            pango::Alignment::Left,
+            (0.98, 0.99, 1.0, alpha),
+        );
+    }
+
+    if show_controls {
+        let cancel_x = x + w - 12.0 - btn_sz;
+        let pause_x = cancel_x - 6.0 - btn_sz;
+        let btn_y = cy - btn_sz * 0.5;
+
+        let pause_rect = RectF {
+            x: pause_x,
+            y: btn_y,
+            w: btn_sz,
+            h: btn_sz,
+        };
+        let cancel_rect = RectF {
+            x: cancel_x,
+            y: btn_y,
+            w: btn_sz,
+            h: btn_sz,
+        };
+        hits.timer_pause_btn = Some(pause_rect);
+        hits.timer_cancel_btn = Some(cancel_rect);
+
+        let p_hov = pointer_xy.is_some_and(|(px, py)| pause_rect.contains(px, py));
+        pill_path(cr, pause_x, btn_y, btn_sz, btn_sz);
+        cr.set_source_rgba(1.0, 1.0, 1.0, (if p_hov { 0.22 } else { 0.11 }) * alpha);
+        let _ = cr.fill();
+        draw_pango_label_centered_y(
+            cr,
+            if paused { "▶" } else { "⏸" },
+            pause_x,
+            cy,
+            btn_sz,
+            "Inter SemiBold 8",
+            pango::Alignment::Center,
+            (0.96, 0.97, 1.0, alpha),
+        );
+
+        let c_hov = pointer_xy.is_some_and(|(px, py)| cancel_rect.contains(px, py));
+        pill_path(cr, cancel_x, btn_y, btn_sz, btn_sz);
+        cr.set_source_rgba(1.0, 0.34, 0.30, (if c_hov { 0.35 } else { 0.16 }) * alpha);
+        let _ = cr.fill();
+        draw_pango_label_centered_y(
+            cr,
+            "×",
+            cancel_x,
+            cy - 0.5,
+            btn_sz,
+            "Inter Bold 10",
+            pango::Alignment::Center,
+            (0.98, 0.85, 0.85, alpha),
         );
     }
 }
@@ -3452,19 +3758,43 @@ fn draw_peek_hub_notch(
             (0.96, 0.97, 1.0, d_alpha),
         );
 
-        // Pill 3: Friendly Space / Unread Pill (centered dot + label)
+        // Pill 3: Interactive Notification History / Alerts Pill (centered dot + label)
         let p3_x = p2_x + p_w + gap;
+        let hist_rect = RectF {
+            x: p3_x,
+            y: pill_y,
+            w: p_w,
+            h: pill_h,
+        };
+        hits.hub_history_btn = Some(hist_rect);
+        let hist_hov = pointer_xy.is_some_and(|(px, py)| hist_rect.contains(px, py));
         pill_path(cr, p3_x, pill_y, p_w, pill_h);
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.065 * d_alpha);
+        if state.history_view_open {
+            cr.set_source_rgba(
+                accent.0,
+                accent.1,
+                accent.2,
+                (if hist_hov { 0.42 } else { 0.30 }) * d_alpha,
+            );
+        } else {
+            cr.set_source_rgba(
+                1.0,
+                1.0,
+                1.0,
+                (if hist_hov { 0.13 } else { 0.065 }) * d_alpha,
+            );
+        }
         let _ = cr.fill();
 
-        let unread = state.collected_notifications.len();
-        let p3_label = if unread == 1 {
-            "1 unread".into()
-        } else if unread > 1 {
-            format!("{unread} unread")
+        let hist_count = state.notification_history.len();
+        let p3_label = if state.history_view_open {
+            "Overview".into()
+        } else if hist_count == 1 {
+            "1 alert".into()
+        } else if hist_count > 1 {
+            format!("{hist_count} alerts")
         } else {
-            format!("Space {ws_id}")
+            "History".into()
         };
         let p3_lbl_w = measure_pango_width(cr, &p3_label, "Inter SemiBold 9.8");
         let p3_group_w = 8.0 + 8.0 + p3_lbl_w;
@@ -3483,10 +3813,116 @@ fn draw_peek_hub_notch(
             (0.94, 0.95, 0.99, d_alpha),
         );
 
-        // 4. One UI Device Care System Resources Row (y = 170..236, h = 66px, concentric 16px corners).
-        let sys = sys_res.unwrap_or_default();
         let res_y = pill_y + pill_h + 12.0;
         let res_h = 66.0;
+
+        if state.history_view_open {
+            // Notification Center & History Drawer (occupies the same 138px bottom area).
+            let hist_h = res_h + 12.0 + 60.0;
+            rounded_rect_path(cr, inner_x, res_y, inner_w, hist_h, 16.0);
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.055 * d_alpha);
+            let _ = cr.fill();
+
+            draw_pango_text(
+                cr,
+                "Notification History",
+                inner_x + 14.0,
+                res_y + 10.0,
+                inner_w - 84.0,
+                "Inter SemiBold 8.8",
+                pango::Alignment::Left,
+                (0.86, 0.88, 0.94, d_alpha),
+            );
+
+            if !state.notification_history.is_empty() {
+                let clr_w = 50.0;
+                let clr_h = 20.0;
+                let clr_x = inner_x + inner_w - clr_w - 10.0;
+                let clr_y = res_y + 7.5;
+                let clr_rect = RectF {
+                    x: clr_x,
+                    y: clr_y,
+                    w: clr_w,
+                    h: clr_h,
+                };
+                hits.hub_history_clear_btn = Some(clr_rect);
+                let clr_hov = pointer_xy.is_some_and(|(px, py)| clr_rect.contains(px, py));
+                pill_path(cr, clr_x, clr_y, clr_w, clr_h);
+                cr.set_source_rgba(1.0, 1.0, 1.0, (if clr_hov { 0.18 } else { 0.09 }) * d_alpha);
+                let _ = cr.fill();
+                draw_pango_label_centered_y(
+                    cr,
+                    "Clear",
+                    clr_x,
+                    clr_y + clr_h * 0.5,
+                    clr_w,
+                    "Inter SemiBold 7.8",
+                    pango::Alignment::Center,
+                    (0.90, 0.91, 0.96, d_alpha),
+                );
+            }
+
+            if state.notification_history.is_empty() {
+                draw_pango_label_centered_y(
+                    cr,
+                    "All caught up — no recent notifications",
+                    inner_x + 14.0,
+                    res_y + hist_h * 0.5 + 8.0,
+                    inner_w - 28.0,
+                    "Inter Medium 9",
+                    pango::Alignment::Center,
+                    (0.56, 0.58, 0.65, d_alpha),
+                );
+            } else {
+                let row_h = 24.0;
+                let start_y = res_y + 32.0;
+                for (idx, item) in state.notification_history.iter().take(4).enumerate() {
+                    let ry = start_y + idx as f64 * (row_h + 2.0);
+                    let r_rect = RectF {
+                        x: inner_x + 8.0,
+                        y: ry,
+                        w: inner_w - 16.0,
+                        h: row_h,
+                    };
+                    hits.hub_history_items
+                        .push((item.action_path.clone(), r_rect));
+                    let r_hov = pointer_xy.is_some_and(|(px, py)| r_rect.contains(px, py));
+                    if r_hov {
+                        rounded_rect_path(cr, r_rect.x, r_rect.y, r_rect.w, r_rect.h, 8.0);
+                        cr.set_source_rgba(1.0, 1.0, 1.0, 0.08 * d_alpha);
+                        let _ = cr.fill();
+                    }
+                    cr.arc(r_rect.x + 10.0, ry + row_h * 0.5, 3.6, 0.0, 2.0 * PI);
+                    cr.set_source_rgba(
+                        item.accent_rgb.0,
+                        item.accent_rgb.1,
+                        item.accent_rgb.2,
+                        0.95 * d_alpha,
+                    );
+                    let _ = cr.fill();
+
+                    let line = if item.app_name.is_empty() {
+                        item.summary.clone()
+                    } else {
+                        format!("{} · {}", item.app_name, item.summary)
+                    };
+                    draw_pango_label_centered_y(
+                        cr,
+                        &line,
+                        r_rect.x + 22.0,
+                        ry + row_h * 0.5,
+                        r_rect.w - 30.0,
+                        "Inter Medium 8.5",
+                        pango::Alignment::Left,
+                        (0.92, 0.93, 0.97, d_alpha),
+                    );
+                }
+            }
+            return;
+        }
+
+        // 4. One UI Device Care System Resources Row (y = 170..236, h = 66px, concentric 16px corners).
+        let sys = sys_res.unwrap_or_default();
         let res_gap = 10.0;
         let res_w = (inner_w - res_gap) * 0.5;
 

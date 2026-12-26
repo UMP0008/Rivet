@@ -833,10 +833,8 @@ pub fn execute_command(cmd: &CompanionCommand) {
         CompanionCommand::Timer(secs, message) => {
             let secs = *secs;
             let msg = message.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_secs(secs));
-                spawn_detached("notify-send", &["Mira Reminder", &msg]);
-            });
+            let dur_arg = format!("{secs}s");
+            spawn_detached("rivetctl", &["timer", &dur_arg, &msg]);
         }
         CompanionCommand::WriteFile(raw_path, content) => {
             if let Some(home) = std::env::var_os("HOME").map(PathBuf::from)

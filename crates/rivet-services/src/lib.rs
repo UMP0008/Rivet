@@ -1,6 +1,7 @@
 pub mod ai_usage;
 pub mod audio_viz;
 pub mod auth;
+pub mod clipboard;
 pub mod compositor;
 pub mod connectivity;
 pub mod desktop;

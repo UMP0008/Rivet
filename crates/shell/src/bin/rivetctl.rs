@@ -20,6 +20,44 @@ fn parse_region(name: &str) -> Result<RegionId, String> {
     }
 }
 
+fn parse_duration_secs(raw: &str) -> Result<u64, String> {
+    let s = raw.trim().to_ascii_lowercase();
+    if s.is_empty() {
+        return Err("empty timer duration".into());
+    }
+    if let Ok(secs) = s.parse::<u64>() {
+        return Ok(secs.max(1));
+    }
+    let mut total: u64 = 0;
+    let mut num = String::new();
+    for c in s.chars() {
+        if c.is_ascii_digit() {
+            num.push(c);
+        } else {
+            let v = num
+                .parse::<u64>()
+                .map_err(|_| format!("invalid timer duration '{raw}' (e.g. 25m, 90s, 1h)"))?;
+            num.clear();
+            match c {
+                'h' => total = total.saturating_add(v.saturating_mul(3600)),
+                'm' => total = total.saturating_add(v.saturating_mul(60)),
+                's' => total = total.saturating_add(v),
+                _ => return Err(format!("invalid duration unit '{c}' in '{raw}'")),
+            }
+        }
+    }
+    if !num.is_empty() {
+        let v = num
+            .parse::<u64>()
+            .map_err(|_| format!("invalid timer duration '{raw}'"))?;
+        total = total.saturating_add(v);
+    }
+    if total == 0 {
+        return Err(format!("timer duration must be > 0 ('{raw}')"));
+    }
+    Ok(total)
+}
+
 pub fn parse_cli_args(args: &[&str]) -> Result<IpcRequest, String> {
     match args {
         ["ping"] => Ok(IpcRequest::Ping),
@@ -97,8 +135,17 @@ pub fn parse_cli_args(args: &[&str]) -> Result<IpcRequest, String> {
         }),
         ["record", "voice"] => Ok(IpcRequest::ToggleVoiceRecord),
         ["record", "stop"] => Ok(IpcRequest::StopRecording),
+        ["timer", "cancel"] | ["timer", "stop"] => Ok(IpcRequest::CancelTimer),
+        ["timer", dur] => Ok(IpcRequest::StartTimer {
+            secs: parse_duration_secs(dur)?,
+            label: "Timer".into(),
+        }),
+        ["timer", dur, rest @ ..] if !rest.is_empty() => Ok(IpcRequest::StartTimer {
+            secs: parse_duration_secs(dur)?,
+            label: rest.join(" "),
+        }),
         _ => Err(
-            "usage: rivetctl <ping|status|close-all|reload|lock|wallpaper set <path>|toggle <region>|open <region>|close <region>|notify <summary> [body]|island <charge <pct>|workspace <id> [name]|media <title> <artist>|clear>>"
+            "usage: rivetctl <ping|status|close-all|reload|lock|timer <dur> [label]|timer cancel|wallpaper set <path>|toggle <region>|open <region>|close <region>|notify <summary> [body]|island <charge <pct>|workspace <id> [name]|media <title> <artist>|clear>>"
                 .into(),
         ),
     }
@@ -134,6 +181,7 @@ async fn send_with_autostart(path: &Path, req: &IpcRequest) -> Result<IpcRespons
             | IpcRequest::IslandWorkspace { .. }
             | IpcRequest::IslandCharge { .. }
             | IpcRequest::IslandMedia { .. }
+            | IpcRequest::StartTimer { .. }
     ) {
         spawn_shell_detached().map_err(|err| format!("failed to launch rivet-shell: {err}"))?;
         for _ in 0..16 {

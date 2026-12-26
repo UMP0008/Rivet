@@ -11,8 +11,8 @@ use rivet_core::config::RivetConfig;
 use rivet_core::fluid::{AnchorOrigin, FluidSpec};
 use rivet_core::state::ThemeState;
 use rivet_services::wallpaper::{
-    WallpaperEntry, apply_wallpaper, discover_wallpapers, extract_palette_from_rgb,
-    pretty_wallpaper_name, query_current_wallpaper,
+    WallpaperEntry, apply_wallpaper_on_output, discover_wallpapers, extract_palette_from_rgb,
+    list_wallpaper_outputs, pretty_wallpaper_name, query_current_wallpaper,
 };
 use rivet_ui::fluid_surface::{
     BackdropCatcher, FluidWidget, LayerKeyboardPolicy, configure_layer_window,
@@ -40,6 +40,8 @@ struct SwitcherRuntime {
     items: Vec<LoadedWallpaper>,
     active_path: Option<PathBuf>,
     active_accent: [u8; 3],
+    outputs: Vec<String>,
+    selected_output: Option<String>,
     loaded_once: bool,
     on_accent: AccentCallback,
 }
@@ -52,6 +54,7 @@ pub struct WallpaperSwitcherSurface {
     featured_box: GtkBox,
     gallery_box: GtkBox,
     count_label: Label,
+    output_btn: Button,
     runtime: Rc<RefCell<SwitcherRuntime>>,
     loading: Rc<Cell<bool>>,
     is_open: Rc<Cell<bool>>,
@@ -108,12 +111,18 @@ impl WallpaperSwitcherSurface {
         count_label.set_halign(Align::End);
         count_label.set_valign(Align::Center);
         count_label.add_css_class("wall-muted");
+        let output_btn = Button::with_label("All Displays");
+        output_btn.add_css_class("wall-add-btn");
+        output_btn.set_cursor_from_name(Some("pointer"));
+        output_btn.set_valign(Align::Center);
+        output_btn.set_visible(false);
         let add_btn = Button::with_label("+ Custom");
         add_btn.add_css_class("wall-add-btn");
         add_btn.set_cursor_from_name(Some("pointer"));
         add_btn.set_valign(Align::Center);
         header.append(&title);
         header.append(&count_label);
+        header.append(&output_btn);
         header.append(&add_btn);
         root.append(&header);
 
@@ -151,6 +160,8 @@ impl WallpaperSwitcherSurface {
             items: Vec::new(),
             active_path,
             active_accent,
+            outputs: Vec::new(),
+            selected_output: None,
             loaded_once: false,
             on_accent: Rc::new(on_accent),
         }));
@@ -162,11 +173,46 @@ impl WallpaperSwitcherSurface {
             featured_box,
             gallery_box,
             count_label,
+            output_btn: output_btn.clone(),
             runtime,
             loading: Rc::new(Cell::new(false)),
             is_open: Rc::new(Cell::new(false)),
             generation: Rc::new(Cell::new(0)),
         };
+
+        // Monitor selector pill cycles: All Displays -> output 0 -> output 1 -> ...
+        {
+            let this_out = this.clone();
+            output_btn.connect_clicked(move |_| {
+                let next_label = {
+                    let mut rt = this_out.runtime.borrow_mut();
+                    if rt.outputs.len() <= 1 {
+                        rt.selected_output = None;
+                        "All Displays".to_string()
+                    } else {
+                        let next = match rt.selected_output.as_deref() {
+                            None => Some(rt.outputs[0].clone()),
+                            Some(cur) => {
+                                let pos = rt.outputs.iter().position(|o| o == cur);
+                                match pos {
+                                    Some(i) if i + 1 < rt.outputs.len() => {
+                                        Some(rt.outputs[i + 1].clone())
+                                    }
+                                    _ => None,
+                                }
+                            }
+                        };
+                        let lbl = match next {
+                            Some(ref o) => format!("Display: {o}"),
+                            None => "All Displays".to_string(),
+                        };
+                        rt.selected_output = next;
+                        lbl
+                    }
+                };
+                this_out.output_btn.set_label(&next_label);
+            });
+        }
 
         // "+ Custom" button opens a native portal image picker to set any custom wallpaper.
         {
@@ -217,7 +263,28 @@ impl WallpaperSwitcherSurface {
         }));
         self.window.present();
         self.fluid.open();
+        self.refresh_outputs();
         self.ensure_loaded();
+    }
+
+    fn refresh_outputs(&self) {
+        let outputs = list_wallpaper_outputs();
+        let (visible, label) = {
+            let mut rt = self.runtime.borrow_mut();
+            rt.outputs = outputs;
+            if let Some(ref sel) = rt.selected_output
+                && !rt.outputs.contains(sel)
+            {
+                rt.selected_output = None;
+            }
+            let lbl = match rt.selected_output {
+                Some(ref o) => format!("Display: {o}"),
+                None => "All Displays".to_string(),
+            };
+            (rt.outputs.len() > 1, lbl)
+        };
+        self.output_btn.set_visible(visible);
+        self.output_btn.set_label(&label);
     }
 
     pub fn close(&self) {
@@ -482,7 +549,8 @@ impl WallpaperSwitcherSurface {
     }
 
     fn select_wallpaper(&self, path: PathBuf, accent_rgb: [u8; 3]) {
-        apply_wallpaper(&path);
+        let output = self.runtime.borrow().selected_output.clone();
+        apply_wallpaper_on_output(&path, output.as_deref());
         self.select_accent(Some(path), accent_rgb);
     }
 
