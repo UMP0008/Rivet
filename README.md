@@ -34,9 +34,12 @@
 ![Wallpaper Switcher](assets/screenshots/wallpaper-switcher.png)
 
 ### Spatial App Finder & System Controls
-| Spatial App Finder | One UI System Controls |
-|---|---|
-| ![Spatial App Finder](assets/screenshots/app-finder.png) | ![System Controls](assets/screenshots/system-controls.png) |
+| Spatial App Finder | One UI System Controls | System Controls Customization |
+|---|---|---|
+| ![Spatial App Finder](assets/screenshots/app-finder.png) | ![System Controls](assets/screenshots/system-controls.png) | ![System Controls Edit Mode](assets/screenshots/system-controls-edit.png) |
+
+### Rivet Settings (`rivet-settings`)
+![Rivet Settings](assets/screenshots/settings.png)
 
 ---
 
