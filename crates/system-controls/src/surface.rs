@@ -126,6 +126,11 @@ struct ControlsRuntime {
     model: ControlsModel,
     contour: FluidContour,
     anim_mode: AnimationMode,
+    anim_panel_h: f64,
+    anim_panel_h_vel: f64,
+    target_panel_h: f64,
+    drawer_t: f64,
+    last_tick_us: Option<i64>,
     open: bool,
     closing: bool,
     generation: u64,
@@ -166,14 +171,29 @@ impl ControlsRuntime {
 
     fn sync_panel_height(&mut self, window: &ApplicationWindow) {
         let target_h = compute_panel_height(&self.model).clamp(180.0, SURFACE_H as f64 - 20.0);
-        self.contour.set_target_size(PANEL_W, target_h);
+        self.target_panel_h = target_h;
+        if self.anim_mode == AnimationMode::Off {
+            self.anim_panel_h = target_h;
+            self.anim_panel_h_vel = 0.0;
+            self.drawer_t = if self.model.active_drawer.is_some() && !self.model.edit_mode {
+                1.0
+            } else {
+                0.0
+            };
+            self.contour.set_target_size(PANEL_W, target_h);
+        } else if self.model.active_drawer.is_some() && !self.model.edit_mode {
+            // Start drawer reveal smoothly from 0 on fresh open.
+            if self.drawer_t > 0.95 {
+                self.drawer_t = 0.0;
+            }
+        }
         if self.open && !self.closing {
             apply_settled_input_region(
                 window,
                 FluidSpec {
                     origin: AnchorOrigin::BottomRight,
                     target_w: PANEL_W,
-                    target_h,
+                    target_h: target_h.max(self.anim_panel_h),
                     corner_radius: 24.0,
                 },
                 SURFACE_W,
@@ -276,6 +296,11 @@ impl SystemControlsSurface {
             model,
             contour: FluidContour::new(spec),
             anim_mode,
+            anim_panel_h: initial_h,
+            anim_panel_h_vel: 0.0,
+            target_panel_h: initial_h,
+            drawer_t: 0.0,
+            last_tick_us: None,
             open: false,
             closing: false,
             generation: 0,
@@ -300,6 +325,8 @@ impl SystemControlsSurface {
                 h as f64,
                 &rt.contour,
                 rt.anim_mode,
+                rt.anim_panel_h,
+                rt.drawer_t,
                 &rt.model,
                 rt.pointer_xy,
                 &mut hits,
@@ -527,6 +554,7 @@ impl SystemControlsSurface {
                             _ => {}
                         }
                         drop(rt);
+                        h.ensure_ticking();
                         h.area.queue_draw();
                     }
                     return;
@@ -889,6 +917,7 @@ impl SystemControlsSurface {
                         }
                     }
                 }
+                h.ensure_ticking();
                 h.area.queue_draw();
                 if should_close {
                     h.close();
@@ -1176,6 +1205,11 @@ impl SystemControlsSurface {
             rt.opened_by = source;
             rt.model.reset_transient();
             let h = compute_panel_height(&rt.model).clamp(180.0, SURFACE_H as f64 - 20.0);
+            rt.anim_panel_h = h;
+            rt.anim_panel_h_vel = 0.0;
+            rt.target_panel_h = h;
+            rt.drawer_t = 0.0;
+            rt.last_tick_us = None;
             rt.contour.set_target_size(PANEL_W, h);
             let mode = rt.anim_mode;
             rt.contour.start_open(mode);
@@ -1269,22 +1303,84 @@ impl SystemControlsSurface {
         let h = self.clone();
         self.area.add_tick_callback(move |widget, frame_clock| {
             let now_us = frame_clock.frame_time();
-            let (keep_ticking, finished_close_gen) = {
+            let (keep_ticking, finished_close_gen, settled_input_h) = {
                 let mut rt = h.runtime.borrow_mut();
+                let dt = match rt.last_tick_us {
+                    Some(prev) => ((now_us - prev) as f64 / 1_000_000.0).clamp(0.001, 0.032),
+                    None => 1.0 / 60.0,
+                };
+                rt.last_tick_us = Some(now_us);
                 let mode = rt.anim_mode;
-                let keep = rt.contour.tick(now_us, mode);
+                let mut keep = rt.contour.tick(now_us, mode);
+
+                // Smooth damped spring for panel height transitions (grid <-> Wi-Fi/BT drawer <-> edit mode).
+                let target_h = rt.target_panel_h;
+                let drawer_target = if rt.model.active_drawer.is_some() && !rt.model.edit_mode {
+                    1.0
+                } else {
+                    0.0
+                };
+                if mode == AnimationMode::Off {
+                    rt.anim_panel_h = target_h;
+                    rt.anim_panel_h_vel = 0.0;
+                    rt.drawer_t = drawer_target;
+                } else {
+                    let sub_dt = dt * 0.25;
+                    for _ in 0..4 {
+                        let accel = 380.0 * (target_h - rt.anim_panel_h) - 33.5 * rt.anim_panel_h_vel;
+                        rt.anim_panel_h_vel += accel * sub_dt;
+                        rt.anim_panel_h += rt.anim_panel_h_vel * sub_dt;
+                    }
+                    let rate = 1.0 - (-16.0 * dt).exp();
+                    rt.drawer_t += (drawer_target - rt.drawer_t) * rate;
+                    if (rt.drawer_t - drawer_target).abs() < 0.004 {
+                        rt.drawer_t = drawer_target;
+                    }
+                }
+                let cur_h = rt.anim_panel_h;
+                rt.contour.set_target_size(PANEL_W, cur_h);
+
+                let height_moving = (rt.anim_panel_h - target_h).abs() > 0.4
+                    || rt.anim_panel_h_vel.abs() > 1.5;
+                let drawer_moving = (rt.drawer_t - drawer_target).abs() > 0.004;
+                if !height_moving {
+                    rt.anim_panel_h = target_h;
+                    rt.anim_panel_h_vel = 0.0;
+                    rt.contour.set_target_size(PANEL_W, target_h);
+                }
+                keep = keep || height_moving || drawer_moving;
+
                 let finished_gen = if !keep && rt.closing {
                     Some(rt.generation)
                 } else {
                     None
                 };
-                (keep, finished_gen)
+                let settled_h = if !keep && rt.open && !rt.closing {
+                    Some(target_h)
+                } else {
+                    None
+                };
+                (keep, finished_gen, settled_h)
             };
             widget.queue_draw();
             if keep_ticking {
                 glib::ControlFlow::Continue
             } else {
+                h.runtime.borrow_mut().last_tick_us = None;
                 h.ticking.set(false);
+                if let Some(sh) = settled_input_h {
+                    apply_settled_input_region(
+                        &h.window,
+                        FluidSpec {
+                            origin: AnchorOrigin::BottomRight,
+                            target_w: PANEL_W,
+                            target_h: sh,
+                            corner_radius: 24.0,
+                        },
+                        SURFACE_W,
+                        SURFACE_H,
+                    );
+                }
                 if let Some(gen_id) = finished_close_gen {
                     h.finish_close(gen_id);
                 }
@@ -1431,6 +1527,8 @@ fn draw_system_controls(
     view_h: f64,
     contour: &FluidContour,
     anim_mode: AnimationMode,
+    anim_panel_h: f64,
+    drawer_t: f64,
     model: &ControlsModel,
     pointer_xy: Option<(f64, f64)>,
     hits: &mut ControlsHitMap,
@@ -1479,7 +1577,7 @@ fn draw_system_controls(
         0.175 + accent.2 * 0.065,
     );
 
-    let panel_h = contour.spec().target_h;
+    let panel_h = anim_panel_h.clamp(180.0, view_h - 20.0);
     let px = (view_w - PANEL_W).round();
     let py = (view_h - panel_h).round();
     let inner_x = px + PANEL_PAD;
@@ -1738,7 +1836,9 @@ fn draw_system_controls(
     if let Some(drawer) = model.active_drawer
         && !model.edit_mode
     {
-        cur_y += 10.0;
+        let slide_y = (1.0 - drawer_t) * 16.0;
+        let alpha = alpha * drawer_t.clamp(0.0, 1.0);
+        cur_y += 10.0 + slide_y;
         let drawer_h = 244.0;
         let drect = RectF {
             x: inner_x,
