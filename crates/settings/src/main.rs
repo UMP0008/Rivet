@@ -5,7 +5,8 @@ use gtk::prelude::*;
 use gtk::{
     Align, Application, ApplicationWindow, Box as GtkBox, Button, ColorButton, CssProvider,
     DrawingArea, DropDown, Entry, EventControllerKey, GestureClick, Image, Label, Orientation,
-    ProgressBar, Scale, ScrolledWindow, Separator, Stack, StackTransitionType, StringList, Switch,
+    PasswordEntry, ProgressBar, Scale, ScrolledWindow, Separator, Stack, StackTransitionType,
+    StringList, Switch,
 };
 use rivet_core::config::{AnimationMode, RivetConfig, parse_hex_rgb};
 use rivet_core::state::{ClockStyle, ThemeState};
@@ -502,6 +503,82 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
     wp_open.add_css_class("action-btn");
     wp_open.connect_clicked(|_| run_rivetctl(&["toggle", "wallpaper"]));
     hero.append(&wp_open);
+
+    let wp_pick = Button::with_label("Choose Image…");
+    wp_pick.add_css_class("action-btn");
+    let h_sub_pick = h_sub.clone();
+    let ctx_pick = ctx.clone();
+    wp_pick.connect_clicked(move |btn| {
+        #[allow(deprecated)]
+        {
+            let parent = btn.root().and_downcast::<gtk::Window>();
+            let dialog = gtk::FileChooserNative::new(
+                Some("Choose Custom Wallpaper"),
+                parent.as_ref(),
+                gtk::FileChooserAction::Open,
+                Some("Set Wallpaper"),
+                Some("Cancel"),
+            );
+            let filter = gtk::FileFilter::new();
+            filter.set_name(Some("Images (PNG, JPG, WebP, GIF, AVIF)"));
+            for pat in [
+                "*.png", "*.PNG", "*.jpg", "*.JPG", "*.jpeg", "*.JPEG", "*.webp", "*.WEBP",
+                "*.gif", "*.GIF", "*.bmp", "*.BMP", "*.avif", "*.AVIF",
+            ] {
+                filter.add_pattern(pat);
+            }
+            dialog.add_filter(&filter);
+
+            let h_sub_c = h_sub_pick.clone();
+            let ctx_c = ctx_pick.clone();
+            dialog.connect_response(move |dlg, resp| {
+                if resp == gtk::ResponseType::Accept
+                    && let Some(file) = dlg.file()
+                    && let Some(picked) = file.path()
+                {
+                    let target = if let Some(home) =
+                        std::env::var_os("HOME").map(std::path::PathBuf::from)
+                    {
+                        let custom_dir = home.join("Pictures").join("Wallpapers").join("Custom");
+                        let already_in = [
+                            home.join("Pictures").join("Wallpapers"),
+                            home.join("Wallpapers"),
+                            home.join(".local/share/wallpapers"),
+                        ]
+                        .iter()
+                        .any(|b| picked.starts_with(b));
+                        if already_in {
+                            picked.clone()
+                        } else if let Some(fname) = picked.file_name()
+                            && std::fs::create_dir_all(&custom_dir).is_ok()
+                        {
+                            let dest = custom_dir.join(fname);
+                            if dest == picked || std::fs::copy(&picked, &dest).is_ok() {
+                                dest
+                            } else {
+                                picked.clone()
+                            }
+                        } else {
+                            picked.clone()
+                        }
+                    } else {
+                        picked.clone()
+                    };
+                    let path_str = target.to_string_lossy().into_owned();
+                    run_rivetctl(&["wallpaper", "set", &path_str]);
+                    let name = target
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Custom Wallpaper");
+                    h_sub_c.set_text(&format!("Wallpaper: {name}"));
+                    ctx_c.set_status(&format!("Applied wallpaper: {name}"));
+                }
+                dlg.destroy();
+            });
+            dialog.show();
+        }
+    });
+    hero.append(&wp_pick);
 
     page.append(&hero);
 
@@ -3208,14 +3285,73 @@ fn build_sound_page(ctx: &AppCtx) -> GtkBox {
 fn build_network_page(ctx: &AppCtx) -> GtkBox {
     let page = page_shell(
         "Network & Bluetooth",
-        "Manage Wi-Fi radio, view active connection details, and connect paired Bluetooth devices.",
+        "Scan and join Wi-Fi networks with password authentication, manage saved connections, and toggle Bluetooth devices.",
     );
 
     let (ssid, ip) = hypr::get_active_wifi_info();
     page.append(&section_title("Wi-Fi"));
     let g1 = group_box();
 
+    let ssid_val = Label::new(Some(&ssid));
+    ssid_val.add_css_class("value-readout");
+    let ip_val = Label::new(Some(&ip));
+    ip_val.add_css_class("kbd-text");
+
+    let nets_container = GtkBox::new(Orientation::Vertical, 0);
+    let wifi_feedback = Label::new(None);
+    wifi_feedback.set_halign(Align::Start);
+    wifi_feedback.set_wrap(true);
+    wifi_feedback.add_css_class("setting-desc");
+    wifi_feedback.set_margin_start(4);
+    wifi_feedback.set_margin_top(4);
+
+    // Helper to refresh active SSID/IP + scanned Wi-Fi list asynchronously without blocking GTK.
+    #[allow(clippy::type_complexity)]
+    let refresh_wifi: Rc<dyn Fn(bool)> = {
+        let nets_box = nets_container.clone();
+        let ssid_lbl = ssid_val.clone();
+        let ip_lbl = ip_val.clone();
+        let fb_lbl = wifi_feedback.clone();
+        let ctx_r = ctx.clone();
+        Rc::new(move |rescan: bool| {
+            fb_lbl.set_text(if rescan {
+                "Scanning nearby Wi-Fi networks..."
+            } else {
+                "Refreshing Wi-Fi list..."
+            });
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let nets = hypr::scan_wifi_networks(rescan);
+                let info = hypr::get_active_wifi_info();
+                let _ = tx.send((nets, info));
+            });
+
+            let nets_b = nets_box.clone();
+            let s_l = ssid_lbl.clone();
+            let i_l = ip_lbl.clone();
+            let f_l = fb_lbl.clone();
+            let ctx_cb = ctx_r.clone();
+            gtk::glib::timeout_add_local(std::time::Duration::from_millis(60), move || {
+                match rx.try_recv() {
+                    Ok((nets, (cur_ssid, cur_ip))) => {
+                        s_l.set_text(&cur_ssid);
+                        i_l.set_text(&cur_ip);
+                        f_l.set_text("");
+                        populate_wifi_list(&nets_b, &nets, &s_l, &i_l, &f_l, &ctx_cb);
+                        gtk::glib::ControlFlow::Break
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => gtk::glib::ControlFlow::Continue,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        f_l.set_text("");
+                        gtk::glib::ControlFlow::Break
+                    }
+                }
+            });
+        })
+    };
+
     let ctx_wf = ctx.clone();
+    let refresh_on_toggle = refresh_wifi.clone();
     g1.append(&switch_row(
         "Wi-Fi Radio",
         "Enable or disable wireless networking",
@@ -3223,23 +3359,132 @@ fn build_network_page(ctx: &AppCtx) -> GtkBox {
         move |v| {
             hypr::set_wifi_enabled(v);
             ctx_wf.set_status(if v { "Wi-Fi on" } else { "Wi-Fi off" });
+            let r_cb = refresh_on_toggle.clone();
+            gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || {
+                r_cb(v);
+            });
         },
     ));
     g1.append(&row_sep());
 
     let ssid_row = setting_row("Connected Network", "Current active SSID");
-    let ssid_val = Label::new(Some(&ssid));
-    ssid_val.add_css_class("value-readout");
     ssid_row.append(&ssid_val);
     g1.append(&ssid_row);
     g1.append(&row_sep());
 
     let ip_row = setting_row("IPv4 Address", "Local address assigned to this device");
-    let ip_val = Label::new(Some(&ip));
-    ip_val.add_css_class("kbd-text");
     ip_row.append(&ip_val);
     g1.append(&ip_row);
     page.append(&g1);
+
+    // Available Networks section header + Rescan button
+    let net_hdr = GtkBox::new(Orientation::Horizontal, 8);
+    net_hdr.set_margin_top(18);
+    net_hdr.set_margin_bottom(6);
+    let net_title = Label::new(Some("Available Networks"));
+    net_title.set_halign(Align::Start);
+    net_title.set_hexpand(true);
+    net_title.add_css_class("section-label");
+    net_title.set_margin_top(0);
+    net_title.set_margin_bottom(0);
+    net_hdr.append(&net_title);
+
+    let rescan_btn = Button::with_label("Rescan");
+    rescan_btn.add_css_class("action-btn");
+    let refresh_click = refresh_wifi.clone();
+    rescan_btn.connect_clicked(move |_| {
+        refresh_click(true);
+    });
+    net_hdr.append(&rescan_btn);
+    page.append(&net_hdr);
+
+    let g_nets = group_box();
+    g_nets.append(&nets_container);
+    page.append(&g_nets);
+    page.append(&wifi_feedback);
+
+    // Initial non-blocking load of nearby networks
+    refresh_wifi(false);
+
+    // Join Hidden Network card
+    page.append(&section_title("Join Hidden Network"));
+    let g_hidden = group_box();
+
+    let hidden_ssid_row = setting_row("Network Name (SSID)", "Exact name of the hidden Wi-Fi network");
+    let hidden_ssid_entry = Entry::new();
+    hidden_ssid_entry.set_placeholder_text(Some("Enter SSID"));
+    hidden_ssid_entry.add_css_class("text-entry");
+    hidden_ssid_row.append(&hidden_ssid_entry);
+    g_hidden.append(&hidden_ssid_row);
+    g_hidden.append(&row_sep());
+
+    let hidden_pw_row = setting_row("Password", "Leave blank for an open hidden network");
+    let hidden_pw_entry = PasswordEntry::new();
+    hidden_pw_entry.set_show_peek_icon(true);
+    hidden_pw_entry.set_placeholder_text(Some("Wi-Fi password"));
+    hidden_pw_entry.add_css_class("text-entry");
+    hidden_pw_row.append(&hidden_pw_entry);
+    g_hidden.append(&hidden_pw_row);
+    g_hidden.append(&row_sep());
+
+    let hidden_btn_row = setting_row("Connect", "Join and save this hidden network in NetworkManager");
+    let join_hidden_btn = Button::with_label("Join Network");
+    join_hidden_btn.add_css_class("action-btn");
+    join_hidden_btn.add_css_class("primary");
+    {
+        let h_ssid = hidden_ssid_entry.clone();
+        let h_pw = hidden_pw_entry.clone();
+        let fb = wifi_feedback.clone();
+        let ctx_h = ctx.clone();
+        let r_cb = refresh_wifi.clone();
+        join_hidden_btn.connect_clicked(move |btn| {
+            let ssid_s = h_ssid.text().trim().to_string();
+            let pw_s = h_pw.text().to_string();
+            if ssid_s.is_empty() {
+                fb.set_text("Enter a hidden network SSID first.");
+                return;
+            }
+            btn.set_sensitive(false);
+            fb.set_text(&format!("Joining hidden network {ssid_s}..."));
+            let pw_opt = (!pw_s.is_empty()).then_some(pw_s);
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let res = hypr::connect_wifi(&ssid_s, pw_opt.as_deref(), true);
+                let _ = tx.send(res);
+            });
+            let btn_c = btn.clone();
+            let fb_c = fb.clone();
+            let ctx_c = ctx_h.clone();
+            let r_c = r_cb.clone();
+            let h_pw_c = h_pw.clone();
+            gtk::glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
+                match rx.try_recv() {
+                    Ok(Ok(msg)) => {
+                        btn_c.set_sensitive(true);
+                        h_pw_c.set_text("");
+                        fb_c.set_text(&msg);
+                        ctx_c.set_status(&msg);
+                        r_c(false);
+                        gtk::glib::ControlFlow::Break
+                    }
+                    Ok(Err(err)) => {
+                        btn_c.set_sensitive(true);
+                        fb_c.set_text(&err);
+                        ctx_c.set_status("Wi-Fi connection failed");
+                        gtk::glib::ControlFlow::Break
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => gtk::glib::ControlFlow::Continue,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        btn_c.set_sensitive(true);
+                        gtk::glib::ControlFlow::Break
+                    }
+                }
+            });
+        });
+    }
+    hidden_btn_row.append(&join_hidden_btn);
+    g_hidden.append(&hidden_btn_row);
+    page.append(&g_hidden);
 
     page.append(&section_title("Bluetooth"));
     let g2 = group_box();
@@ -3297,6 +3542,261 @@ fn build_network_page(ctx: &AppCtx) -> GtkBox {
     }
     page.append(&g2);
     page
+}
+
+fn populate_wifi_list(
+    container: &GtkBox,
+    nets: &[hypr::WifiNetwork],
+    ssid_lbl: &Label,
+    ip_lbl: &Label,
+    feedback: &Label,
+    ctx: &AppCtx,
+) {
+    while let Some(child) = container.first_child() {
+        container.remove(&child);
+    }
+
+    if nets.is_empty() {
+        let empty = setting_row(
+            "No Wi-Fi networks found",
+            "Make sure Wi-Fi Radio is enabled and click Rescan",
+        );
+        container.append(&empty);
+        return;
+    }
+
+    for (idx, net) in nets.iter().enumerate() {
+        if idx > 0 {
+            container.append(&row_sep());
+        }
+
+        let sec_label = if net.is_secured() {
+            net.security.as_str()
+        } else {
+            "Open"
+        };
+        let state_tag = if net.active {
+            " · Connected"
+        } else if net.saved {
+            " · Saved"
+        } else {
+            ""
+        };
+        let subtitle = format!("Signal {}% · {}{}", net.signal, sec_label, state_tag);
+        let row = setting_row(&net.ssid, &subtitle);
+
+        let actions = GtkBox::new(Orientation::Horizontal, 6);
+        actions.set_valign(Align::Center);
+
+        if net.active {
+            let disc_btn = Button::with_label("Disconnect");
+            disc_btn.add_css_class("action-btn");
+            let ssid_d = net.ssid.clone();
+            let c_d = container.clone();
+            let s_d = ssid_lbl.clone();
+            let i_d = ip_lbl.clone();
+            let f_d = feedback.clone();
+            let ctx_d = ctx.clone();
+            disc_btn.connect_clicked(move |b| {
+                b.set_sensitive(false);
+                f_d.set_text(&format!("Disconnecting from {ssid_d}..."));
+                let ssid_run = ssid_d.clone();
+                run_wifi_action(
+                    move || hypr::disconnect_wifi(&ssid_run),
+                    c_d.clone(),
+                    s_d.clone(),
+                    i_d.clone(),
+                    f_d.clone(),
+                    ctx_d.clone(),
+                );
+            });
+            actions.append(&disc_btn);
+        } else if net.saved || !net.is_secured() {
+            let conn_btn = Button::with_label("Connect");
+            conn_btn.add_css_class("action-btn");
+            conn_btn.add_css_class("primary");
+            let ssid_c = net.ssid.clone();
+            let c_c = container.clone();
+            let s_c = ssid_lbl.clone();
+            let i_c = ip_lbl.clone();
+            let f_c = feedback.clone();
+            let ctx_c = ctx.clone();
+            conn_btn.connect_clicked(move |b| {
+                b.set_sensitive(false);
+                f_c.set_text(&format!("Connecting to {ssid_c}..."));
+                let ssid_run = ssid_c.clone();
+                run_wifi_action(
+                    move || hypr::connect_wifi(&ssid_run, None, false),
+                    c_c.clone(),
+                    s_c.clone(),
+                    i_c.clone(),
+                    f_c.clone(),
+                    ctx_c.clone(),
+                );
+            });
+            actions.append(&conn_btn);
+        }
+
+        if net.saved || net.active {
+            let forget_btn = Button::with_label("Forget");
+            forget_btn.add_css_class("action-btn");
+            forget_btn.add_css_class("danger");
+            let ssid_f = net.ssid.clone();
+            let c_f = container.clone();
+            let s_f = ssid_lbl.clone();
+            let i_f = ip_lbl.clone();
+            let f_f = feedback.clone();
+            let ctx_f = ctx.clone();
+            forget_btn.connect_clicked(move |b| {
+                b.set_sensitive(false);
+                f_f.set_text(&format!("Forgetting {ssid_f}..."));
+                let ssid_run = ssid_f.clone();
+                run_wifi_action(
+                    move || hypr::forget_wifi(&ssid_run),
+                    c_f.clone(),
+                    s_f.clone(),
+                    i_f.clone(),
+                    f_f.clone(),
+                    ctx_f.clone(),
+                );
+            });
+            actions.append(&forget_btn);
+        }
+
+        // Inline password prompt row for secured, unsaved networks
+        if !net.active && !net.saved && net.is_secured() {
+            let pw_box = GtkBox::new(Orientation::Horizontal, 8);
+            pw_box.set_margin_bottom(10);
+            pw_box.set_visible(false);
+
+            let pw_entry = PasswordEntry::new();
+            pw_entry.set_show_peek_icon(true);
+            pw_entry.set_hexpand(true);
+            pw_entry.set_placeholder_text(Some(&format!("Password for {}", net.ssid)));
+            pw_entry.add_css_class("text-entry");
+
+            let join_btn = Button::with_label("Join");
+            join_btn.add_css_class("action-btn");
+            join_btn.add_css_class("primary");
+
+            let cancel_btn = Button::with_label("Cancel");
+            cancel_btn.add_css_class("action-btn");
+
+            pw_box.append(&pw_entry);
+            pw_box.append(&join_btn);
+            pw_box.append(&cancel_btn);
+
+            let ask_btn = Button::with_label("Connect");
+            ask_btn.add_css_class("action-btn");
+            {
+                let pw_b = pw_box.clone();
+                let pw_e = pw_entry.clone();
+                ask_btn.connect_clicked(move |_| {
+                    let next = !pw_b.is_visible();
+                    pw_b.set_visible(next);
+                    if next {
+                        pw_e.grab_focus();
+                    }
+                });
+            }
+            {
+                let pw_b = pw_box.clone();
+                let pw_e = pw_entry.clone();
+                cancel_btn.connect_clicked(move |_| {
+                    pw_e.set_text("");
+                    pw_b.set_visible(false);
+                });
+            }
+
+            let trigger_join: Rc<dyn Fn()> = {
+                let ssid_j = net.ssid.clone();
+                let pw_e = pw_entry.clone();
+                let j_b = join_btn.clone();
+                let c_j = container.clone();
+                let s_j = ssid_lbl.clone();
+                let i_j = ip_lbl.clone();
+                let f_j = feedback.clone();
+                let ctx_j = ctx.clone();
+                Rc::new(move || {
+                    let pw = pw_e.text().to_string();
+                    if pw.is_empty() {
+                        f_j.set_text(&format!("Enter the password for {ssid_j}."));
+                        return;
+                    }
+                    j_b.set_sensitive(false);
+                    f_j.set_text(&format!("Connecting to {ssid_j}..."));
+                    let ssid_run = ssid_j.clone();
+                    run_wifi_action(
+                        move || hypr::connect_wifi(&ssid_run, Some(&pw), false),
+                        c_j.clone(),
+                        s_j.clone(),
+                        i_j.clone(),
+                        f_j.clone(),
+                        ctx_j.clone(),
+                    );
+                })
+            };
+
+            {
+                let tj = trigger_join.clone();
+                join_btn.connect_clicked(move |_| tj());
+            }
+            {
+                let tj = trigger_join.clone();
+                pw_entry.connect_activate(move |_| tj());
+            }
+
+            actions.append(&ask_btn);
+            row.append(&actions);
+            container.append(&row);
+            container.append(&pw_box);
+        } else {
+            row.append(&actions);
+            container.append(&row);
+        }
+    }
+}
+
+fn run_wifi_action<F>(
+    action: F,
+    container: GtkBox,
+    ssid_lbl: Label,
+    ip_lbl: Label,
+    feedback: Label,
+    ctx: AppCtx,
+) where
+    F: FnOnce() -> Result<String, String> + Send + 'static,
+{
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let res = action();
+        let nets = hypr::scan_wifi_networks(false);
+        let info = hypr::get_active_wifi_info();
+        let _ = tx.send((res, nets, info));
+    });
+
+    gtk::glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
+        match rx.try_recv() {
+            Ok((res, nets, (cur_ssid, cur_ip))) => {
+                ssid_lbl.set_text(&cur_ssid);
+                ip_lbl.set_text(&cur_ip);
+                match res {
+                    Ok(msg) => {
+                        feedback.set_text(&msg);
+                        ctx.set_status(&msg);
+                    }
+                    Err(err) => {
+                        feedback.set_text(&err);
+                        ctx.set_status("Wi-Fi action failed");
+                    }
+                }
+                populate_wifi_list(&container, &nets, &ssid_lbl, &ip_lbl, &feedback, &ctx);
+                gtk::glib::ControlFlow::Break
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => gtk::glib::ControlFlow::Continue,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => gtk::glib::ControlFlow::Break,
+        }
+    });
 }
 
 // ── PAGE 8: POWER & BATTERY ───────────────────────────────────────────────

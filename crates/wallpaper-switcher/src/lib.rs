@@ -3,8 +3,9 @@ use gtk::gdk_pixbuf::Pixbuf;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::{
-    Align, Application, ApplicationWindow, Box as GtkBox, DrawingArea, EventControllerKey,
-    GestureClick, Label, Orientation, Overlay, PolicyType, ScrolledWindow,
+    Align, Application, ApplicationWindow, Box as GtkBox, Button, DrawingArea, EventControllerKey,
+    FileChooserAction, FileChooserNative, FileFilter, GestureClick, Label, Orientation, Overlay,
+    PolicyType, ResponseType, ScrolledWindow,
 };
 use rivet_core::config::RivetConfig;
 use rivet_core::fluid::{AnchorOrigin, FluidSpec};
@@ -97,17 +98,23 @@ impl WallpaperSwitcherSurface {
         root.set_margin_end(20);
         root.set_opacity(0.0);
 
-        // Top row: header + count
-        let header = GtkBox::new(Orientation::Horizontal, 8);
+        // Top row: header + count + Add Custom Wallpaper button
+        let header = GtkBox::new(Orientation::Horizontal, 10);
         let title = Label::new(Some("Wallpapers"));
         title.set_halign(Align::Start);
         title.set_hexpand(true);
         title.add_css_class("wall-title");
         let count_label = Label::new(Some(""));
         count_label.set_halign(Align::End);
+        count_label.set_valign(Align::Center);
         count_label.add_css_class("wall-muted");
+        let add_btn = Button::with_label("+ Custom");
+        add_btn.add_css_class("wall-add-btn");
+        add_btn.set_cursor_from_name(Some("pointer"));
+        add_btn.set_valign(Align::Center);
         header.append(&title);
         header.append(&count_label);
+        header.append(&add_btn);
         root.append(&header);
 
         // Featured selected wallpaper row
@@ -160,6 +167,14 @@ impl WallpaperSwitcherSurface {
             is_open: Rc::new(Cell::new(false)),
             generation: Rc::new(Cell::new(0)),
         };
+
+        // "+ Custom" button opens a native portal image picker to set any custom wallpaper.
+        {
+            let this_add = this.clone();
+            add_btn.connect_clicked(move |_| {
+                this_add.open_custom_picker();
+            });
+        }
 
         // Escape key closes cleanly.
         let key_ctrl = EventControllerKey::new();
@@ -240,24 +255,59 @@ impl WallpaperSwitcherSurface {
         self.fluid.set_animation_mode(cfg.animation_mode);
     }
 
-    fn ensure_loaded(&self) {
-        if self.runtime.borrow().loaded_once {
-            // Rehydrate thumbnails from disk cache if they were freed on previous close.
-            {
-                let mut rt = self.runtime.borrow_mut();
-                for item in &mut rt.items {
-                    if item.thumb.is_none() {
-                        item.thumb = load_cached_thumbnail(&item.entry.path);
-                    }
-                }
-            }
-            self.rebuild_ui();
-            return;
+    #[allow(deprecated)]
+    fn open_custom_picker(&self) {
+        // Close the layer-shell overlay first so the xdg-desktop-portal file chooser
+        // appears cleanly on top with keyboard focus.
+        self.close();
+
+        let dialog = FileChooserNative::new(
+            Some("Choose Custom Wallpaper"),
+            None::<&gtk::Window>,
+            FileChooserAction::Open,
+            Some("Set Wallpaper"),
+            Some("Cancel"),
+        );
+        let filter = FileFilter::new();
+        filter.set_name(Some("Images (PNG, JPG, WebP, GIF, AVIF)"));
+        for pat in [
+            "*.png", "*.PNG", "*.jpg", "*.JPG", "*.jpeg", "*.JPEG", "*.webp", "*.WEBP", "*.gif",
+            "*.GIF", "*.bmp", "*.BMP", "*.avif", "*.AVIF",
+        ] {
+            filter.add_pattern(pat);
         }
+        dialog.add_filter(&filter);
+
+        let this = self.clone();
+        dialog.connect_response(move |dlg, resp| {
+            if resp == ResponseType::Accept
+                && let Some(file) = dlg.file()
+                && let Some(picked) = file.path()
+            {
+                let final_path = copy_into_custom_wallpapers(&picked).unwrap_or(picked);
+                let accent = load_cached_thumbnail(&final_path)
+                    .as_ref()
+                    .and_then(|pb| {
+                        let ch = pb.n_channels() as usize;
+                        let px = unsafe { pb.pixels() };
+                        extract_palette_from_rgb(px, ch, 1).into_iter().next()
+                    })
+                    .unwrap_or([102, 173, 255]);
+                this.runtime.borrow_mut().loaded_once = false;
+                this.select_wallpaper(final_path, accent);
+            }
+            dlg.destroy();
+        });
+        dialog.show();
+    }
+
+    fn ensure_loaded(&self) {
         if self.loading.replace(true) {
             return;
         }
-        self.count_label.set_text("Scanning…");
+        if !self.runtime.borrow().loaded_once {
+            self.count_label.set_text("Scanning…");
+        }
 
         let this = self.clone();
         let (tx, rx) = std::sync::mpsc::channel::<(Option<PathBuf>, Vec<WallpaperEntry>)>();
@@ -548,6 +598,28 @@ fn load_cached_thumbnail(path: &Path) -> Option<Pixbuf> {
     Some(pb)
 }
 
+fn copy_into_custom_wallpapers(src: &Path) -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let custom_dir = home.join("Pictures").join("Wallpapers").join("Custom");
+    // If the file already lives inside a discovered wallpaper directory, use it directly.
+    for base in [
+        home.join("Pictures").join("Wallpapers"),
+        home.join("Wallpapers"),
+        home.join(".local/share/wallpapers"),
+    ] {
+        if src.starts_with(&base) {
+            return Some(src.to_path_buf());
+        }
+    }
+    let file_name = src.file_name()?;
+    std::fs::create_dir_all(&custom_dir).ok()?;
+    let dest = custom_dir.join(file_name);
+    if dest != src {
+        std::fs::copy(src, &dest).ok()?;
+    }
+    Some(dest)
+}
+
 fn install_switcher_css() {
     let Some(display) = gdk::Display::default() else {
         return;
@@ -559,6 +631,8 @@ fn install_switcher_css() {
         .wall-eyebrow { font-family: 'Inter', sans-serif; font-size: 9px; font-weight: 600; letter-spacing: 0.08em; color: #8e8e98; }
         .wall-selected-name { font-family: 'Inter', sans-serif; font-size: 15px; font-weight: 600; color: #ffffff; }
         .wall-muted { font-family: 'Inter', sans-serif; font-size: 11px; font-weight: 500; color: #8e8e98; }
+        .wall-add-btn { font-family: 'Inter', sans-serif; font-size: 11px; font-weight: 600; color: #f5f5f7; background: rgba(255,255,255,0.10); border: 1px solid rgba(255,255,255,0.14); border-radius: 999px; padding: 4px 12px; min-height: 24px; }
+        .wall-add-btn:hover { background: rgba(255,255,255,0.18); }
         .wall-card { padding: 7px; border-radius: 13px; background-color: rgba(255,255,255,0.05); border: 2px solid transparent; }
         .wall-card:hover { background-color: rgba(255,255,255,0.10); }
         .wall-card-name { font-family: 'Inter', sans-serif; font-size: 11px; font-weight: 500; color: #d4d4dc; }

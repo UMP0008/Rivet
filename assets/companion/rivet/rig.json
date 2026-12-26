@@ -1,0 +1,38 @@
+{
+  "source_w": 512.0,
+  "source_h": 512.0,
+  "seat_x": 0.5,
+  "seat_y": 0.94,
+  "head_pivot_x": 0.47,
+  "head_pivot_y": 0.3,
+  "back_hair_pivot_x": 0.46,
+  "back_hair_pivot_y": 0.2,
+  "look_anchor_x": 0.47,
+  "look_anchor_y": 0.206,
+  "left_eye": {
+    "cx": 0.43359375,
+    "cy": 0.22265625,
+    "rx": 0.0205078125,
+    "ry": 0.012109375,
+    "max_dx": 0.008203125,
+    "max_dy": 0.0046875,
+    "iris_r": 0.0140625
+  },
+  "right_eye": {
+    "cx": 0.50390625,
+    "cy": 0.189453125,
+    "rx": 0.0205078125,
+    "ry": 0.012109375,
+    "max_dx": 0.008203125,
+    "max_dy": 0.0046875,
+    "iris_r": 0.0140625
+  },
+  "face_overlay": {
+    "x": 0.3828125,
+    "y": 0.14453125,
+    "w": 0.1796875,
+    "h": 0.15234375
+  },
+  "speech_anchor_x": 0.5,
+  "speech_anchor_y": 0.04
+}

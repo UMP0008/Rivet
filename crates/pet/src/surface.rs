@@ -1,5 +1,10 @@
-use crate::model::{PetCharacter, PetMood, PetState};
-use crate::render::draw_pet;
+use crate::ai::{
+    AiReply, ChatHistory, CompanionAiConfig, CompanionCommand, execute_command, query_groq,
+    speak_kokoro,
+};
+use crate::assets::CompanionAssets;
+use crate::model::{BlinkController, PetMood, PetState};
+use crate::render::{character_draw_box, draw_pet};
 use gtk::glib;
 use gtk::prelude::*;
 use std::cell::{Cell, RefCell};
@@ -7,28 +12,65 @@ use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-const PET_W: i32 = 180;
-const PET_H: i32 = 190;
+const PET_W: i32 = 250;
+const PET_H: i32 = 285;
+const CHAT_BAR_CSS: &str = "
+entry.rivet-pet-chat {
+    background-color: rgba(10, 10, 15, 0.94);
+    color: #f4f4f8;
+    border: 1px solid rgba(154, 134, 255, 0.58);
+    border-radius: 12px;
+    padding: 4px 10px;
+    font-size: 12px;
+    min-height: 26px;
+    caret-color: #c4b5fd;
+    box-shadow: none;
+}
+entry.rivet-pet-chat:focus-within {
+    border-color: rgba(188, 168, 255, 0.92);
+}
+";
+
+type AiResponseMsg = (String, Result<AiReply, String>, CompanionAiConfig);
 
 struct Runtime {
     window: gtk::ApplicationWindow,
     canvas: gtk::DrawingArea,
+    chat_entry: gtk::Entry,
+    chat_open: bool,
     state: PetState,
+    assets: CompanionAssets,
+    blink: BlinkController,
     accent: (u8, u8, u8),
     epoch: Instant,
     last_interaction: Instant,
     happy_until: Option<Instant>,
+    ai_mood: Option<(PetMood, Instant)>,
+    ai_busy: bool,
+    ai_speaking: Arc<AtomicBool>,
+    ai_rx: Option<mpsc::Receiver<AiResponseMsg>>,
+    chat_history: ChatHistory,
+    history_cursor: Option<usize>,
+    preview_mood: Option<PetMood>,
     speech: Option<(String, Instant)>,
     music_playing: bool,
     bass: f64,
     energy: f64,
     look_x: f64,
     look_y: f64,
+    smooth_bob: f64,
+    smooth_sway: f64,
+    smooth_tilt: f64,
+    tick_count: u64,
     hypr_socket: Option<PathBuf>,
     drag_origin: Option<(i32, i32)>,
     drag_moved: bool,
+    last_click_at: Option<Instant>,
 }
 
 #[derive(Clone)]
@@ -39,10 +81,15 @@ pub struct PetOverlay {
 
 impl PetOverlay {
     pub fn mount(app: &gtk::Application, accent: (u8, u8, u8)) -> Self {
+        install_chat_css();
         let state = PetState::load();
+        let assets = CompanionAssets::load();
+        // Ensure config template exists so the user can drop in their Groq key / Kokoro voice easily.
+        let _ = CompanionAiConfig::load_or_create();
+
         let window = gtk::ApplicationWindow::builder()
             .application(app)
-            .title("Rivet Companion")
+            .title("Mira — Rivet Companion")
             .decorated(false)
             .resizable(false)
             .default_width(PET_W)
@@ -63,30 +110,61 @@ impl PetOverlay {
             apply_position(&window, state.x, state.y);
         }
 
+        let overlay_box = gtk::Overlay::new();
+
         let canvas = gtk::DrawingArea::new();
         canvas.set_content_width(PET_W);
         canvas.set_content_height(PET_H);
         canvas.set_cursor_from_name(Some("grab"));
-        window.set_child(Some(&canvas));
+        overlay_box.set_child(Some(&canvas));
+
+        let chat_entry = gtk::Entry::new();
+        chat_entry.add_css_class("rivet-pet-chat");
+        chat_entry.set_placeholder_text(Some("Talk to Mira... (/help, Esc)"));
+        chat_entry.set_visible(false);
+        chat_entry.set_halign(gtk::Align::Fill);
+        chat_entry.set_valign(gtk::Align::End);
+        chat_entry.set_margin_start(10);
+        chat_entry.set_margin_end(10);
+        chat_entry.set_margin_bottom(8);
+        overlay_box.add_overlay(&chat_entry);
+
+        window.set_child(Some(&overlay_box));
 
         let now = Instant::now();
         let rt = Rc::new(RefCell::new(Runtime {
             window: window.clone(),
             canvas: canvas.clone(),
+            chat_entry: chat_entry.clone(),
+            chat_open: false,
             state: state.clone(),
+            assets,
+            blink: BlinkController::new(),
             accent,
             epoch: now,
             last_interaction: now,
             happy_until: None,
+            ai_mood: None,
+            ai_busy: false,
+            ai_speaking: Arc::new(AtomicBool::new(false)),
+            ai_rx: None,
+            chat_history: ChatHistory::load(),
+            history_cursor: None,
+            preview_mood: None,
             speech: None,
             music_playing: false,
             bass: 0.0,
             energy: 0.0,
             look_x: 0.0,
             look_y: 0.0,
+            smooth_bob: 0.0,
+            smooth_sway: 0.0,
+            smooth_tilt: 0.0,
+            tick_count: 0,
             hypr_socket: detect_hypr_socket(),
             drag_origin: None,
             drag_moved: false,
+            last_click_at: None,
         }));
 
         let overlay = Self {
@@ -105,20 +183,28 @@ impl PetOverlay {
                 if r.speech.as_ref().is_some_and(|(_, exp)| now >= *exp) {
                     r.speech = None;
                 }
+                if r.ai_mood.as_ref().is_some_and(|(_, exp)| now >= *exp) {
+                    r.ai_mood = None;
+                }
                 let heart_alpha = r
                     .happy_until
                     .map(|until| {
                         let rem = until.saturating_duration_since(now).as_secs_f64();
-                        (rem / 2.2).clamp(0.0, 1.0)
+                        (rem / 2.4).clamp(0.0, 1.0)
                     })
                     .unwrap_or(0.0);
                 if heart_alpha <= 0.0 {
                     r.happy_until = None;
                 }
 
+                let speaking = r.ai_speaking.load(Ordering::Relaxed);
                 let mood = if r.happy_until.is_some() {
                     PetMood::Happy
-                } else if r.energy > 0.06 || r.music_playing {
+                } else if let Some((m, _)) = r.ai_mood {
+                    m
+                } else if let Some(override_mood) = r.preview_mood {
+                    override_mood
+                } else if r.energy > 0.06 || r.music_playing || speaking {
                     PetMood::Vibing
                 } else if r.last_interaction.elapsed().as_secs() > 75 {
                     PetMood::Sleepy
@@ -126,23 +212,100 @@ impl PetOverlay {
                     PetMood::Idle
                 };
 
+                let suppress_blink = matches!(mood, PetMood::Happy | PetMood::Sleepy);
+                let blink = r.blink.update(t, suppress_blink);
+
                 let speech = r.speech.as_ref().map(|(s, _)| s.as_str());
                 draw_pet(
                     cr,
                     w as f64,
                     h as f64,
-                    r.state.character,
+                    &r.assets,
                     mood,
+                    blink,
                     t,
                     r.bass,
                     r.energy,
                     r.look_x,
                     r.look_y,
+                    r.smooth_bob,
+                    r.smooth_sway,
+                    r.smooth_tilt,
                     r.accent,
                     speech,
                     heart_alpha,
                 );
             });
+        }
+
+        // Chat entry: Enter sends to Groq + Kokoro TTS; Up/Down recalls history; Escape closes
+        {
+            let rt_send = rt.clone();
+            chat_entry.connect_activate(move |entry| {
+                let text = entry.text().trim().to_string();
+                entry.set_text("");
+                rt_send.borrow_mut().history_cursor = None;
+                set_chat_open(&rt_send, false);
+                if text.is_empty() {
+                    return;
+                }
+                if text.starts_with('/') && handle_slash_command(&rt_send, &text) {
+                    return;
+                }
+                send_ai_prompt(rt_send.clone(), text);
+            });
+
+            let key_ctrl = gtk::EventControllerKey::new();
+            let rt_key = rt.clone();
+            let entry_key = chat_entry.clone();
+            key_ctrl.connect_key_pressed(move |_, key, _, _| {
+                if key == gtk::gdk::Key::Escape {
+                    rt_key.borrow_mut().history_cursor = None;
+                    set_chat_open(&rt_key, false);
+                    glib::Propagation::Stop
+                } else if key == gtk::gdk::Key::Up {
+                    let mut r = rt_key.borrow_mut();
+                    let prompts: Vec<String> = r
+                        .chat_history
+                        .user_prompts()
+                        .into_iter()
+                        .map(str::to_string)
+                        .collect();
+                    if !prompts.is_empty() {
+                        let next_idx = match r.history_cursor {
+                            None => prompts.len() - 1,
+                            Some(0) => 0,
+                            Some(i) => i - 1,
+                        };
+                        r.history_cursor = Some(next_idx);
+                        entry_key.set_text(&prompts[next_idx]);
+                        entry_key.set_position(-1);
+                    }
+                    glib::Propagation::Stop
+                } else if key == gtk::gdk::Key::Down {
+                    let mut r = rt_key.borrow_mut();
+                    let prompts: Vec<String> = r
+                        .chat_history
+                        .user_prompts()
+                        .into_iter()
+                        .map(str::to_string)
+                        .collect();
+                    if let Some(i) = r.history_cursor {
+                        if i + 1 < prompts.len() {
+                            r.history_cursor = Some(i + 1);
+                            entry_key.set_text(&prompts[i + 1]);
+                            entry_key.set_position(-1);
+                        } else {
+                            r.history_cursor = None;
+                            entry_key.set_text("");
+                        }
+                    }
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            });
+            chat_entry.add_controller(key_ctrl);
         }
 
         // Left-button drag anywhere on screen (or short click to pet!)
@@ -180,31 +343,63 @@ impl PetOverlay {
 
             let rt_e = rt.clone();
             drag.connect_drag_end(move |_, _, _| {
-                let mut r = rt_e.borrow_mut();
-                r.canvas.set_cursor_from_name(Some("grab"));
-                r.drag_origin = None;
-                if r.drag_moved {
-                    r.state.save();
-                } else {
-                    // Short click = headpat!
-                    let now = Instant::now();
-                    r.last_interaction = now;
-                    r.happy_until = Some(now + Duration::from_millis(2200));
-                    let lines = match r.state.character {
-                        PetCharacter::Robin => ["Fufufu~", "Nice to see you~", "Vibing nicely~"],
-                        PetCharacter::Nami => ["Hey there!", "Got any berries?", "Let's vibe!"],
-                    };
-                    let idx = (r.epoch.elapsed().as_millis() as usize) % lines.len();
-                    r.speech = Some((lines[idx].into(), now + Duration::from_secs(3)));
-                    r.canvas.queue_draw();
+                let mut open_chat = false;
+                {
+                    let mut r = rt_e.borrow_mut();
+                    r.canvas.set_cursor_from_name(Some("grab"));
+                    r.drag_origin = None;
+                    if r.drag_moved {
+                        r.state.save();
+                        r.last_click_at = None;
+                    } else {
+                        let now = Instant::now();
+                        r.last_interaction = now;
+                        let is_double_click = r
+                            .last_click_at
+                            .is_some_and(|prev| now.duration_since(prev) <= Duration::from_millis(420));
+                        if is_double_click {
+                            r.last_click_at = None;
+                            open_chat = !r.chat_open;
+                        } else {
+                            r.last_click_at = Some(now);
+                            if !r.chat_open {
+                                // Short single click = headpat!
+                                r.happy_until = Some(now + Duration::from_millis(2400));
+                                let lines = [
+                                    "Hey there~",
+                                    "Nice to see you again~",
+                                    "Vibing nicely~",
+                                    "Double-click to talk to me~",
+                                ];
+                                let idx = (r.epoch.elapsed().as_millis() as usize) % lines.len();
+                                r.speech = Some((lines[idx].into(), now + Duration::from_secs(3)));
+                                r.canvas.queue_draw();
+                            }
+                        }
+                    }
+                    r.drag_moved = false;
                 }
-                r.drag_moved = false;
+                if open_chat {
+                    set_chat_open(&rt_e, true);
+                }
             });
 
             canvas.add_controller(drag);
         }
 
-        // Right-click: switch between Nico Robin & Nami!
+        // Middle-click: instant 1-click toggle for AI chat input pill
+        {
+            let mclick = gtk::GestureClick::new();
+            mclick.set_button(2);
+            let rt_mid = rt.clone();
+            mclick.connect_pressed(move |_, _, _, _| {
+                let open = !rt_mid.borrow().chat_open;
+                set_chat_open(&rt_mid, open);
+            });
+            canvas.add_controller(mclick);
+        }
+
+        // Right-click: cycle companion expression preview (Auto -> Happy -> Curious -> Angry -> Sleepy -> Vibing)
         {
             let rclick = gtk::GestureClick::new();
             rclick.set_button(3);
@@ -213,10 +408,14 @@ impl PetOverlay {
                 let mut r = rt_r.borrow_mut();
                 let now = Instant::now();
                 r.last_interaction = now;
-                r.state.character = r.state.character.next();
-                r.state.save();
-                let msg = format!("Hi, I'm {}!", r.state.character.label());
-                r.speech = Some((msg, now + Duration::from_secs(3)));
+                r.happy_until = None;
+                r.ai_mood = None;
+                r.preview_mood = PetMood::next_preview(r.preview_mood);
+                let msg = r
+                    .preview_mood
+                    .map(PetMood::preview_line)
+                    .unwrap_or("Back to auto~");
+                r.speech = Some((msg.into(), now + Duration::from_secs(3)));
                 r.canvas.queue_draw();
             });
             canvas.add_controller(rclick);
@@ -245,6 +444,7 @@ impl PetOverlay {
     }
 
     pub fn hide(&self) {
+        set_chat_open(&self.rt, false);
         let mut r = self.rt.borrow_mut();
         r.state.enabled = false;
         r.state.save();
@@ -304,29 +504,117 @@ impl PetOverlay {
         }
         let rt = self.rt.clone();
         let running = self.timer_running.clone();
-        glib::timeout_add_local(Duration::from_millis(33), move || {
+        // Smooth 60 fps animation loop; Hyprland cursor socket polled at 30 Hz (every 2nd tick)
+        glib::timeout_add_local(Duration::from_millis(16), move || {
             let enabled = {
                 let mut r = rt.borrow_mut();
                 if r.state.enabled {
-                    // Decay audio energy smoothly when quiet
-                    r.bass *= 0.90;
-                    r.energy *= 0.92;
+                    r.tick_count = r.tick_count.wrapping_add(1);
 
-                    // Global cursor-tracking eyes via ultra-fast Hyprland Unix socket read
-                    if let Some(ref sock) = r.hypr_socket
+                    // Smooth audio energy decay calibrated for 60 fps
+                    r.bass *= 0.945;
+                    r.energy *= 0.955;
+
+                    // Global cursor-tracking eyes via fast Hyprland Unix socket read (30 Hz)
+                    if r.tick_count.is_multiple_of(2)
+                        && let Some(ref sock) = r.hypr_socket
                         && let Some((cx, cy)) = query_hypr_cursor(sock)
                     {
-                        let eye_x = r.state.x as f64 + (PET_W as f64 * 0.5);
-                        let eye_y = r.state.y as f64 + (PET_H as f64 - 94.0);
+                        let (ox, oy, draw_w, draw_h) =
+                            character_draw_box(PET_W as f64, PET_H as f64, &r.assets.rig);
+                        let eye_x = r.state.x as f64 + ox + r.assets.rig.look_anchor_x * draw_w;
+                        let eye_y = r.state.y as f64 + oy + r.assets.rig.look_anchor_y * draw_h;
                         let dx = cx - eye_x;
                         let dy = cy - eye_y;
                         let dist = dx.hypot(dy).max(1.0);
                         let norm = (dist / 260.0).min(1.0);
                         let target_x = (dx / dist) * norm;
                         let target_y = (dy / dist) * norm;
-                        r.look_x += (target_x - r.look_x) * 0.28;
-                        r.look_y += (target_y - r.look_y) * 0.28;
+                        r.look_x += (target_x - r.look_x) * 0.18;
+                        r.look_y += (target_y - r.look_y) * 0.18;
                     }
+
+                    // Check for completed background Groq AI reply
+                    if let Some(rx) = r.ai_rx.take() {
+                        match rx.try_recv() {
+                            Ok((user_msg, result, cfg)) => {
+                                r.ai_busy = false;
+                                let now = Instant::now();
+                                r.last_interaction = now;
+                                match result {
+                                    Ok(reply) => {
+                                        r.chat_history.push("user", user_msg);
+                                        r.chat_history.push("assistant", reply.text.clone());
+                                        r.ai_mood = Some((reply.mood, now + Duration::from_secs(8)));
+                                        r.speech = Some((reply.text.clone(), now + Duration::from_secs(8)));
+
+                                        // Execute all desktop commands requested by the agent
+                                        for cmd in &reply.commands {
+                                            execute_command(cmd);
+                                        }
+
+                                        // Speak via Kokoro TTS in background thread
+                                        let speaking_flag = r.ai_speaking.clone();
+                                        speaking_flag.store(true, Ordering::Relaxed);
+                                        std::thread::spawn(move || {
+                                            let _ = speak_kokoro(&cfg, &reply.text);
+                                            speaking_flag.store(false, Ordering::Relaxed);
+                                        });
+                                    }
+                                    Err(err) => {
+                                        r.ai_mood = Some((PetMood::Curious, now + Duration::from_secs(5)));
+                                        r.speech = Some((err, now + Duration::from_secs(6)));
+                                    }
+                                }
+                            }
+                            Err(mpsc::TryRecvError::Empty) => {
+                                r.ai_rx = Some(rx);
+                            }
+                            Err(mpsc::TryRecvError::Disconnected) => {
+                                r.ai_busy = false;
+                            }
+                        }
+                    }
+
+                    // Smoothly damp mood/beat transitions so state switches never snap
+                    let t = r.epoch.elapsed().as_secs_f64();
+                    let active_mood = r.ai_mood.map(|(m, _)| m).or(r.preview_mood);
+                    let speaking = r.ai_speaking.load(Ordering::Relaxed);
+                    let vibing = r.energy > 0.06
+                        || r.music_playing
+                        || speaking
+                        || active_mood == Some(PetMood::Vibing);
+                    let breath = (t * 1.65).sin();
+                    let target_bob = if active_mood == Some(PetMood::Angry) {
+                        (t * 18.0).sin() * 1.4
+                    } else if vibing {
+                        r.bass * 7.5 + (t * 7.8).sin().abs() * (1.8 + r.energy * 3.4)
+                    } else if r.happy_until.is_some() || active_mood == Some(PetMood::Happy) {
+                        (t * 8.4).sin().abs() * 4.0
+                    } else {
+                        breath * 1.35
+                    };
+                    let target_sway = if active_mood == Some(PetMood::Angry) {
+                        (t * 22.0).sin() * 1.2
+                    } else if vibing {
+                        (t * 3.9).sin() * (2.2 + r.bass * 3.6)
+                    } else {
+                        (t * 1.1).sin() * 0.65
+                    };
+                    let target_tilt = if active_mood == Some(PetMood::Angry) {
+                        -0.032 + (t * 16.0).sin() * 0.012
+                    } else if vibing {
+                        (t * 3.9).sin() * (0.042 + r.bass * 0.065) + r.look_x * 0.018
+                    } else if active_mood == Some(PetMood::Curious) {
+                        0.055 + r.look_x * 0.022
+                    } else if active_mood == Some(PetMood::Sleepy) {
+                        -0.028 + (t * 0.9).sin() * 0.014
+                    } else {
+                        (t * 1.25).sin() * 0.014 + r.look_x * 0.026
+                    };
+                    r.smooth_bob += (target_bob - r.smooth_bob) * 0.20;
+                    r.smooth_sway += (target_sway - r.smooth_sway) * 0.18;
+                    r.smooth_tilt += (target_tilt - r.smooth_tilt) * 0.16;
 
                     r.canvas.queue_draw();
                     true
@@ -341,6 +629,134 @@ impl PetOverlay {
                 glib::ControlFlow::Continue
             }
         });
+    }
+}
+
+fn set_chat_open(rt: &Rc<RefCell<Runtime>>, open: bool) {
+    let mut r = rt.borrow_mut();
+    r.chat_open = open;
+    r.last_interaction = Instant::now();
+    r.chat_entry.set_visible(open);
+    #[cfg(feature = "layer-shell")]
+    {
+        use gtk4_layer_shell::{KeyboardMode, LayerShell};
+        r.window.set_keyboard_mode(if open {
+            KeyboardMode::OnDemand
+        } else {
+            KeyboardMode::None
+        });
+    }
+    if open {
+        r.chat_entry.grab_focus();
+    }
+}
+
+fn handle_slash_command(rt: &Rc<RefCell<Runtime>>, input: &str) -> bool {
+    let mut parts = input.splitn(2, ' ');
+    let cmd = parts.next().unwrap_or("").to_ascii_lowercase();
+    let arg = parts.next().unwrap_or("").trim();
+    let now = Instant::now();
+
+    let mut r = rt.borrow_mut();
+    r.last_interaction = now;
+
+    match cmd.as_str() {
+        "/clear" | "/reset" => {
+            r.chat_history.clear();
+            r.speech = Some(("Memory cleared~".into(), now + Duration::from_secs(3)));
+        }
+        "/help" => {
+            r.speech = Some((
+                "/open /play /search /ws /vol /shot /mood /clear".into(),
+                now + Duration::from_secs(6),
+            ));
+        }
+        "/mood" => {
+            if arg.is_empty() || arg.eq_ignore_ascii_case("auto") {
+                r.preview_mood = None;
+                r.ai_mood = None;
+                r.speech = Some(("Back to auto~".into(), now + Duration::from_secs(3)));
+            } else if let Some(m) = PetMood::from_name(arg) {
+                r.preview_mood = Some(m);
+                r.ai_mood = None;
+                r.speech = Some((m.preview_line().into(), now + Duration::from_secs(4)));
+            } else {
+                r.speech = Some((
+                    "Moods: happy, curious, shy, surprised, angry, sleepy, vibing, auto".into(),
+                    now + Duration::from_secs(5),
+                ));
+            }
+        }
+        "/open" if !arg.is_empty() => {
+            execute_command(&CompanionCommand::OpenApp(arg.to_string()));
+            r.ai_mood = Some((PetMood::Happy, now + Duration::from_secs(3)));
+            r.speech = Some((format!("Opening {arg}~"), now + Duration::from_secs(3)));
+        }
+        "/play" if !arg.is_empty() => {
+            execute_command(&CompanionCommand::PlayQuery(arg.to_string()));
+            r.ai_mood = Some((PetMood::Vibing, now + Duration::from_secs(4)));
+            r.speech = Some((format!("Playing {arg}~"), now + Duration::from_secs(3)));
+        }
+        "/search" if !arg.is_empty() => {
+            execute_command(&CompanionCommand::WebSearch(arg.to_string()));
+            r.ai_mood = Some((PetMood::Curious, now + Duration::from_secs(3)));
+            r.speech = Some((format!("Searching {arg}~"), now + Duration::from_secs(3)));
+        }
+        "/ws" if !arg.is_empty() => {
+            execute_command(&CompanionCommand::SwitchWorkspace(arg.to_ascii_lowercase()));
+            r.speech = Some((format!("Workspace {arg}~"), now + Duration::from_secs(2)));
+        }
+        "/vol" if !arg.is_empty() => {
+            execute_command(&CompanionCommand::Volume(arg.to_ascii_lowercase()));
+            r.speech = Some((format!("Volume {arg}~"), now + Duration::from_secs(2)));
+        }
+        "/shot" => {
+            let mode = if arg.eq_ignore_ascii_case("region") {
+                "region"
+            } else {
+                "full"
+            };
+            execute_command(&CompanionCommand::Screenshot(mode.into()));
+            r.speech = Some(("Snapping screenshot~".into(), now + Duration::from_secs(2)));
+        }
+        _ => return false,
+    }
+    r.canvas.queue_draw();
+    true
+}
+
+fn send_ai_prompt(rt: Rc<RefCell<Runtime>>, user_message: String) {
+    let (tx, rx) = mpsc::channel();
+    let history = {
+        let mut r = rt.borrow_mut();
+        if r.ai_busy {
+            return;
+        }
+        r.ai_busy = true;
+        r.ai_rx = Some(rx);
+        r.last_interaction = Instant::now();
+        r.ai_mood = Some((PetMood::Curious, Instant::now() + Duration::from_secs(12)));
+        r.speech = Some(("Thinking...".into(), Instant::now() + Duration::from_secs(15)));
+        r.canvas.queue_draw();
+        r.chat_history.turns.clone()
+    };
+
+    let cfg = CompanionAiConfig::load_or_create();
+    std::thread::spawn(move || {
+        let result = query_groq(&cfg, &history, &user_message);
+        let _ = tx.send((user_message, result, cfg));
+    });
+}
+
+fn install_chat_css() {
+    if let Some(display) = gtk::gdk::Display::default() {
+        let provider = gtk::CssProvider::new();
+        provider.load_from_data(CHAT_BAR_CSS);
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
+        );
     }
 }
 

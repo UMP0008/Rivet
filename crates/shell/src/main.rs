@@ -23,7 +23,9 @@ use rivet_services::connectivity::{ConnectivityEvent, spawn_connectivity_watcher
 use rivet_services::ipc_bus::{BindOutcome, IpcServer, default_socket_path};
 use rivet_services::lyrics::fetch_synced_lyrics;
 use rivet_services::media::{MediaCommand, MediaPlaybackStatus, spawn_mpris_watcher};
-use rivet_services::notifications::{NotificationServerStatus, spawn_notification_server};
+use rivet_services::notifications::{
+    NotificationEvent, NotificationServerStatus, spawn_notification_server,
+};
 use rivet_services::osd::{OsdEvent, OsdKind, spawn_osd_watchers};
 use rivet_services::power::{PowerEvent, spawn_upower_watcher};
 use rivet_services::recorder::{
@@ -861,13 +863,19 @@ fn start_background_services(
                     }
                 }
                 tokio::spawn(async move {
-                    while let Some(n) = notif_rx.recv().await {
-                        glib::MainContext::default().invoke(move || {
-                            with_island(|island| {
-                                island.on_notification(n.app_name, n.app_icon, n.summary, n.body);
-                            });
-                            // Privacy-preserving dot only on lock screen (no private text exposed).
-                            with_lock(|lock| lock.on_notification_dot((0.40, 0.72, 1.0)));
+                    while let Some(ev) = notif_rx.recv().await {
+                        glib::MainContext::default().invoke(move || match ev {
+                            NotificationEvent::Notify(n) => {
+                                let mut dot_accent = (0.40, 0.72, 1.0);
+                                with_island(|island| {
+                                    dot_accent = island.on_incoming_notification(n);
+                                });
+                                // Privacy-preserving dot only on lock screen (real app accent, no private text).
+                                with_lock(|lock| lock.on_notification_dot(dot_accent));
+                            }
+                            NotificationEvent::Close(id) => {
+                                with_island(|island| island.on_close_notification(id));
+                            }
                         });
                     }
                 });
@@ -899,7 +907,7 @@ fn start_background_services(
                         match maybe_snap {
                             Some(snap) => {
                                 let playing = snap.status == MediaPlaybackStatus::Playing;
-                                let _ = viz_active_tx.send(true);
+                                let _ = viz_active_tx.send(playing);
                                 glib::MainContext::default().invoke(move || {
                                     with_pet(|pet| pet.set_music_playing(playing));
                                 });
@@ -1011,6 +1019,7 @@ fn start_background_services(
                                 last_pos_ms = None;
                                 let _ = viz_active_tx.send(false);
                                 glib::MainContext::default().invoke(|| {
+                                    with_pet(|pet| pet.set_music_playing(false));
                                     with_island(|island| island.on_media_cleared());
                                     with_widgets(|dw| dw.set_media(None));
                                     with_lock(|lock| lock.on_media_update(None));

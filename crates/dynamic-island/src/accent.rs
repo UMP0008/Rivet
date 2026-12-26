@@ -1,4 +1,6 @@
+use gtk::cairo::{Context, Format, ImageSurface, Operator};
 use gtk::gdk;
+use gtk::gdk::prelude::GdkCairoContextExt;
 use gtk::gdk_pixbuf::Pixbuf;
 use gtk::prelude::*;
 use std::collections::HashMap;
@@ -64,6 +66,16 @@ pub fn dominant_vibrant_rgb(pixels: &[u8], channels: usize) -> Option<(f64, f64,
 pub struct ResolvedAppIcon {
     pub accent_rgb: (f64, f64, f64),
     pub pixbuf: Option<Pixbuf>,
+    pub surface: Option<ImageSurface>,
+}
+
+fn pixbuf_to_surface(pb: &Pixbuf) -> Option<ImageSurface> {
+    let surf = ImageSurface::create(Format::ARgb32, pb.width().max(1), pb.height().max(1)).ok()?;
+    let cr = Context::new(&surf).ok()?;
+    cr.set_operator(Operator::Source);
+    cr.set_source_pixbuf(pb, 0.0, 0.0);
+    cr.paint().ok()?;
+    Some(surf)
 }
 
 #[derive(Default)]
@@ -74,22 +86,41 @@ pub struct IconAccentCache {
 
 impl IconAccentCache {
     pub fn resolve(&mut self, app_name: &str, app_icon: &str) -> ResolvedAppIcon {
+        self.resolve_rich(app_name, app_icon, None, None)
+    }
+
+    pub fn resolve_rich(
+        &mut self,
+        app_name: &str,
+        app_icon: &str,
+        desktop_entry: Option<&str>,
+        image_path: Option<&str>,
+    ) -> ResolvedAppIcon {
         let key = format!(
-            "{}|{}",
+            "{}|{}|{}|{}",
+            image_path.unwrap_or("").trim().to_lowercase(),
             app_icon.trim().to_lowercase(),
+            desktop_entry.unwrap_or("").trim().to_lowercase(),
             app_name.trim().to_lowercase()
         );
         if let Some(entry) = self.cache.get(&key) {
             return entry.clone();
         }
 
-        let pixbuf = load_app_icon_pixbuf(app_icon, app_name, 40);
+        let pixbuf = image_path
+            .and_then(|p| load_image_file(p, 44))
+            .or_else(|| load_app_icon_pixbuf(app_icon, desktop_entry, app_name, 44));
         let accent_rgb = pixbuf
             .as_ref()
             .and_then(sample_pixbuf_rgb)
             .unwrap_or_else(|| fallback_palette_rgb(app_name));
+        let surface = pixbuf.as_ref().and_then(pixbuf_to_surface);
 
-        let resolved = ResolvedAppIcon { accent_rgb, pixbuf };
+        let resolved = ResolvedAppIcon {
+            accent_rgb,
+            pixbuf,
+            surface,
+        };
         if self.cache.len() >= 256 {
             self.cache.clear();
         }
@@ -111,12 +142,37 @@ impl IconAccentCache {
     }
 }
 
-fn load_app_icon_pixbuf(app_icon: &str, app_name: &str, size: i32) -> Option<Pixbuf> {
+fn load_image_file(raw: &str, size: i32) -> Option<Pixbuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = trimmed.strip_prefix("file://").unwrap_or(trimmed);
+    if Path::new(path).is_file() {
+        Pixbuf::from_file_at_scale(path, size, size, true).ok()
+    } else {
+        None
+    }
+}
+
+fn load_app_icon_pixbuf(
+    app_icon: &str,
+    desktop_entry: Option<&str>,
+    app_name: &str,
+    size: i32,
+) -> Option<Pixbuf> {
     let mut candidates = Vec::new();
     let icon_trim = app_icon.trim();
     if !icon_trim.is_empty() {
         candidates.push(icon_trim.to_string());
         candidates.push(icon_trim.to_lowercase());
+    }
+    if let Some(de) = desktop_entry {
+        let de_trim = de.trim();
+        if !de_trim.is_empty() {
+            candidates.push(de_trim.to_string());
+            candidates.push(de_trim.to_lowercase());
+        }
     }
     let name_lower = app_name.trim().to_lowercase();
     if !name_lower.is_empty() {

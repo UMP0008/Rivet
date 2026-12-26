@@ -575,6 +575,206 @@ pub fn get_active_wifi_info() -> (String, String) {
     (ssid, ip)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WifiNetwork {
+    pub ssid: String,
+    pub signal: u8,
+    pub security: String,
+    pub active: bool,
+    pub saved: bool,
+}
+
+impl WifiNetwork {
+    pub fn is_secured(&self) -> bool {
+        let s = self.security.trim();
+        !s.is_empty() && s != "--"
+    }
+}
+
+fn split_nmcli_terse(line: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(&next) = chars.peek()
+                && (next == ':' || next == '\\')
+            {
+                cur.push(chars.next().unwrap());
+                continue;
+            }
+            cur.push(c);
+        } else if c == ':' {
+            parts.push(std::mem::take(&mut cur));
+        } else {
+            cur.push(c);
+        }
+    }
+    parts.push(cur);
+    parts
+}
+
+pub fn list_saved_wifi_ssids() -> std::collections::HashSet<String> {
+    let mut saved = std::collections::HashSet::new();
+    let Ok(out) = Command::new("nmcli")
+        .args(["-t", "-f", "NAME,TYPE", "connection", "show"])
+        .output()
+    else {
+        return saved;
+    };
+    if !out.status.success() {
+        return saved;
+    }
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let fields = split_nmcli_terse(line);
+        if fields.len() >= 2 && fields[1] == "802-11-wireless" && !fields[0].is_empty() {
+            saved.insert(fields[0].clone());
+        }
+    }
+    saved
+}
+
+pub fn scan_wifi_networks(rescan: bool) -> Vec<WifiNetwork> {
+    if rescan {
+        let _ = Command::new("nmcli")
+            .args(["dev", "wifi", "rescan"])
+            .output();
+    }
+    let saved = list_saved_wifi_ssids();
+    let Ok(out) = Command::new("nmcli")
+        .args(["-t", "-f", "ACTIVE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list"])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+
+    let mut by_ssid: std::collections::HashMap<String, WifiNetwork> = std::collections::HashMap::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let fields = split_nmcli_terse(line);
+        if fields.len() < 4 {
+            continue;
+        }
+        let active = fields[0] == "yes";
+        let ssid = fields[1].trim().to_string();
+        if ssid.is_empty() {
+            continue;
+        }
+        let signal = fields[2].trim().parse::<u8>().unwrap_or(0).min(100);
+        let security = fields[3].trim().to_string();
+        let is_saved = saved.contains(&ssid);
+
+        by_ssid
+            .entry(ssid.clone())
+            .and_modify(|existing| {
+                existing.active |= active;
+                existing.saved |= is_saved;
+                if signal > existing.signal {
+                    existing.signal = signal;
+                    existing.security = security.clone();
+                }
+            })
+            .or_insert(WifiNetwork {
+                ssid,
+                signal,
+                security,
+                active,
+                saved: is_saved,
+            });
+    }
+
+    let mut nets: Vec<WifiNetwork> = by_ssid.into_values().collect();
+    nets.sort_by(|a, b| {
+        b.active
+            .cmp(&a.active)
+            .then_with(|| b.saved.cmp(&a.saved))
+            .then_with(|| b.signal.cmp(&a.signal))
+            .then_with(|| a.ssid.to_lowercase().cmp(&b.ssid.to_lowercase()))
+    });
+    nets
+}
+
+pub fn connect_wifi(ssid: &str, password: Option<&str>, hidden: bool) -> Result<String, String> {
+    let ssid = ssid.trim();
+    if ssid.is_empty() {
+        return Err("Network name cannot be empty".into());
+    }
+
+    if password.is_none() && !hidden {
+        let saved = list_saved_wifi_ssids();
+        if saved.contains(ssid) {
+            let out = Command::new("nmcli")
+                .args(["connection", "up", "id", ssid])
+                .output()
+                .map_err(|e| format!("Failed to run nmcli: {e}"))?;
+            if out.status.success() {
+                return Ok(format!("Connected to {ssid}"));
+            }
+        }
+    }
+
+    let mut cmd = Command::new("nmcli");
+    cmd.args(["dev", "wifi", "connect", ssid]);
+    if let Some(pw) = password.filter(|p| !p.is_empty()) {
+        cmd.args(["password", pw]);
+    }
+    if hidden {
+        cmd.args(["hidden", "yes"]);
+    }
+
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Failed to run nmcli: {e}"))?;
+    if out.status.success() {
+        Ok(format!("Connected to {ssid}"))
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        Err(if detail.is_empty() {
+            format!("Could not connect to {ssid}")
+        } else {
+            detail
+        })
+    }
+}
+
+pub fn disconnect_wifi(ssid: &str) -> Result<String, String> {
+    let out = Command::new("nmcli")
+        .args(["connection", "down", "id", ssid])
+        .output()
+        .map_err(|e| format!("Failed to run nmcli: {e}"))?;
+    if out.status.success() {
+        Ok(format!("Disconnected from {ssid}"))
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if err.is_empty() {
+            format!("Could not disconnect {ssid}")
+        } else {
+            err
+        })
+    }
+}
+
+pub fn forget_wifi(ssid: &str) -> Result<String, String> {
+    let out = Command::new("nmcli")
+        .args(["connection", "delete", "id", ssid])
+        .output()
+        .map_err(|e| format!("Failed to run nmcli: {e}"))?;
+    if out.status.success() {
+        Ok(format!("Forgot {ssid}"))
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if err.is_empty() {
+            format!("Could not forget {ssid}")
+        } else {
+            err
+        })
+    }
+}
+
 pub fn get_bluetooth_enabled() -> bool {
     Command::new("bluetoothctl")
         .args(["show"])
@@ -940,5 +1140,16 @@ pub fn read_system_info() -> SystemInfo {
         cpu,
         memory,
         uptime,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_escaped_nmcli_terse_fields() {
+        let fields = split_nmcli_terse(r"yes:Home\:5G:82:WPA2");
+        assert_eq!(fields, vec!["yes", "Home:5G", "82", "WPA2"]);
     }
 }

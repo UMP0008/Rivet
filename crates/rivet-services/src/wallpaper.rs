@@ -8,14 +8,16 @@ pub struct WallpaperEntry {
     pub name: String,
 }
 
-const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp"];
+const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "bmp", "avif"];
 
-/// Recursively discovers wallpapers in `~/Pictures/Wallpapers` and `~/.local/share/wallpapers`.
+/// Recursively discovers wallpapers in `~/Pictures/Wallpapers`, `~/Wallpapers`,
+/// and `~/.local/share/wallpapers`.
 pub fn discover_wallpapers() -> Vec<WallpaperEntry> {
     let mut dirs = Vec::new();
     if let Some(home) = std::env::var_os("HOME") {
         let h = PathBuf::from(home);
         dirs.push(h.join("Pictures/Wallpapers"));
+        dirs.push(h.join("Wallpapers"));
         dirs.push(h.join(".local/share/wallpapers"));
     }
     discover_wallpapers_in(&dirs)
@@ -90,19 +92,32 @@ pub fn apply_wallpaper(path: &Path) {
         let _ = Command::new("pkill")
             .args(["-x", "skwd-wall-still"])
             .status();
-        let ok = Command::new("awww")
-            .args([
-                "img",
-                &path_str,
-                "--transition-type",
-                "grow",
-                "--transition-fps",
-                "60",
-                "--transition-duration",
-                "0.55",
-            ])
-            .status()
-            .is_ok_and(|s| s.success());
+        let run_awww = || {
+            Command::new("awww")
+                .args([
+                    "img",
+                    &path_str,
+                    "--transition-type",
+                    "grow",
+                    "--transition-fps",
+                    "60",
+                    "--transition-duration",
+                    "0.55",
+                ])
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        let mut ok = run_awww();
+        if !ok {
+            // Auto-start `awww-daemon` if it isn't running yet, then retry once.
+            let _ = Command::new("awww-daemon")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+            std::thread::sleep(std::time::Duration::from_millis(350));
+            ok = run_awww();
+        }
         if !ok {
             let _ = Command::new("/usr/bin/hyprctl")
                 .args(["hyprpaper", "preload", &path_str])

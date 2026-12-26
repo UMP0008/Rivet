@@ -1,6 +1,7 @@
 use rivet_core::state::ClockStyle;
 use rivet_services::audio_viz::VIZ_BANDS;
 use rivet_services::lyrics::SyncedLyrics;
+use rivet_services::notifications::NotificationUrgency;
 use rivet_services::osd::{OsdEvent, OsdKind};
 use rivet_services::recorder::RecordingKind;
 use rivet_services::system_controls::PowerAction;
@@ -9,14 +10,19 @@ use rivet_services::weather::WeatherSnapshot;
 pub const WORKSPACE_HOLD_MS: u64 = 1_650;
 pub const OSD_HOLD_MS: u64 = 1_650;
 pub const CHARGING_HOLD_MS: u64 = 3_600;
-pub const NOTIFICATION_HOLD_MS: u64 = 4_600;
-pub const TEAR_OFF_MS: u64 = 300;
-pub const RETRACT_COLLAPSE_MS: u64 = 320;
-pub const RETRACT_ABSORB_MS: u64 = 320;
+pub const NOTIFICATION_HOLD_MS: u64 = 5_000;
+pub const CRITICAL_NOTIFICATION_HOLD_MS: u64 = 8_500;
+pub const TEAR_OFF_MS: u64 = 240;
+pub const EXPAND_RESIST_MS: u64 = 65;
+pub const RETRACT_COLLAPSE_MS: u64 = 220;
+pub const RETRACT_ABSORB_MS: u64 = 230;
+pub const DISMISS_COLLAPSE_MS: u64 = 165;
+pub const DISMISS_ABSORB_MS: u64 = 175;
 pub const TOTAL_RETRACT_MS: u64 = RETRACT_COLLAPSE_MS + RETRACT_ABSORB_MS;
+pub const TOTAL_DISMISS_MS: u64 = DISMISS_COLLAPSE_MS + DISMISS_ABSORB_MS;
 pub const MAX_VISIBLE_NOTIFICATIONS: usize = 4;
 pub const MAX_COLLECTED_DOTS: usize = 5;
-pub const COLLECTED_DOT_HOLD_MS: u64 = 18_000;
+pub const COLLECTED_DOT_HOLD_MS: u64 = 20_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BatteryColorTier {
@@ -124,6 +130,7 @@ pub enum NotificationPresentation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotificationPhase {
     TearingOff,
+    ExpandResist,
     Expanded,
     CollapsingToDot,
     AbsorbingIntoNotch,
@@ -132,16 +139,22 @@ pub enum NotificationPhase {
 #[derive(Clone, Debug, PartialEq)]
 pub struct NotificationToast {
     pub seq: u64,
+    pub dbus_id: Option<u32>,
     pub app_name: String,
     pub app_icon: String,
     pub summary: String,
     pub body: String,
     pub action_path: Option<String>,
+    pub urgency: NotificationUrgency,
     pub accent_rgb: (f64, f64, f64),
     pub presentation: NotificationPresentation,
+    pub received_at_ms: u64,
     pub started_at_ms: u64,
+    pub hold_duration_ms: u64,
     pub expires_at_ms: u64,
+    pub paused_remaining_ms: Option<u64>,
     pub retract_started_at_ms: Option<u64>,
+    pub dismissed_by_user: bool,
     pub recalled: bool,
 }
 
@@ -149,33 +162,105 @@ impl NotificationToast {
     pub fn phase(&self, now_ms: u64) -> NotificationPhase {
         if let Some(r0) = self.retract_started_at_ms {
             let elapsed = now_ms.saturating_sub(r0);
-            if elapsed < RETRACT_COLLAPSE_MS {
+            let collapse_ms = if self.dismissed_by_user {
+                DISMISS_COLLAPSE_MS
+            } else {
+                RETRACT_COLLAPSE_MS
+            };
+            if elapsed < collapse_ms {
                 NotificationPhase::CollapsingToDot
             } else {
                 NotificationPhase::AbsorbingIntoNotch
             }
-        } else if now_ms.saturating_sub(self.started_at_ms) < TEAR_OFF_MS {
-            NotificationPhase::TearingOff
         } else {
-            NotificationPhase::Expanded
+            let age = now_ms.saturating_sub(self.started_at_ms);
+            if age < TEAR_OFF_MS {
+                NotificationPhase::TearingOff
+            } else if age < TEAR_OFF_MS + EXPAND_RESIST_MS {
+                NotificationPhase::ExpandResist
+            } else {
+                NotificationPhase::Expanded
+            }
         }
     }
 
     pub fn is_fully_retracted(&self, now_ms: u64) -> bool {
-        self.retract_started_at_ms
-            .is_some_and(|r0| now_ms.saturating_sub(r0) >= TOTAL_RETRACT_MS)
+        let Some(r0) = self.retract_started_at_ms else {
+            return false;
+        };
+        let dur = if self.dismissed_by_user {
+            TOTAL_DISMISS_MS
+        } else {
+            TOTAL_RETRACT_MS
+        };
+        now_ms.saturating_sub(r0) >= dur
+    }
+
+    /// Normalized `[0..1]` progress within the current timed phase (`TearingOff`, `ExpandResist`,
+    /// `CollapsingToDot`, or `AbsorbingIntoNotch`).
+    pub fn phase_progress(&self, now_ms: u64) -> f64 {
+        if let Some(r0) = self.retract_started_at_ms {
+            let elapsed = now_ms.saturating_sub(r0);
+            let (collapse_ms, absorb_ms) = if self.dismissed_by_user {
+                (DISMISS_COLLAPSE_MS, DISMISS_ABSORB_MS)
+            } else {
+                (RETRACT_COLLAPSE_MS, RETRACT_ABSORB_MS)
+            };
+            if elapsed < collapse_ms {
+                (elapsed as f64 / collapse_ms.max(1) as f64).clamp(0.0, 1.0)
+            } else {
+                (elapsed.saturating_sub(collapse_ms) as f64 / absorb_ms.max(1) as f64)
+                    .clamp(0.0, 1.0)
+            }
+        } else {
+            let age = now_ms.saturating_sub(self.started_at_ms);
+            if age < TEAR_OFF_MS {
+                (age as f64 / TEAR_OFF_MS.max(1) as f64).clamp(0.0, 1.0)
+            } else if age < TEAR_OFF_MS + EXPAND_RESIST_MS {
+                (age.saturating_sub(TEAR_OFF_MS) as f64 / EXPAND_RESIST_MS.max(1) as f64)
+                    .clamp(0.0, 1.0)
+            } else {
+                1.0
+            }
+        }
+    }
+
+    /// Adaptive card height: compact 66px for short notifications, 82px when body wraps to 2 lines.
+    pub fn card_height(&self) -> f64 {
+        let body = self.body.trim();
+        if body.is_empty() {
+            64.0
+        } else if body.chars().count() > 42 || body.contains('\n') {
+            82.0
+        } else {
+            68.0
+        }
+    }
+
+    /// Fraction of display time remaining (`1.0` -> `0.0`) for the slim expiry progress bar.
+    pub fn remaining_ratio(&self, now_ms: u64) -> f64 {
+        if self.retract_started_at_ms.is_some() || self.hold_duration_ms == 0 {
+            return 0.0;
+        }
+        let rem = self
+            .paused_remaining_ms
+            .unwrap_or_else(|| self.expires_at_ms.saturating_sub(now_ms));
+        (rem as f64 / self.hold_duration_ms as f64).clamp(0.0, 1.0)
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CollectedNotification {
     pub seq: u64,
+    pub dbus_id: Option<u32>,
     pub app_name: String,
     pub app_icon: String,
     pub summary: String,
     pub body: String,
     pub action_path: Option<String>,
+    pub urgency: NotificationUrgency,
     pub accent_rgb: (f64, f64, f64),
+    pub received_at_ms: u64,
     pub expires_at_ms: u64,
 }
 
@@ -221,6 +306,7 @@ pub struct IslandState {
     pub hovered: bool,
     pub pinned_expanded: bool,
     pub hovered_dot_seq: Option<u64>,
+    pub hovered_card_seq: Option<u64>,
     next_seq: u64,
 }
 
@@ -461,26 +547,84 @@ impl IslandState {
         accent_rgb: (f64, f64, f64),
         now_ms: u64,
     ) {
+        self.push_notification_full(
+            None,
+            app_name,
+            app_icon,
+            summary,
+            body,
+            action_path,
+            NotificationUrgency::Normal,
+            -1,
+            accent_rgb,
+            now_ms,
+        );
+    }
+
+    /// Pushes or replaces (in-place by `dbus_id`) a notification, returning the active `seq` if visible.
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_notification_full(
+        &mut self,
+        dbus_id: Option<u32>,
+        app_name: String,
+        app_icon: String,
+        summary: String,
+        body: String,
+        action_path: Option<String>,
+        urgency: NotificationUrgency,
+        timeout_ms: i32,
+        accent_rgb: (f64, f64, f64),
+        now_ms: u64,
+    ) -> Option<u64> {
         let resolved_path = action_path.or_else(|| extract_existing_path(&body));
+        let hold_ms = resolve_notification_hold_ms(urgency, timeout_ms);
+
+        // In-place update if an active notification shares the same D-Bus ID (replaces_id).
+        if let Some(did) = dbus_id
+            && did != 0
+            && let Some(existing) = self
+                .notifications
+                .iter_mut()
+                .find(|n| n.dbus_id == Some(did) && n.retract_started_at_ms.is_none())
+        {
+            existing.app_name = app_name;
+            existing.app_icon = app_icon;
+            existing.summary = summary;
+            existing.body = body;
+            existing.action_path = resolved_path;
+            existing.urgency = urgency;
+            existing.accent_rgb = accent_rgb;
+            existing.received_at_ms = now_ms;
+            existing.hold_duration_ms = hold_ms;
+            existing.expires_at_ms = now_ms.saturating_add(hold_ms);
+            existing.paused_remaining_ms = if self.hovered { Some(hold_ms) } else { None };
+            return Some(existing.seq);
+        }
+
         self.next_seq = self.next_seq.wrapping_add(1);
-        if self.dnd_enabled {
+        let seq = self.next_seq;
+        // Critical notifications bypass Do Not Disturb so urgent alerts are never missed.
+        if self.dnd_enabled && urgency != NotificationUrgency::Critical {
             self.collected_notifications.insert(
                 0,
                 CollectedNotification {
-                    seq: self.next_seq,
+                    seq,
+                    dbus_id,
                     app_name,
                     app_icon,
                     summary,
                     body,
                     action_path: resolved_path,
+                    urgency,
                     accent_rgb,
+                    received_at_ms: now_ms,
                     expires_at_ms: now_ms.saturating_add(COLLECTED_DOT_HOLD_MS),
                 },
             );
             if self.collected_notifications.len() > MAX_COLLECTED_DOTS {
                 self.collected_notifications.truncate(MAX_COLLECTED_DOTS);
             }
-            return;
+            return None;
         }
         let presentation = if self.has_main_activity() {
             NotificationPresentation::SideEmergence
@@ -490,23 +634,45 @@ impl IslandState {
         self.notifications.insert(
             0,
             NotificationToast {
-                seq: self.next_seq,
+                seq,
+                dbus_id,
                 app_name,
                 app_icon,
                 summary,
                 body,
                 action_path: resolved_path,
+                urgency,
                 accent_rgb,
                 presentation,
+                received_at_ms: now_ms,
                 started_at_ms: now_ms,
-                expires_at_ms: now_ms.saturating_add(NOTIFICATION_HOLD_MS),
+                hold_duration_ms: hold_ms,
+                expires_at_ms: now_ms.saturating_add(hold_ms),
+                paused_remaining_ms: if self.hovered { Some(hold_ms) } else { None },
                 retract_started_at_ms: None,
+                dismissed_by_user: false,
                 recalled: false,
             },
         );
         for extra in self.notifications.iter_mut().skip(MAX_VISIBLE_NOTIFICATIONS) {
             extra.retract_started_at_ms.get_or_insert(now_ms);
         }
+        Some(seq)
+    }
+
+    pub fn close_notification_by_dbus_id(&mut self, dbus_id: u32, now_ms: u64) {
+        if dbus_id == 0 {
+            return;
+        }
+        for notif in &mut self.notifications {
+            if notif.dbus_id == Some(dbus_id) {
+                notif.recalled = true;
+                notif.dismissed_by_user = true;
+                notif.retract_started_at_ms.get_or_insert(now_ms);
+            }
+        }
+        self.collected_notifications
+            .retain(|c| c.dbus_id != Some(dbus_id));
     }
 
     pub fn recall_collected(&mut self, seq: u64, now_ms: u64) -> bool {
@@ -524,20 +690,27 @@ impl IslandState {
         } else {
             NotificationPresentation::StandaloneDotToPill
         };
+        let hold_ms = NOTIFICATION_HOLD_MS + 1_500;
         self.notifications.insert(
             0,
             NotificationToast {
                 seq: self.next_seq,
+                dbus_id: collected.dbus_id,
                 app_name: collected.app_name,
                 app_icon: collected.app_icon,
                 summary: collected.summary,
                 body: collected.body,
                 action_path: collected.action_path,
+                urgency: collected.urgency,
                 accent_rgb: collected.accent_rgb,
                 presentation,
+                received_at_ms: collected.received_at_ms,
                 started_at_ms: now_ms,
-                expires_at_ms: now_ms.saturating_add(NOTIFICATION_HOLD_MS + 1_400),
+                hold_duration_ms: hold_ms,
+                expires_at_ms: now_ms.saturating_add(hold_ms),
+                paused_remaining_ms: if self.hovered { Some(hold_ms) } else { None },
                 retract_started_at_ms: None,
+                dismissed_by_user: false,
                 recalled: true,
             },
         );
@@ -547,6 +720,7 @@ impl IslandState {
     pub fn dismiss_notification(&mut self, seq: u64, now_ms: u64) {
         if let Some(notif) = self.notifications.iter_mut().find(|n| n.seq == seq) {
             notif.recalled = true;
+            notif.dismissed_by_user = true;
             notif.retract_started_at_ms.get_or_insert(now_ms);
         }
     }
@@ -567,10 +741,18 @@ impl IslandState {
         self.peek_expanded = false;
         self.pinned_expanded = false;
         self.hovered_dot_seq = None;
+        self.hovered_card_seq = None;
     }
 
     pub fn expire_at(&mut self, now_ms: u64) {
-        if !self.hovered {
+        if self.hovered {
+            // Pause notification countdowns cleanly while hovered so reading never races expiry.
+            for notif in &mut self.notifications {
+                if notif.retract_started_at_ms.is_none() && notif.paused_remaining_ms.is_none() {
+                    notif.paused_remaining_ms = Some(notif.expires_at_ms.saturating_sub(now_ms));
+                }
+            }
+        } else {
             if self
                 .workspace
                 .as_ref()
@@ -590,26 +772,38 @@ impl IslandState {
                 self.osd = None;
             }
             for notif in self.notifications.iter_mut().rev() {
+                if let Some(rem) = notif.paused_remaining_ms.take() {
+                    notif.expires_at_ms = now_ms.saturating_add(rem.max(600));
+                }
                 if notif.retract_started_at_ms.is_none() && now_ms >= notif.expires_at_ms {
                     notif.retract_started_at_ms = Some(now_ms);
                 }
             }
         }
 
+        let notch_has_home = self.has_main_activity()
+            || self.peek_open
+            || self.power_menu_open
+            || !self.collected_notifications.is_empty();
         let mut remaining = Vec::with_capacity(self.notifications.len());
         for n in self.notifications.drain(..) {
             if n.is_fully_retracted(now_ms) {
-                if !n.recalled {
+                // Only collect into the notch as an unread dot when the notch is active;
+                // standalone top-bezel notifications return cleanly into the top edge.
+                if !n.recalled && !n.dismissed_by_user && notch_has_home {
                     self.collected_notifications.insert(
                         0,
                         CollectedNotification {
                             seq: n.seq,
+                            dbus_id: n.dbus_id,
                             app_name: n.app_name,
                             app_icon: n.app_icon,
                             summary: n.summary,
                             body: n.body,
                             action_path: n.action_path,
+                            urgency: n.urgency,
                             accent_rgb: n.accent_rgb,
+                            received_at_ms: n.received_at_ms,
                             expires_at_ms: now_ms.saturating_add(COLLECTED_DOT_HOLD_MS),
                         },
                     );
@@ -654,6 +848,28 @@ pub fn extract_existing_path(text: &str) -> Option<String> {
         }
     }
     None
+}
+
+pub fn resolve_notification_hold_ms(urgency: NotificationUrgency, timeout_ms: i32) -> u64 {
+    if timeout_ms > 0 {
+        (timeout_ms as u64).clamp(2_500, 12_000)
+    } else if urgency == NotificationUrgency::Critical {
+        CRITICAL_NOTIFICATION_HOLD_MS
+    } else {
+        NOTIFICATION_HOLD_MS
+    }
+}
+
+pub fn format_relative_age(elapsed_ms: u64) -> String {
+    let secs = elapsed_ms / 1_000;
+    if secs < 10 {
+        "now".into()
+    } else if secs < 60 {
+        format!("{secs}s")
+    } else {
+        let mins = secs / 60;
+        format!("{mins}m")
+    }
 }
 
 pub fn format_time_mm_ss(ms: u64) -> String {
@@ -711,12 +927,12 @@ mod tests {
             1_000,
         );
 
-        state.expire_at(5_700);
+        state.expire_at(6_100);
         assert_eq!(
-            state.notifications[0].phase(5_750),
+            state.notifications[0].phase(6_150),
             NotificationPhase::CollapsingToDot
         );
-        state.expire_at(5_700 + TOTAL_RETRACT_MS + 10);
+        state.expire_at(6_100 + TOTAL_RETRACT_MS + 10);
         assert!(state.notifications.is_empty());
         assert_eq!(state.collected_notifications.len(), 1);
         let dot_seq = state.collected_notifications[0].seq;
@@ -739,6 +955,8 @@ mod tests {
     #[test]
     fn collected_notification_dots_expire_after_timeout() {
         let mut state = IslandState::default();
+        // Active notch collects expired notifications as dots.
+        state.set_media_simple("Softly".into(), "Karan Aujla".into(), 0);
         state.push_notification(
             "Chat".into(),
             "chat".into(),
@@ -775,6 +993,7 @@ mod tests {
     #[test]
     fn notifications_push_older_down_and_expire_fifo() {
         let mut state = IslandState::default();
+        state.set_media_simple("Softly".into(), "Karan Aujla".into(), 0);
         state.push_notification(
             "A".into(),
             "a".into(),
@@ -796,15 +1015,71 @@ mod tests {
         assert_eq!(state.notifications[0].summary, "Second");
         assert_eq!(state.notifications[1].summary, "First");
 
-        state.expire_at(5_700);
+        state.expire_at(6_100);
         assert!(state.notifications[1].retract_started_at_ms.is_some());
         assert!(state.notifications[0].retract_started_at_ms.is_none());
 
-        state.expire_at(5_700 + TOTAL_RETRACT_MS + 10);
+        state.expire_at(6_100 + TOTAL_RETRACT_MS + 10);
         assert_eq!(state.notifications.len(), 1);
         assert_eq!(state.notifications[0].summary, "Second");
         assert_eq!(state.collected_notifications.len(), 1);
         assert_eq!(state.collected_notifications[0].summary, "First");
+    }
+
+    #[test]
+    fn replaces_notification_in_place_by_dbus_id_and_pauses_on_hover() {
+        let mut state = IslandState::default();
+        let seq1 = state.push_notification_full(
+            Some(99),
+            "Downloads".into(),
+            "folder".into(),
+            "Downloading".into(),
+            "40%".into(),
+            None,
+            NotificationUrgency::Normal,
+            4_000,
+            (0.2, 0.6, 1.0),
+            1_000,
+        );
+        let seq2 = state.push_notification_full(
+            Some(99),
+            "Downloads".into(),
+            "folder".into(),
+            "Downloading".into(),
+            "80%".into(),
+            None,
+            NotificationUrgency::Normal,
+            4_000,
+            (0.2, 0.6, 1.0),
+            2_000,
+        );
+        assert_eq!(seq1, seq2);
+        assert_eq!(state.notifications.len(), 1);
+        assert_eq!(state.notifications[0].body, "80%");
+
+        // Hovering pauses the countdown cleanly.
+        state.hovered = true;
+        state.expire_at(4_000);
+        assert_eq!(state.notifications[0].paused_remaining_ms, Some(2_000));
+        state.expire_at(9_000);
+        assert!(state.notifications[0].retract_started_at_ms.is_none());
+
+        // Unhovering resumes from remaining time instead of instantly disappearing.
+        state.hovered = false;
+        state.expire_at(9_500);
+        assert!(state.notifications[0].retract_started_at_ms.is_none());
+        assert_eq!(state.notifications[0].expires_at_ms, 11_500);
+
+        // D-Bus close contracts smoothly into a circle and returns to top/notch.
+        state.close_notification_by_dbus_id(99, 10_000);
+        assert_eq!(
+            state.notifications[0].phase(10_050),
+            NotificationPhase::CollapsingToDot
+        );
+        assert_eq!(
+            state.notifications[0].phase(10_000 + DISMISS_COLLAPSE_MS + 10),
+            NotificationPhase::AbsorbingIntoNotch
+        );
     }
 
     #[test]

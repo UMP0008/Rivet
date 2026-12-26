@@ -14,3 +14,4 @@ gtk4-layer-shell = { version = "0.7", optional = true }
 pangocairo.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+toml.workspace = true

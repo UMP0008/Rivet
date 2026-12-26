@@ -1,3 +1,4 @@
+pub mod ai_usage;
 pub mod audio_viz;
 pub mod auth;
 pub mod compositor;

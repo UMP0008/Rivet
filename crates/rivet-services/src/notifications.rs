@@ -8,14 +8,32 @@ use zbus::fdo::RequestNameFlags;
 use zbus::interface;
 use zbus::zvariant::OwnedValue;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NotificationUrgency {
+    Low,
+    #[default]
+    Normal,
+    Critical,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IncomingNotification {
     pub id: u32,
+    pub replaces_id: u32,
     pub app_name: String,
     pub app_icon: String,
+    pub desktop_entry: Option<String>,
+    pub image_path: Option<String>,
     pub summary: String,
     pub body: String,
+    pub urgency: NotificationUrgency,
     pub timeout_ms: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotificationEvent {
+    Notify(IncomingNotification),
+    Close(u32),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,7 +75,102 @@ impl NotificationIdAllocator {
 
 struct NotificationsDbus {
     alloc: NotificationIdAllocator,
-    tx: mpsc::Sender<IncomingNotification>,
+    tx: mpsc::Sender<NotificationEvent>,
+}
+
+fn parse_hints(
+    hints: &HashMap<String, OwnedValue>,
+) -> (NotificationUrgency, Option<String>, Option<String>) {
+    let urgency = hints
+        .get("urgency")
+        .and_then(|v| {
+            u8::try_from(v)
+                .ok()
+                .or_else(|| i32::try_from(v).ok().map(|n| n.clamp(0, 2) as u8))
+                .or_else(|| u32::try_from(v).ok().map(|n| n.min(2) as u8))
+        })
+        .map(|lvl| match lvl {
+            0 => NotificationUrgency::Low,
+            2 => NotificationUrgency::Critical,
+            _ => NotificationUrgency::Normal,
+        })
+        .unwrap_or(NotificationUrgency::Normal);
+
+    let desktop_entry = hints
+        .get("desktop-entry")
+        .and_then(|v| <&str>::try_from(v).ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let image_path = hints
+        .get("image-path")
+        .or_else(|| hints.get("image_path"))
+        .and_then(|v| <&str>::try_from(v).ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    (urgency, desktop_entry, image_path)
+}
+
+/// Strips simple notification markup (`<b>`, `<i>`, `<u>`, `<a ...>`, `<br>`) and decodes common
+/// XML/HTML entities so notification cards always display crisp plain text.
+pub fn sanitize_notification_text(raw: &str) -> String {
+    let mut stripped = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '<' {
+            let mut tag = String::new();
+            let mut closed = false;
+            for tc in chars.by_ref() {
+                if tc == '>' {
+                    closed = true;
+                    break;
+                }
+                tag.push(tc);
+                if tag.len() > 64 {
+                    break;
+                }
+            }
+            if closed {
+                let lower = tag.trim().to_ascii_lowercase();
+                if lower == "br" || lower == "br/" || lower == "br /" {
+                    stripped.push(' ');
+                }
+            } else {
+                stripped.push('<');
+                stripped.push_str(&tag);
+            }
+        } else {
+            stripped.push(c);
+        }
+    }
+
+    let decoded = stripped
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&nbsp;", " ");
+
+    // Collapse runs of whitespace/newlines into single spaces for clean card typography.
+    let mut out = String::with_capacity(decoded.len());
+    let mut prev_ws = false;
+    for ch in decoded.chars() {
+        if ch.is_whitespace() {
+            if !prev_ws && !out.is_empty() {
+                out.push(' ');
+            }
+            prev_ws = true;
+        } else {
+            out.push(ch);
+            prev_ws = false;
+        }
+    }
+    out.trim_end().to_string()
 }
 
 #[interface(name = "org.freedesktop.Notifications")]
@@ -71,28 +184,37 @@ impl NotificationsDbus {
         summary: String,
         body: String,
         _actions: Vec<String>,
-        _hints: HashMap<String, OwnedValue>,
+        hints: HashMap<String, OwnedValue>,
         expire_timeout: i32,
     ) -> u32 {
         let id = self.alloc.allocate(replaces_id);
+        let (urgency, desktop_entry, image_path) = parse_hints(&hints);
         let _ = self
             .tx
-            .send(IncomingNotification {
+            .send(NotificationEvent::Notify(IncomingNotification {
                 id,
+                replaces_id,
                 app_name,
                 app_icon,
-                summary,
-                body,
+                desktop_entry,
+                image_path,
+                summary: sanitize_notification_text(&summary),
+                body: sanitize_notification_text(&body),
+                urgency,
                 timeout_ms: expire_timeout,
-            })
+            }))
             .await;
         id
     }
 
-    fn close_notification(&self, _id: u32) {}
+    async fn close_notification(&self, id: u32) {
+        if id != 0 {
+            let _ = self.tx.send(NotificationEvent::Close(id)).await;
+        }
+    }
 
     fn get_capabilities(&self) -> Vec<String> {
-        vec!["body".into()]
+        vec!["body".into(), "body-markup".into(), "persistence".into()]
     }
 
     fn get_server_information(&self) -> (String, String, String, String) {
@@ -107,7 +229,7 @@ impl NotificationsDbus {
 
 pub async fn spawn_notification_server(
     replace_existing: bool,
-    tx: mpsc::Sender<IncomingNotification>,
+    tx: mpsc::Sender<NotificationEvent>,
 ) -> NotificationServerStatus {
     let service = NotificationsDbus {
         alloc: NotificationIdAllocator::new(),
@@ -178,13 +300,16 @@ pub async fn spawn_notification_server(
 }
 
 /// Passive D-Bus monitor fallback used when another shell already owns `org.freedesktop.Notifications`.
-/// Wakes strictly on real `Notify` method calls (0.0% idle CPU).
-fn spawn_notification_monitor(tx: mpsc::Sender<IncomingNotification>) {
+/// Wakes strictly on real `Notify` / `CloseNotification` calls (0.0% idle CPU).
+fn spawn_notification_monitor(tx: mpsc::Sender<NotificationEvent>) {
     tokio::spawn(async move {
         let Ok(conn) = Connection::session().await else {
             return;
         };
-        let rules = ["type='method_call',interface='org.freedesktop.Notifications',member='Notify'"];
+        let rules = [
+            "type='method_call',interface='org.freedesktop.Notifications',member='Notify'",
+            "type='method_call',interface='org.freedesktop.Notifications',member='CloseNotification'",
+        ];
         let res = conn
             .call_method(
                 Some("org.freedesktop.DBus"),
@@ -201,6 +326,15 @@ fn spawn_notification_monitor(tx: mpsc::Sender<IncomingNotification>) {
         let alloc = NotificationIdAllocator::new();
         let mut stream = zbus::MessageStream::from(&conn);
         while let Some(Ok(msg)) = stream.next().await {
+            let member = msg.header().member().map(|m| m.as_str().to_string());
+            if member.as_deref() == Some("CloseNotification") {
+                if let Ok(id) = msg.body().deserialize::<u32>()
+                    && id != 0
+                {
+                    let _ = tx.send(NotificationEvent::Close(id)).await;
+                }
+                continue;
+            }
             type NotifyArgs = (
                 String,
                 u32,
@@ -211,21 +345,26 @@ fn spawn_notification_monitor(tx: mpsc::Sender<IncomingNotification>) {
                 HashMap<String, OwnedValue>,
                 i32,
             );
-            let Ok((app_name, replaces_id, app_icon, summary, body, _actions, _hints, expire_timeout)) =
+            let Ok((app_name, replaces_id, app_icon, summary, body, _actions, hints, expire_timeout)) =
                 msg.body().deserialize::<NotifyArgs>()
             else {
                 continue;
             };
             let id = alloc.allocate(replaces_id);
+            let (urgency, desktop_entry, image_path) = parse_hints(&hints);
             let _ = tx
-                .send(IncomingNotification {
+                .send(NotificationEvent::Notify(IncomingNotification {
                     id,
+                    replaces_id,
                     app_name,
                     app_icon,
-                    summary,
-                    body,
+                    desktop_entry,
+                    image_path,
+                    summary: sanitize_notification_text(&summary),
+                    body: sanitize_notification_text(&body),
+                    urgency,
                     timeout_ms: expire_timeout,
-                })
+                }))
                 .await;
         }
     });
@@ -241,5 +380,13 @@ mod tests {
         assert_eq!(alloc.allocate(0), 1);
         assert_eq!(alloc.allocate(0), 2);
         assert_eq!(alloc.allocate(42), 42);
+    }
+
+    #[test]
+    fn sanitizes_html_markup_and_entities() {
+        assert_eq!(
+            sanitize_notification_text("<b>Hello</b> &amp; <i>welcome</i><br/>to &quot;Rivet&quot;\n  now"),
+            "Hello & welcome to \"Rivet\" now"
+        );
     }
 }
