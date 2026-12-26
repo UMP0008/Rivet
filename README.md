@@ -20,6 +20,18 @@
 
 ---
 
+## Screenshots
+
+| Liquid Notifications | Spatial App Finder |
+|---|---|
+| ![Liquid Notifications](assets/screenshots/notifications.png) | ![Spatial App Finder](assets/screenshots/app-finder.png) |
+
+| Wallpaper Switcher & Accent Sync | One UI System Controls |
+|---|---|
+| ![Wallpaper Switcher](assets/screenshots/wallpaper-switcher.png) | ![System Controls](assets/screenshots/system-controls.png) |
+
+---
+
 ## Features
 
 - **Dynamic Island (`rivet-dynamic-island`):**
