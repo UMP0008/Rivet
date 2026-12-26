@@ -60,6 +60,11 @@ pub enum IpcRequest {
         label: String,
     },
     CancelTimer,
+    SudoExec {
+        title: String,
+        program: String,
+        args: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

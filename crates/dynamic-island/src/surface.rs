@@ -1,16 +1,20 @@
 use crate::accent::IconAccentCache;
 use crate::model::{
     CollectedNotification, IslandState, MediaSummary, NotificationPhase, NotificationToast,
-    battery_color_tier, format_relative_age, format_time_mm_ss,
+    SudoPromptState, battery_color_tier, format_relative_age, format_time_mm_ss,
 };
 use crate::physics::{IslandPhysics, IslandRenderFrame, integrated_osd_width};
 use gtk::cairo;
+use gtk::gdk;
 use gtk::gdk::prelude::GdkCairoContextExt;
 use gtk::gdk_pixbuf::Pixbuf;
 use gtk::glib;
 use gtk::pango;
 use gtk::prelude::*;
-use gtk::{Application, ApplicationWindow, DrawingArea, EventControllerMotion, GestureClick};
+use gtk::{
+    Align, Application, ApplicationWindow, Box as GtkBox, Button, CssProvider, DrawingArea,
+    EventControllerKey, EventControllerMotion, GestureClick, Orientation, Overlay, PasswordEntry,
+};
 use rivet_core::config::{AnimationMode, NotchConfig, RivetConfig, parse_hex_rgb};
 use rivet_core::fluid::AnchorOrigin;
 use rivet_core::state::ClockStyle;
@@ -24,7 +28,9 @@ use rivet_services::recorder::{RecordingKind, format_duration};
 use rivet_services::sysmon::{SysResourceSampler, SysResourceSnapshot};
 use rivet_services::system_controls::PowerAction;
 use rivet_services::weather::{WeatherKind, WeatherSnapshot};
-use rivet_ui::fluid_surface::{LayerKeyboardPolicy, configure_layer_window};
+use rivet_ui::fluid_surface::{
+    LayerKeyboardPolicy, configure_layer_window, set_layer_keyboard_mode,
+};
 use std::cell::{Cell, RefCell};
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::rc::Rc;
@@ -114,6 +120,7 @@ type HubCmdCallback = Rc<dyn Fn(HubCommand)>;
 type ClockStyleCallback = Rc<dyn Fn(ClockStyle)>;
 type PowerActionCallback = Rc<dyn Fn(PowerAction)>;
 type StopRecordingCallback = Rc<dyn Fn()>;
+type SudoSubmitCallback = Rc<dyn Fn(String)>;
 
 struct IslandRuntime {
     epoch: Instant,
@@ -137,6 +144,7 @@ struct IslandRuntime {
     on_power_action: Option<PowerActionCallback>,
     on_stop_recording: Option<StopRecordingCallback>,
     on_notif_action: Option<NotifActionCallback>,
+    on_sudo_submit: Option<SudoSubmitCallback>,
 }
 
 impl IslandRuntime {
@@ -149,6 +157,9 @@ impl IslandRuntime {
 pub struct DynamicIslandSurface {
     window: ApplicationWindow,
     area: DrawingArea,
+    sudo_box: GtkBox,
+    sudo_entry: PasswordEntry,
+    sudo_ok: Button,
     runtime: Rc<RefCell<IslandRuntime>>,
     ticking: Rc<Cell<bool>>,
     collect_timer_gen: Rc<Cell<u64>>,
@@ -176,7 +187,35 @@ impl DynamicIslandSurface {
         area.set_content_height(SURFACE_HEIGHT);
         area.set_hexpand(true);
         area.set_vexpand(true);
-        window.set_child(Some(&area));
+
+        install_island_sudo_css();
+        let sudo_box = GtkBox::new(Orientation::Horizontal, 8);
+        sudo_box.set_visible(false);
+        sudo_box.set_halign(Align::Center);
+        sudo_box.set_valign(Align::Start);
+        sudo_box.set_margin_top(64);
+        sudo_box.set_width_request(396);
+        sudo_box.add_css_class("island-sudo-row");
+
+        let sudo_entry = PasswordEntry::new();
+        sudo_entry.set_show_peek_icon(true);
+        sudo_entry.set_placeholder_text(Some("Enter sudo password…"));
+        sudo_entry.set_hexpand(true);
+        sudo_entry.add_css_class("island-sudo-entry");
+
+        let sudo_cancel = Button::with_label("Cancel");
+        sudo_cancel.add_css_class("island-sudo-cancel");
+        let sudo_ok = Button::with_label("Unlock");
+        sudo_ok.add_css_class("island-sudo-ok");
+
+        sudo_box.append(&sudo_entry);
+        sudo_box.append(&sudo_cancel);
+        sudo_box.append(&sudo_ok);
+
+        let overlay = Overlay::new();
+        overlay.set_child(Some(&area));
+        overlay.add_overlay(&sudo_box);
+        window.set_child(Some(&overlay));
 
         let anim_mode = config.borrow().animation_mode;
         let notch_cfg = config.borrow().notch.clone();
@@ -208,6 +247,7 @@ impl DynamicIslandSurface {
             on_power_action: None,
             on_stop_recording: None,
             on_notif_action: None,
+            on_sudo_submit: None,
         }));
 
         let rt_draw = runtime.clone();
@@ -241,12 +281,68 @@ impl DynamicIslandSurface {
         });
 
         let surface_handle = Self {
-            window,
+            window: window.clone(),
             area: area.clone(),
+            sudo_box: sudo_box.clone(),
+            sudo_entry: sudo_entry.clone(),
+            sudo_ok: sudo_ok.clone(),
             runtime: runtime.clone(),
             ticking: Rc::new(Cell::new(false)),
             collect_timer_gen: Rc::new(Cell::new(0)),
         };
+
+        // Wire Dynamic Island sudo password prompt controls (Enter / Unlock / Cancel / Escape).
+        {
+            let h_cancel = surface_handle.clone();
+            sudo_cancel.connect_clicked(move |_| h_cancel.close_sudo_prompt());
+
+            let submit_sudo: Rc<dyn Fn()> = {
+                let h_sub = surface_handle.clone();
+                Rc::new(move || {
+                    let pw = h_sub.sudo_entry.text().to_string();
+                    if pw.is_empty() {
+                        return;
+                    }
+                    h_sub.sudo_entry.set_text("");
+                    h_sub.sudo_entry.set_sensitive(false);
+                    h_sub.sudo_ok.set_sensitive(false);
+                    let cb = {
+                        let mut rt = h_sub.runtime.borrow_mut();
+                        if let Some(ref mut p) = rt.state.sudo_prompt {
+                            p.busy = true;
+                            p.error = None;
+                        }
+                        rt.on_sudo_submit.clone()
+                    };
+                    h_sub.area.queue_draw();
+                    if let Some(cb) = cb {
+                        cb(pw);
+                    }
+                })
+            };
+            {
+                let sub = submit_sudo.clone();
+                sudo_ok.connect_clicked(move |_| sub());
+            }
+            {
+                let sub = submit_sudo.clone();
+                sudo_entry.connect_activate(move |_| sub());
+            }
+
+            let key = EventControllerKey::new();
+            let h_esc = surface_handle.clone();
+            key.connect_key_pressed(move |_, keyval, _, _| {
+                if keyval == gdk::Key::Escape
+                    && h_esc.runtime.borrow().state.sudo_prompt.is_some()
+                {
+                    h_esc.close_sudo_prompt();
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            });
+            window.add_controller(key);
+        }
 
         // Interactive hover: smoothly expands details only while hovering the notch or cards,
         // with a seamless vertical hover bridge across card gaps so hover never flickers.
@@ -694,6 +790,68 @@ impl DynamicIslandSurface {
 
     pub fn on_cancel_timer(&self) {
         self.runtime.borrow_mut().state.cancel_timer();
+        self.wake();
+    }
+
+    /// Expands the Dynamic Island into a secure AMOLED sudo password prompt.
+    pub fn open_sudo_prompt(
+        &self,
+        title: String,
+        command_preview: String,
+        on_submit: impl Fn(String) + 'static,
+    ) {
+        {
+            let mut rt = self.runtime.borrow_mut();
+            rt.state.sudo_prompt = Some(SudoPromptState {
+                title,
+                command_preview,
+                error: None,
+                busy: false,
+            });
+            rt.state.power_menu_open = false;
+            rt.state.peek_open = false;
+            rt.state.peek_expanded = false;
+            rt.on_sudo_submit = Some(Rc::new(on_submit));
+        }
+        set_layer_keyboard_mode(&self.window, LayerKeyboardPolicy::ExclusiveWhenOpen);
+        self.sudo_entry.set_text("");
+        self.sudo_entry.set_sensitive(true);
+        self.sudo_ok.set_sensitive(true);
+        self.sudo_box.set_visible(true);
+        self.wake();
+        let entry = self.sudo_entry.clone();
+        glib::idle_add_local_once(move || {
+            entry.grab_focus();
+        });
+    }
+
+    /// Displays an authentication error, shakes the notch, and re-focuses the password field.
+    pub fn set_sudo_error(&self, msg: String) {
+        {
+            let mut rt = self.runtime.borrow_mut();
+            if let Some(ref mut p) = rt.state.sudo_prompt {
+                p.busy = false;
+                p.error = Some(msg);
+            }
+            rt.physics.trigger_charge_shake();
+        }
+        self.sudo_entry.set_text("");
+        self.sudo_entry.set_sensitive(true);
+        self.sudo_ok.set_sensitive(true);
+        self.sudo_entry.grab_focus();
+        self.wake();
+    }
+
+    /// Closes the sudo prompt cleanly and restores non-blocking keyboard mode.
+    pub fn close_sudo_prompt(&self) {
+        {
+            let mut rt = self.runtime.borrow_mut();
+            rt.state.sudo_prompt = None;
+            rt.on_sudo_submit = None;
+        }
+        self.sudo_entry.set_text("");
+        self.sudo_box.set_visible(false);
+        set_layer_keyboard_mode(&self.window, LayerKeyboardPolicy::None);
         self.wake();
     }
 
@@ -1217,7 +1375,10 @@ fn draw_notch_and_stack(
         let content_alpha = ((notch_h - 14.0) / 22.0).clamp(0.0, 1.0) * frame.notch_alpha;
         let slots = state.active_slot_count();
 
-        if state.power_menu_open {
+        if let Some(ref sudo) = state.sudo_prompt {
+            let accent = state.theme_accent_rgb.unwrap_or((0.40, 0.68, 1.0));
+            draw_sudo_prompt_content(cr, notch_x, 0.0, notch_w, notch_h, sudo, accent, content_alpha);
+        } else if state.power_menu_open {
             draw_power_menu_content(
                 cr,
                 notch_x,
@@ -5066,5 +5227,152 @@ fn open_notification_path(path_str: &str) {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_sudo_prompt_content(
+    cr: &cairo::Context,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    sudo: &SudoPromptState,
+    accent: (f64, f64, f64),
+    alpha: f64,
+) {
+    if alpha <= 0.02 || h < 80.0 {
+        return;
+    }
+    let pad_x = 20.0;
+    // Lock badge icon on top-left
+    let bx = x + pad_x;
+    let by = y + 16.0;
+    rounded_rect_path(cr, bx, by, 32.0, 32.0, 10.0);
+    cr.set_source_rgba(accent.0, accent.1, accent.2, 0.22 * alpha);
+    let _ = cr.fill();
+    draw_pango_label_centered_y(
+        cr,
+        "🔒",
+        bx,
+        by + 16.0,
+        32.0,
+        "Inter Bold 11",
+        pango::Alignment::Center,
+        (0.96, 0.97, 1.0, alpha),
+    );
+
+    let tx = bx + 42.0;
+    let tw = (w - pad_x * 2.0 - 42.0).max(80.0);
+    draw_pango_text(
+        cr,
+        &sudo.title,
+        tx,
+        y + 14.0,
+        tw,
+        "Inter SemiBold 10.5",
+        pango::Alignment::Left,
+        (0.97, 0.98, 1.0, alpha),
+    );
+    draw_pango_text(
+        cr,
+        &sudo.command_preview,
+        tx,
+        y + 34.0,
+        tw,
+        "JetBrains Mono 8.0",
+        pango::Alignment::Left,
+        (0.60, 0.63, 0.70, alpha),
+    );
+
+    // Status or error message cleanly below the GTK PasswordEntry row.
+    let footer_y = y + h - 26.0;
+    if sudo.busy {
+        draw_pango_text(
+            cr,
+            "Authenticating & running command…",
+            x + pad_x,
+            footer_y,
+            w - pad_x * 2.0,
+            "Inter Medium 8.4",
+            pango::Alignment::Center,
+            (accent.0, accent.1, accent.2, 0.95 * alpha),
+        );
+    } else if let Some(ref err) = sudo.error {
+        draw_pango_text(
+            cr,
+            err,
+            x + pad_x,
+            footer_y,
+            w - pad_x * 2.0,
+            "Inter SemiBold 8.4",
+            pango::Alignment::Center,
+            (1.0, 0.36, 0.34, 0.96 * alpha),
+        );
+    } else {
+        draw_pango_text(
+            cr,
+            "Press Enter to authorize · Esc to cancel",
+            x + pad_x,
+            footer_y,
+            w - pad_x * 2.0,
+            "Inter Medium 8.0",
+            pango::Alignment::Center,
+            (0.52, 0.54, 0.60, alpha),
+        );
+    }
+}
+
+fn install_island_sudo_css() {
+    let provider = CssProvider::new();
+    provider.load_from_data(
+        "
+        .island-sudo-entry {
+            background: rgba(255, 255, 255, 0.08);
+            color: #f5f5f7;
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            border-radius: 11px;
+            padding: 4px 10px;
+            min-height: 32px;
+            font-size: 13px;
+        }
+        .island-sudo-entry:focus-within {
+            border-color: rgba(102, 173, 255, 0.78);
+            background: rgba(255, 255, 255, 0.11);
+        }
+        .island-sudo-cancel {
+            background: rgba(255, 255, 255, 0.08);
+            color: rgba(240, 242, 248, 0.88);
+            border: none;
+            border-radius: 11px;
+            padding: 4px 12px;
+            min-height: 32px;
+            font-size: 12px;
+            font-weight: 600;
+        }
+        .island-sudo-cancel:hover {
+            background: rgba(255, 255, 255, 0.16);
+        }
+        .island-sudo-ok {
+            background: rgba(102, 173, 255, 0.28);
+            color: #ffffff;
+            border: 1px solid rgba(102, 173, 255, 0.55);
+            border-radius: 11px;
+            padding: 4px 13px;
+            min-height: 32px;
+            font-size: 12px;
+            font-weight: 600;
+        }
+        .island-sudo-ok:hover {
+            background: rgba(102, 173, 255, 0.42);
+        }
+        ",
+    );
+    if let Some(display) = gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
     }
 }

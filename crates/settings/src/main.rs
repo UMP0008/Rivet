@@ -240,6 +240,8 @@ fn build_ui(app: &Application) {
         "Custom accent active"
     }));
     status_lbl.set_halign(Align::Start);
+    status_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    status_lbl.set_max_width_chars(28);
     status_lbl.add_css_class("sidebar-footer-status");
 
     let ctx = AppCtx {
@@ -4273,6 +4275,7 @@ fn build_default_apps_page(ctx: &AppCtx) -> GtkBox {
                 let row = setting_row(&app.name, &meta);
                 let btn = Button::with_label("Uninstall");
                 btn.add_css_class("action-btn");
+                btn.set_width_request(96);
                 let armed = Rc::new(std::cell::Cell::new(false));
                 let pkg_name = app.pkg.clone();
                 let ctx_u = ctx_r.clone();
@@ -4287,44 +4290,52 @@ fn build_default_apps_page(ctx: &AppCtx) -> GtkBox {
                         return;
                     }
                     b.set_sensitive(false);
-                    b.set_label("Removing…");
-                    let pkg = pkg_name.clone();
-                    let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
-                    std::thread::spawn(move || {
-                        let _ = tx.send(hypr::uninstall_package(&pkg));
-                    });
-                    let b_c = b.clone();
-                    let ctx_c = ctx_u.clone();
-                    let cache_c = cache_u.clone();
-                    let row_c = row_u.clone();
-                    let count_c = count_u.clone();
-                    let pkg_c = pkg_name.clone();
-                    let armed_c = armed.clone();
-                    glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
-                        match rx.try_recv() {
-                            Ok(Ok(msg)) => {
-                                cache_c.borrow_mut().retain(|a| a.pkg != pkg_c);
-                                row_c.set_visible(false);
-                                count_c.set_text(&format!("{} apps", cache_c.borrow().len()));
-                                ctx_c.set_status(&msg);
-                                glib::ControlFlow::Break
-                            }
-                            Ok(Err(err)) => {
-                                armed_c.set(false);
-                                b_c.remove_css_class("danger-btn");
-                                b_c.set_label("Uninstall");
-                                b_c.set_sensitive(true);
-                                ctx_c.set_status(&err);
-                                glib::ControlFlow::Break
-                            }
-                            Err(std::sync::mpsc::TryRecvError::Empty) => {
-                                glib::ControlFlow::Continue
-                            }
-                            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                                glib::ControlFlow::Break
-                            }
+                    b.set_label("Auth…");
+                    match hypr::uninstall_package(&pkg_name) {
+                        Ok(msg) => {
+                            ctx_u.set_status(&msg);
+                            let b_c = b.clone();
+                            let ctx_c = ctx_u.clone();
+                            let cache_c = cache_u.clone();
+                            let row_c = row_u.clone();
+                            let count_c = count_u.clone();
+                            let pkg_c = pkg_name.clone();
+                            let armed_c = armed.clone();
+                            let ticks = Rc::new(std::cell::Cell::new(0u32));
+                            glib::timeout_add_local(
+                                std::time::Duration::from_millis(700),
+                                move || {
+                                    let t = ticks.get() + 1;
+                                    ticks.set(t);
+                                    if !hypr::is_package_installed(&pkg_c) {
+                                        cache_c.borrow_mut().retain(|a| a.pkg != pkg_c);
+                                        row_c.set_visible(false);
+                                        count_c.set_text(&format!(
+                                            "{} apps",
+                                            cache_c.borrow().len()
+                                        ));
+                                        ctx_c.set_status(&format!("Uninstalled {pkg_c}"));
+                                        glib::ControlFlow::Break
+                                    } else if t >= 65 {
+                                        armed_c.set(false);
+                                        b_c.remove_css_class("danger-btn");
+                                        b_c.set_label("Uninstall");
+                                        b_c.set_sensitive(true);
+                                        glib::ControlFlow::Break
+                                    } else {
+                                        glib::ControlFlow::Continue
+                                    }
+                                },
+                            );
                         }
-                    });
+                        Err(err) => {
+                            armed.set(false);
+                            b.remove_css_class("danger-btn");
+                            b.set_label("Uninstall");
+                            b.set_sensitive(true);
+                            ctx_u.set_status(&err);
+                        }
+                    }
                 });
                 row.append(&btn);
                 apps_card_r.append(&row);

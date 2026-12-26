@@ -1391,7 +1391,17 @@ pub fn list_installed_gui_apps() -> Vec<InstalledAppPkg> {
     result
 }
 
-/// Uninstalls an Arch package using PolicyKit (`pkexec pacman -R --noconfirm <pkg>`).
+/// Returns `true` if the given Arch package is currently installed.
+pub fn is_package_installed(pkg: &str) -> bool {
+    Command::new("pacman")
+        .args(["-Q", pkg.trim()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Triggers the Dynamic Island AMOLED sudo password prompt to uninstall an Arch package.
 pub fn uninstall_package(pkg: &str) -> Result<String, String> {
     let clean = pkg.trim();
     if clean.is_empty()
@@ -1400,22 +1410,21 @@ pub fn uninstall_package(pkg: &str) -> Result<String, String> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '+' | '@'))
     {
-        return Err("Refused to uninstall protected or invalid package".into());
+        return Err("Protected or invalid package".into());
     }
-    let out = Command::new("pkexec")
-        .args(["pacman", "-R", "--noconfirm", clean])
+    let rivetctl = std::env::var_os("HOME")
+        .map(|h| PathBuf::from(h).join(".local/bin/rivetctl"))
+        .filter(|p| p.exists())
+        .unwrap_or_else(|| PathBuf::from("rivetctl"));
+    let title = format!("Uninstall {clean}");
+    let out = Command::new(rivetctl)
+        .args(["sudo", &title, "pacman", "-R", "--noconfirm", clean])
         .output()
-        .map_err(|e| format!("Failed to launch pkexec: {e}"))?;
+        .map_err(|e| format!("Failed to reach Dynamic Island: {e}"))?;
     if out.status.success() {
-        Ok(format!("Uninstalled {clean}"))
+        Ok(format!("Authenticate in Dynamic Island to remove {clean}"))
     } else {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        if stderr.is_empty() {
-            Err("Uninstall cancelled or failed".into())
-        } else {
-            let short = stderr.lines().last().unwrap_or(&stderr);
-            Err(short.to_string())
-        }
+        Err("Could not open Dynamic Island prompt".into())
     }
 }
 

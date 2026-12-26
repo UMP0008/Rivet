@@ -144,6 +144,11 @@ pub fn parse_cli_args(args: &[&str]) -> Result<IpcRequest, String> {
             secs: parse_duration_secs(dur)?,
             label: rest.join(" "),
         }),
+        ["sudo", title, program, rest @ ..] => Ok(IpcRequest::SudoExec {
+            title: (*title).into(),
+            program: (*program).into(),
+            args: rest.iter().map(|s| (*s).into()).collect(),
+        }),
         _ => Err(
             "usage: rivetctl <ping|status|close-all|reload|lock|timer <dur> [label]|timer cancel|wallpaper set <path>|toggle <region>|open <region>|close <region>|notify <summary> [body]|island <charge <pct>|workspace <id> [name]|media <title> <artist>|clear>>"
                 .into(),
@@ -182,6 +187,7 @@ async fn send_with_autostart(path: &Path, req: &IpcRequest) -> Result<IpcRespons
             | IpcRequest::IslandCharge { .. }
             | IpcRequest::IslandMedia { .. }
             | IpcRequest::StartTimer { .. }
+            | IpcRequest::SudoExec { .. }
     ) {
         spawn_shell_detached().map_err(|err| format!("failed to launch rivet-shell: {err}"))?;
         for _ in 0..16 {

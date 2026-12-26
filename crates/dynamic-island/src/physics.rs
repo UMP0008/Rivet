@@ -678,6 +678,9 @@ pub fn integrated_osd_width(kind: OsdKind) -> f64 {
 }
 
 fn target_notch_size(state: &IslandState) -> (f64, f64) {
+    if state.sudo_prompt.is_some() {
+        return (436.0, 148.0);
+    }
     if state.power_menu_open {
         return (412.0, 86.0);
     }

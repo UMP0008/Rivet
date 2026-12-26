@@ -218,6 +218,23 @@ pub fn configure_layer_window(
     }
 }
 
+/// Dynamically updates a layer-shell window's keyboard interactivity (e.g. Dynamic Island sudo prompt).
+pub fn set_layer_keyboard_mode(window: &ApplicationWindow, policy: LayerKeyboardPolicy) {
+    #[cfg(feature = "layer-shell")]
+    {
+        use gtk4_layer_shell::{KeyboardMode, LayerShell};
+        if gtk4_layer_shell::is_supported() {
+            window.set_keyboard_mode(match policy {
+                LayerKeyboardPolicy::None => KeyboardMode::None,
+                LayerKeyboardPolicy::OnDemand => KeyboardMode::OnDemand,
+                LayerKeyboardPolicy::ExclusiveWhenOpen => KeyboardMode::Exclusive,
+            });
+        }
+    }
+    #[cfg(not(feature = "layer-shell"))]
+    let _ = (window, policy);
+}
+
 pub fn set_target_monitor(window: &ApplicationWindow, monitor: Option<&gtk::gdk::Monitor>) {
     #[cfg(feature = "layer-shell")]
     {

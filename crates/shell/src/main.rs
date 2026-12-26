@@ -365,6 +365,123 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 shell.dynamic_island.on_cancel_timer();
                 IpcResponse::Ok
             }
+            IpcRequest::SudoExec {
+                title,
+                program,
+                args,
+            } => {
+                if program.trim().is_empty() {
+                    return IpcResponse::Error {
+                        message: "empty program".into(),
+                    };
+                }
+                let cmd_preview = if args.is_empty() {
+                    format!("sudo {program}")
+                } else {
+                    format!("sudo {program} {}", args.join(" "))
+                };
+                let title_done = title.clone();
+                let prog_exec = program.clone();
+                let args_exec = args.clone();
+                shell
+                    .dynamic_island
+                    .open_sudo_prompt(title, cmd_preview, move |password| {
+                        let title_c = title_done.clone();
+                        let prog_c = prog_exec.clone();
+                        let args_c = args_exec.clone();
+                        std::thread::spawn(move || {
+                            use std::io::Write;
+                            use std::process::{Command, Stdio};
+
+                            let spawn_res = Command::new("sudo")
+                                .arg("-S")
+                                .arg("-p")
+                                .arg("")
+                                .arg("--")
+                                .arg(&prog_c)
+                                .args(&args_c)
+                                .stdin(Stdio::piped())
+                                .stdout(Stdio::piped())
+                                .stderr(Stdio::piped())
+                                .spawn();
+                            let Ok(mut child) = spawn_res else {
+                                glib::MainContext::default().invoke(move || {
+                                    with_island(|island| {
+                                        island.set_sudo_error("Failed to launch sudo".into());
+                                    });
+                                });
+                                return;
+                            };
+                            if let Some(mut stdin) = child.stdin.take() {
+                                let _ = stdin.write_all(password.as_bytes());
+                                let _ = stdin.write_all(b"\n");
+                                let _ = stdin.flush();
+                            }
+                            drop(password);
+
+                            let out = child.wait_with_output();
+                            match out {
+                                Ok(o) if o.status.success() => {
+                                    glib::MainContext::default().invoke(move || {
+                                        with_island(|island| {
+                                            island.close_sudo_prompt();
+                                            island.on_notification(
+                                                "Rivet".into(),
+                                                "system-software-install".into(),
+                                                title_c,
+                                                "Completed successfully".into(),
+                                            );
+                                        });
+                                    });
+                                }
+                                Ok(o) => {
+                                    let stderr =
+                                        String::from_utf8_lossy(&o.stderr).trim().to_string();
+                                    let low = stderr.to_ascii_lowercase();
+                                    let wrong_pw = low.contains("incorrect password")
+                                        || low.contains("sorry, try again")
+                                        || low.contains("authentication failure")
+                                        || low.contains("no password was provided");
+                                    if wrong_pw {
+                                        glib::MainContext::default().invoke(move || {
+                                            with_island(|island| {
+                                                island.set_sudo_error(
+                                                    "Incorrect password · try again".into(),
+                                                );
+                                            });
+                                        });
+                                    } else {
+                                        let short = stderr
+                                            .lines()
+                                            .last()
+                                            .unwrap_or("Command failed")
+                                            .to_string();
+                                        glib::MainContext::default().invoke(move || {
+                                            with_island(|island| {
+                                                island.close_sudo_prompt();
+                                                island.on_notification(
+                                                    "Rivet".into(),
+                                                    "dialog-error".into(),
+                                                    format!("{title_c} failed"),
+                                                    short,
+                                                );
+                                            });
+                                        });
+                                    }
+                                }
+                                Err(e) => {
+                                    let msg = format!("sudo error: {e}");
+                                    glib::MainContext::default().invoke(move || {
+                                        with_island(|island| {
+                                            island.set_sudo_error(msg);
+                                        });
+                                    });
+                                }
+                            }
+                        });
+                    });
+                IpcResponse::Ok
+            }
             IpcRequest::LockScreen => {
                 shell.app_finder.close();
                 shell.dock.close();

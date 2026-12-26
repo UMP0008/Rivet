@@ -298,6 +298,14 @@ pub struct CollectedNotification {
     pub expires_at_ms: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SudoPromptState {
+    pub title: String,
+    pub command_preview: String,
+    pub error: Option<String>,
+    pub busy: bool,
+}
+
 /// Compositional notch state: every live activity (media, workspace, charging, OSD,
 /// collected dots, active notifications) coexists independently and integrates smoothly
 /// into the same unified AMOLED notch instead of overwriting one another.
@@ -308,6 +316,7 @@ pub struct IslandState {
     pub charging: Option<ChargingSlot>,
     pub osd: Option<OsdSlot>,
     pub recording: Option<RecordingSlot>,
+    pub sudo_prompt: Option<SudoPromptState>,
     pub timer: Option<TimerSlot>,
     pub notifications: Vec<NotificationToast>,
     pub collected_notifications: Vec<CollectedNotification>,
@@ -421,7 +430,8 @@ impl IslandState {
     }
 
     pub fn is_active(&self) -> bool {
-        self.power_menu_open
+        self.sudo_prompt.is_some()
+            || self.power_menu_open
             || self.has_main_activity()
             || !self.notifications.is_empty()
             || !self.collected_notifications.is_empty()
