@@ -1,6 +1,7 @@
 mod hypr;
 
 use gtk::gdk;
+use gtk::glib;
 use gtk::prelude::*;
 use gtk::{
     Align, Application, ApplicationWindow, Box as GtkBox, Button, ColorButton, CssProvider,
@@ -11,7 +12,7 @@ use gtk::{
 use rivet_core::config::{AnimationMode, RivetConfig, parse_hex_rgb};
 use rivet_core::state::{ClockStyle, ThemeState};
 use rivet_desktop_widgets::model::{DesktopWidgetKind, DesktopWidgetsLayout, WidgetAlign};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
@@ -316,7 +317,7 @@ fn build_ui(app: &Application) {
                 "datetime" => build_datetime_page(&ctx_p),
                 "apps" => build_default_apps_page(&ctx_p),
                 "storage" => build_storage_account_page(&ctx_p),
-                "shortcuts" => build_shortcuts_page(),
+                "shortcuts" => build_shortcuts_page(&ctx_p),
                 "system" => build_system_page(&ctx_p),
                 _ => return,
             };
@@ -4134,41 +4135,485 @@ fn build_storage_account_page(_ctx: &AppCtx) -> GtkBox {
     page
 }
 
-// ── PAGE 9: SHORTCUTS ─────────────────────────────────────────────────────
-fn build_shortcuts_page() -> GtkBox {
+type RebuildSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+
+// ── PAGE 9: SHORTCUTS & KEYBINDS ──────────────────────────────────────────
+fn gdk_mods_to_hypr(state: gtk::gdk::ModifierType) -> Vec<String> {
+    let mut mods = Vec::new();
+    if state.contains(gtk::gdk::ModifierType::SUPER_MASK)
+        || state.contains(gtk::gdk::ModifierType::META_MASK)
+    {
+        mods.push("SUPER".into());
+    }
+    if state.contains(gtk::gdk::ModifierType::CONTROL_MASK) {
+        mods.push("CTRL".into());
+    }
+    if state.contains(gtk::gdk::ModifierType::ALT_MASK) {
+        mods.push("ALT".into());
+    }
+    if state.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
+        mods.push("SHIFT".into());
+    }
+    mods
+}
+
+fn is_modifier_only_key(key: gtk::gdk::Key) -> bool {
+    matches!(
+        key,
+        gtk::gdk::Key::Shift_L
+            | gtk::gdk::Key::Shift_R
+            | gtk::gdk::Key::Control_L
+            | gtk::gdk::Key::Control_R
+            | gtk::gdk::Key::Alt_L
+            | gtk::gdk::Key::Alt_R
+            | gtk::gdk::Key::Super_L
+            | gtk::gdk::Key::Super_R
+            | gtk::gdk::Key::Meta_L
+            | gtk::gdk::Key::Meta_R
+            | gtk::gdk::Key::ISO_Level3_Shift
+            | gtk::gdk::Key::Caps_Lock
+    )
+}
+
+fn gdk_key_to_hypr(key: gtk::gdk::Key) -> Option<String> {
+    if is_modifier_only_key(key) {
+        return None;
+    }
+    let name = key.name()?;
+    let s = name.as_str();
+    if s.len() == 1 {
+        Some(s.to_ascii_uppercase())
+    } else {
+        Some(s.to_string())
+    }
+}
+
+fn build_shortcuts_page(ctx: &AppCtx) -> GtkBox {
+    use rivet_core::keybinds::{KeybindCategory, KeybindEntry, KeybindsConfig};
+
     let page = page_shell(
-        "Shortcuts",
-        "Keyboard bindings and multi-finger trackpad and touch gestures.",
+        "Shortcuts & Keybinds",
+        "Click any keybind pill to record a new combo, toggle bindings on/off, or add custom commands. Changes sync live to Hyprland.",
     );
 
-    let g1 = group_box();
-    let items = [
-        ("Super (tap)", "Toggle Application Finder"),
-        ("Super + Tab", "Toggle Workspace Overview"),
-        ("Super + Alt + W", "Toggle Wallpaper Switcher"),
-        ("Super + Alt + C", "Toggle System Controls"),
-        ("Super + L", "Lock Screen"),
-        ("Super + H", "Minimize Active Window"),
-        ("Super + F / Shift + F", "Maximize / Fullscreen"),
-        ("Super + Alt + G", "Toggle Stacked Window Group"),
-        ("Alt + Tab", "Cycle Windows on Workspace"),
+    let kb_cfg = Rc::new(RefCell::new(KeybindsConfig::load()));
+    let filter_text = Rc::new(RefCell::new(String::new()));
+    let recording_id: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+
+    // Top search + action bar
+    let top_bar = GtkBox::new(Orientation::Horizontal, 8);
+    top_bar.set_margin_bottom(8);
+    let search = Entry::new();
+    search.set_placeholder_text(Some("Filter shortcuts or commands…"));
+    search.set_hexpand(true);
+    let sync_btn = Button::with_label("Sync Hyprland");
+    sync_btn.add_css_class("action-btn");
+    let reset_btn = Button::with_label("Reset Defaults");
+    reset_btn.add_css_class("action-btn");
+    top_bar.append(&search);
+    top_bar.append(&sync_btn);
+    top_bar.append(&reset_btn);
+    page.append(&top_bar);
+
+    let list_host = GtkBox::new(Orientation::Vertical, 0);
+    page.append(&list_host);
+
+    // Use a stable recursive rebuild closure so inner row buttons can re-render cleanly.
+    let rebuild_slot: RebuildSlot = Rc::new(RefCell::new(None));
+    {
+        let host = list_host.clone();
+        let kb_c = kb_cfg.clone();
+        let filt_c = filter_text.clone();
+        let rec_c = recording_id.clone();
+        let ctx_c = ctx.clone();
+        let slot_c = rebuild_slot.clone();
+        let cb: Rc<dyn Fn()> = Rc::new(move || {
+            populate_keybinds_ui(&host, &kb_c, &filt_c, &rec_c, &ctx_c, &slot_c);
+        });
+        *rebuild_slot.borrow_mut() = Some(cb.clone());
+        cb();
+    }
+
+    // Live search filtering
+    {
+        let filt_c = filter_text.clone();
+        let slot_c = rebuild_slot.clone();
+        search.connect_changed(move |e| {
+            *filt_c.borrow_mut() = e.text().to_string();
+            if let Some(ref f) = *slot_c.borrow() {
+                f();
+            }
+        });
+    }
+
+    // Sync button
+    {
+        let kb_c = kb_cfg.clone();
+        let ctx_c = ctx.clone();
+        sync_btn.connect_clicked(move |_| {
+            match hypr::sync_rivet_keybinds(&kb_c.borrow()) {
+                Ok(msg) => ctx_c.set_status(&msg),
+                Err(err) => ctx_c.set_status(&err),
+            }
+        });
+    }
+
+    // Reset Defaults button
+    {
+        let kb_c = kb_cfg.clone();
+        let rec_c = recording_id.clone();
+        let ctx_c = ctx.clone();
+        let slot_c = rebuild_slot.clone();
+        reset_btn.connect_clicked(move |_| {
+            *rec_c.borrow_mut() = None;
+            let def = KeybindsConfig::default();
+            *kb_c.borrow_mut() = def;
+            match hypr::sync_rivet_keybinds(&kb_c.borrow()) {
+                Ok(_) => ctx_c.set_status("Keybinds reset to defaults"),
+                Err(err) => ctx_c.set_status(&err),
+            }
+            if let Some(ref f) = *slot_c.borrow() {
+                f();
+            }
+        });
+    }
+
+    // ── Add Custom Shortcut Card ──
+    page.append(&section_title("Add Custom Shortcut"));
+    let add_card = group_box();
+    let add_row1 = GtkBox::new(Orientation::Horizontal, 8);
+    add_row1.set_margin_top(10);
+    add_row1.set_margin_bottom(6);
+    add_row1.set_margin_start(14);
+    add_row1.set_margin_end(14);
+
+    let name_entry = Entry::new();
+    name_entry.set_placeholder_text(Some("Label (e.g. Open Terminal)"));
+    name_entry.set_hexpand(true);
+    let cmd_entry = Entry::new();
+    cmd_entry.set_placeholder_text(Some("Command (e.g. kitty)"));
+    cmd_entry.set_hexpand(true);
+    add_row1.append(&name_entry);
+    add_row1.append(&cmd_entry);
+    add_card.append(&add_row1);
+
+    let add_row2 = GtkBox::new(Orientation::Horizontal, 8);
+    add_row2.set_margin_top(2);
+    add_row2.set_margin_bottom(12);
+    add_row2.set_margin_start(14);
+    add_row2.set_margin_end(14);
+
+    let new_mods: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(vec!["SUPER".into()]));
+    let new_key: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
+    let new_recording = Rc::new(Cell::new(false));
+
+    let rec_new_btn = Button::with_label("Record Key Combo…");
+    rec_new_btn.add_css_class("action-btn");
+    rec_new_btn.set_hexpand(true);
+
+    let add_btn = Button::with_label("Add Shortcut");
+    add_btn.add_css_class("action-btn");
+
+    {
+        let rec_flag = new_recording.clone();
+        let btn_c = rec_new_btn.clone();
+        rec_new_btn.connect_clicked(move |_| {
+            let next = !rec_flag.get();
+            rec_flag.set(next);
+            if next {
+                btn_c.set_label("Press key combo… (Esc to cancel)");
+                btn_c.grab_focus();
+            } else {
+                btn_c.set_label("Record Key Combo…");
+            }
+        });
+
+        let key_ctrl = gtk::EventControllerKey::new();
+        let rec_flag2 = new_recording.clone();
+        let nm = new_mods.clone();
+        let nk = new_key.clone();
+        let btn_c2 = rec_new_btn.clone();
+        key_ctrl.connect_key_pressed(move |_, key, _, state| {
+            if !rec_flag2.get() {
+                return glib::Propagation::Proceed;
+            }
+            if key == gtk::gdk::Key::Escape {
+                rec_flag2.set(false);
+                btn_c2.set_label("Record Key Combo…");
+                return glib::Propagation::Stop;
+            }
+            if let Some(kname) = gdk_key_to_hypr(key) {
+                let mods = gdk_mods_to_hypr(state);
+                let preview = KeybindEntry {
+                    mods: mods.clone(),
+                    key: kname.clone(),
+                    ..Default::default()
+                }
+                .display_combo();
+                *nm.borrow_mut() = mods;
+                *nk.borrow_mut() = kname;
+                rec_flag2.set(false);
+                btn_c2.set_label(&preview);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Stop
+        });
+        rec_new_btn.add_controller(key_ctrl);
+    }
+
+    {
+        let kb_c = kb_cfg.clone();
+        let ne = name_entry.clone();
+        let ce = cmd_entry.clone();
+        let nm = new_mods.clone();
+        let nk = new_key.clone();
+        let rb = rec_new_btn.clone();
+        let ctx_c = ctx.clone();
+        let slot_c = rebuild_slot.clone();
+        add_btn.connect_clicked(move |_| {
+            let label = ne.text().trim().to_string();
+            let command = ce.text().trim().to_string();
+            let key = nk.borrow().trim().to_string();
+            if label.is_empty() || command.is_empty() || key.is_empty() {
+                ctx_c.set_status("Enter a label, command, and record a key combo first");
+                return;
+            }
+            let id = format!(
+                "custom-{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0)
+            );
+            kb_c.borrow_mut().binds.push(KeybindEntry {
+                id,
+                label: label.clone(),
+                category: KeybindCategory::Custom,
+                mods: nm.borrow().clone(),
+                key,
+                command,
+                enabled: true,
+                release: false,
+            });
+            ne.set_text("");
+            ce.set_text("");
+            nk.borrow_mut().clear();
+            rb.set_label("Record Key Combo…");
+            match hypr::sync_rivet_keybinds(&kb_c.borrow()) {
+                Ok(_) => ctx_c.set_status(&format!("Added shortcut: {label}")),
+                Err(err) => ctx_c.set_status(&err),
+            }
+            if let Some(ref f) = *slot_c.borrow() {
+                f();
+            }
+        });
+    }
+
+    add_row2.append(&rec_new_btn);
+    add_row2.append(&add_btn);
+    add_card.append(&add_row2);
+    page.append(&add_card);
+
+    // ── Trackpad & Touch Gestures Reference ──
+    page.append(&section_title("Trackpad & Touch Gestures"));
+    let g_gest = group_box();
+    let gestures = [
         ("2-Finger Swipe Right", "Go Back"),
         ("3-Finger Swipe Up / Down", "Overview / Minimize"),
         ("3-Finger Swipe Left / Right", "Switch Workspace"),
-        ("4-Finger Swipe Up / Down", "App Finder / Controls"),
+        ("4-Finger Swipe Up / Down", "App Finder / System Controls"),
     ];
-    for (i, (k, desc)) in items.iter().enumerate() {
+    for (i, (k, desc)) in gestures.iter().enumerate() {
         let r = setting_row(desc, "");
         let badge = Label::new(Some(k));
         badge.add_css_class("kbd-text");
         r.append(&badge);
-        g1.append(&r);
-        if i + 1 < items.len() {
-            g1.append(&row_sep());
+        g_gest.append(&r);
+        if i + 1 < gestures.len() {
+            g_gest.append(&row_sep());
         }
     }
-    page.append(&g1);
+    page.append(&g_gest);
+
     page
+}
+
+fn populate_keybinds_ui(
+    host: &GtkBox,
+    kb_cfg: &Rc<RefCell<rivet_core::keybinds::KeybindsConfig>>,
+    filter_text: &Rc<RefCell<String>>,
+    recording_id: &Rc<RefCell<Option<String>>>,
+    ctx: &AppCtx,
+    rebuild_slot: &RebuildSlot,
+) {
+    use rivet_core::keybinds::KeybindCategory;
+
+    while let Some(child) = host.first_child() {
+        host.remove(&child);
+    }
+
+    let query = filter_text.borrow().trim().to_ascii_lowercase();
+    let cfg_snap = kb_cfg.borrow().clone();
+    let conflicts = cfg_snap.find_conflicts();
+    let active_rec = recording_id.borrow().clone();
+
+    for cat in [
+        KeybindCategory::RivetShell,
+        KeybindCategory::Capture,
+        KeybindCategory::Custom,
+    ] {
+        let items: Vec<_> = cfg_snap
+            .binds
+            .iter()
+            .filter(|b| b.category == cat)
+            .filter(|b| {
+                query.is_empty()
+                    || b.label.to_ascii_lowercase().contains(&query)
+                    || b.command.to_ascii_lowercase().contains(&query)
+                    || b.display_combo().to_ascii_lowercase().contains(&query)
+            })
+            .collect();
+        if items.is_empty() {
+            continue;
+        }
+
+        host.append(&section_title(cat.title()));
+        let g = group_box();
+
+        for (i, bind) in items.iter().enumerate() {
+            let sub = if let Some(other) = conflicts.get(&bind.id) {
+                format!("Conflict with \"{other}\" · {}", bind.command)
+            } else {
+                bind.command.clone()
+            };
+            let r = setting_row(&bind.label, &sub);
+
+            let is_rec = active_rec.as_deref() == Some(bind.id.as_str());
+            let btn_label = if is_rec {
+                "Press keys… (Esc)".to_string()
+            } else {
+                bind.display_combo()
+            };
+            let kbd_btn = Button::with_label(&btn_label);
+            kbd_btn.add_css_class("action-btn");
+            if is_rec {
+                kbd_btn.add_css_class("active");
+            }
+
+            {
+                let id_c = bind.id.clone();
+                let rec_c = recording_id.clone();
+                let slot_c = rebuild_slot.clone();
+                kbd_btn.connect_clicked(move |_| {
+                    let mut rmut = rec_c.borrow_mut();
+                    if rmut.as_deref() == Some(id_c.as_str()) {
+                        *rmut = None;
+                    } else {
+                        *rmut = Some(id_c.clone());
+                    }
+                    drop(rmut);
+                    if let Some(ref f) = *slot_c.borrow() {
+                        f();
+                    }
+                });
+            }
+
+            if is_rec {
+                let key_ctrl = gtk::EventControllerKey::new();
+                let id_c = bind.id.clone();
+                let kb_c = kb_cfg.clone();
+                let rec_c = recording_id.clone();
+                let ctx_c = ctx.clone();
+                let slot_c = rebuild_slot.clone();
+                key_ctrl.connect_key_pressed(move |_, key, _, state| {
+                    if key == gtk::gdk::Key::Escape {
+                        *rec_c.borrow_mut() = None;
+                        if let Some(ref f) = *slot_c.borrow() {
+                            f();
+                        }
+                        return glib::Propagation::Stop;
+                    }
+                    if let Some(kname) = gdk_key_to_hypr(key) {
+                        let mods = gdk_mods_to_hypr(state);
+                        if let Some(entry) =
+                            kb_c.borrow_mut().binds.iter_mut().find(|b| b.id == id_c)
+                        {
+                            entry.mods = mods;
+                            entry.key = kname;
+                            entry.release = false;
+                        }
+                        *rec_c.borrow_mut() = None;
+                        match hypr::sync_rivet_keybinds(&kb_c.borrow()) {
+                            Ok(msg) => ctx_c.set_status(&msg),
+                            Err(err) => ctx_c.set_status(&err),
+                        }
+                        if let Some(ref f) = *slot_c.borrow() {
+                            f();
+                        }
+                        return glib::Propagation::Stop;
+                    }
+                    glib::Propagation::Stop
+                });
+                kbd_btn.add_controller(key_ctrl);
+                let focus_btn = kbd_btn.clone();
+                glib::idle_add_local_once(move || {
+                    focus_btn.grab_focus();
+                });
+            }
+
+            let sw = Switch::new();
+            sw.set_active(bind.enabled);
+            sw.set_valign(Align::Center);
+            {
+                let id_c = bind.id.clone();
+                let kb_c = kb_cfg.clone();
+                let ctx_c = ctx.clone();
+                let slot_c = rebuild_slot.clone();
+                sw.connect_state_set(move |_, active| {
+                    if let Some(entry) = kb_c.borrow_mut().binds.iter_mut().find(|b| b.id == id_c) {
+                        entry.enabled = active;
+                    }
+                    match hypr::sync_rivet_keybinds(&kb_c.borrow()) {
+                        Ok(msg) => ctx_c.set_status(&msg),
+                        Err(err) => ctx_c.set_status(&err),
+                    }
+                    if let Some(ref f) = *slot_c.borrow() {
+                        f();
+                    }
+                    glib::Propagation::Proceed
+                });
+            }
+
+            r.append(&kbd_btn);
+            r.append(&sw);
+
+            if bind.category == KeybindCategory::Custom {
+                let del_btn = Button::with_label("×");
+                del_btn.add_css_class("action-btn");
+                let id_c = bind.id.clone();
+                let kb_c = kb_cfg.clone();
+                let ctx_c = ctx.clone();
+                let slot_c = rebuild_slot.clone();
+                del_btn.connect_clicked(move |_| {
+                    kb_c.borrow_mut().binds.retain(|b| b.id != id_c);
+                    match hypr::sync_rivet_keybinds(&kb_c.borrow()) {
+                        Ok(_) => ctx_c.set_status("Removed custom shortcut"),
+                        Err(err) => ctx_c.set_status(&err),
+                    }
+                    if let Some(ref f) = *slot_c.borrow() {
+                        f();
+                    }
+                });
+                r.append(&del_btn);
+            }
+
+            g.append(&r);
+            if i + 1 < items.len() {
+                g.append(&row_sep());
+            }
+        }
+        host.append(&g);
+    }
 }
 
 // ── PAGE 10: ABOUT & RESET ────────────────────────────────────────────────

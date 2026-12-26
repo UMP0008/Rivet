@@ -1143,6 +1143,64 @@ pub fn read_system_info() -> SystemInfo {
     }
 }
 
+/// Persists Rivet keybinds to `~/.config/rivet/keybinds.toml`, generates both
+/// `~/.config/hypr/rivet-keybinds.lua` and `~/.config/hypr/rivet-keybinds.conf`,
+/// wires the include into `hyprland.lua` or `hyprland.conf`, and reloads Hyprland live.
+pub fn sync_rivet_keybinds(cfg: &rivet_core::keybinds::KeybindsConfig) -> Result<String, String> {
+    cfg.save()?;
+
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| "HOME not set".to_string())?;
+    let hypr_dir = home.join(".config").join("hypr");
+    let _ = fs::create_dir_all(&hypr_dir);
+
+    let lua_out = hypr_dir.join("rivet-keybinds.lua");
+    let conf_out = hypr_dir.join("rivet-keybinds.conf");
+    fs::write(&lua_out, cfg.render_hyprland_lua())
+        .map_err(|e| format!("Failed writing rivet-keybinds.lua: {e}"))?;
+    fs::write(&conf_out, cfg.render_hyprland_conf())
+        .map_err(|e| format!("Failed writing rivet-keybinds.conf: {e}"))?;
+
+    let hypr_lua = hypr_dir.join("hyprland.lua");
+    let hypr_conf = hypr_dir.join("hyprland.conf");
+    if hypr_lua.is_file() {
+        let marker = "rivet-keybinds.lua";
+        if let Ok(raw) = fs::read_to_string(&hypr_lua)
+            && !raw.contains(marker)
+        {
+            let mut updated = raw;
+            if !updated.ends_with('\n') {
+                updated.push('\n');
+            }
+            updated.push_str(
+                "\n-- Rivet Managed Keybinds (auto-synced by Rivet Settings)\npcall(dofile, os.getenv(\"HOME\") .. \"/.config/hypr/rivet-keybinds.lua\")\n",
+            );
+            let _ = fs::write(&hypr_lua, updated);
+        }
+    } else if hypr_conf.is_file() {
+        let marker = "rivet-keybinds.conf";
+        if let Ok(raw) = fs::read_to_string(&hypr_conf)
+            && !raw.contains(marker)
+        {
+            let mut updated = raw;
+            if !updated.ends_with('\n') {
+                updated.push('\n');
+            }
+            updated.push_str(
+                "\n# Rivet Managed Keybinds (auto-synced by Rivet Settings)\nsource = ~/.config/hypr/rivet-keybinds.conf\n",
+            );
+            let _ = fs::write(&hypr_conf, updated);
+        }
+    }
+
+    std::thread::spawn(|| {
+        let _ = Command::new("/usr/bin/hyprctl").arg("reload").output();
+    });
+
+    Ok("Keybinds synced to Hyprland".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
