@@ -1166,17 +1166,39 @@ pub fn sync_rivet_keybinds(cfg: &rivet_core::keybinds::KeybindsConfig) -> Result
     let hypr_conf = hypr_dir.join("hyprland.conf");
     if hypr_lua.is_file() {
         let marker = "rivet-keybinds.lua";
-        if let Ok(raw) = fs::read_to_string(&hypr_lua)
-            && !raw.contains(marker)
-        {
-            let mut updated = raw;
+        if let Ok(raw) = fs::read_to_string(&hypr_lua) {
+            let managed_combos: Vec<String> = cfg
+                .binds
+                .iter()
+                .filter(|b| b.enabled && !b.key.trim().is_empty())
+                .map(|b| format!("\"{}\"", b.hypr_lua_combo()))
+                .collect();
+            let mut changed = false;
+            let mut out_lines = Vec::new();
+            for line in raw.lines() {
+                let trimmed = line.trim();
+                let is_dup = trimmed.starts_with("hl.bind(")
+                    && managed_combos.iter().any(|c| trimmed.contains(c.as_str()));
+                if is_dup {
+                    out_lines.push(format!("-- [managed by rivet-keybinds.lua] {line}"));
+                    changed = true;
+                } else {
+                    out_lines.push(line.to_string());
+                }
+            }
+            let mut updated = out_lines.join("\n");
             if !updated.ends_with('\n') {
                 updated.push('\n');
             }
-            updated.push_str(
-                "\n-- Rivet Managed Keybinds (auto-synced by Rivet Settings)\npcall(dofile, os.getenv(\"HOME\") .. \"/.config/hypr/rivet-keybinds.lua\")\n",
-            );
-            let _ = fs::write(&hypr_lua, updated);
+            if !updated.contains(marker) {
+                updated.push_str(
+                    "\n-- Rivet Managed Keybinds (auto-synced by Rivet Settings)\npcall(dofile, os.getenv(\"HOME\") .. \"/.config/hypr/rivet-keybinds.lua\")\n",
+                );
+                changed = true;
+            }
+            if changed {
+                let _ = fs::write(&hypr_lua, updated);
+            }
         }
     } else if hypr_conf.is_file() {
         let marker = "rivet-keybinds.conf";

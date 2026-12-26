@@ -128,7 +128,7 @@ impl OverviewSurface {
             window.set_namespace(Some("rivet-overview"));
             window.set_layer(Layer::Top);
             window.set_exclusive_zone(-1);
-            window.set_keyboard_mode(KeyboardMode::OnDemand);
+            window.set_keyboard_mode(KeyboardMode::None);
             window.set_anchor(Edge::Top, true);
             window.set_anchor(Edge::Bottom, true);
             window.set_anchor(Edge::Left, true);
@@ -188,30 +188,46 @@ impl OverviewSurface {
             ticking: Rc::new(Cell::new(false)),
         };
 
-        // 1. Keyboard: Escape closes, Left/Right arrows switch workspaces live.
+        // 1. Keyboard: Escape/Enter closes, Left/Right/Tab/Shift+Tab cycle workspaces, 1-9 jump directly.
         let key = EventControllerKey::new();
         {
             let h = handle.clone();
-            key.connect_key_pressed(move |_, keyval, _, _| match keyval {
-                gdk::Key::Escape => {
-                    h.close();
-                    glib::Propagation::Stop
-                }
-                gdk::Key::Left => {
-                    let target = h.runtime.borrow().model.adjacent_workspace_id(-1);
+            key.connect_key_pressed(move |_, keyval, _, _| {
+                let jump = match keyval {
+                    gdk::Key::Escape | gdk::Key::Return | gdk::Key::KP_Enter => {
+                        h.close();
+                        return glib::Propagation::Stop;
+                    }
+                    gdk::Key::Left | gdk::Key::ISO_Left_Tab => {
+                        Some(h.runtime.borrow().model.adjacent_workspace_id(-1))
+                    }
+                    gdk::Key::Right | gdk::Key::Tab => {
+                        Some(h.runtime.borrow().model.adjacent_workspace_id(1))
+                    }
+                    gdk::Key::_1 | gdk::Key::KP_1 => Some(1),
+                    gdk::Key::_2 | gdk::Key::KP_2 => Some(2),
+                    gdk::Key::_3 | gdk::Key::KP_3 => Some(3),
+                    gdk::Key::_4 | gdk::Key::KP_4 => Some(4),
+                    gdk::Key::_5 | gdk::Key::KP_5 => Some(5),
+                    gdk::Key::_6 | gdk::Key::KP_6 => Some(6),
+                    gdk::Key::_7 | gdk::Key::KP_7 => Some(7),
+                    gdk::Key::_8 | gdk::Key::KP_8 => Some(8),
+                    gdk::Key::_9 | gdk::Key::KP_9 => Some(9),
+                    _ => None,
+                };
+                if let Some(target) = jump {
+                    {
+                        let mut rt = h.runtime.borrow_mut();
+                        rt.model.active_workspace_id = target;
+                    }
+                    h.area.queue_draw();
                     h.runtime
                         .borrow()
                         .emit(OverviewAction::SwitchWorkspace(target));
                     glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
                 }
-                gdk::Key::Right => {
-                    let target = h.runtime.borrow().model.adjacent_workspace_id(1);
-                    h.runtime
-                        .borrow()
-                        .emit(OverviewAction::SwitchWorkspace(target));
-                    glib::Propagation::Stop
-                }
-                _ => glib::Propagation::Proceed,
             });
         }
         window.add_controller(key);
@@ -260,6 +276,11 @@ impl OverviewSurface {
                 let hit = h.runtime.borrow().hits.at(x, y);
                 match hit {
                     Some(HitTarget::Workspace(id)) | Some(HitTarget::AddWorkspace(id)) => {
+                        {
+                            let mut rt = h.runtime.borrow_mut();
+                            rt.model.active_workspace_id = id;
+                        }
+                        h.area.queue_draw();
                         h.runtime
                             .borrow()
                             .emit(OverviewAction::SwitchWorkspace(id));
@@ -344,6 +365,10 @@ impl OverviewSurface {
         };
         // Immediately sync fresh live state from Hyprland every time Overview opens.
         self.runtime.borrow().emit(OverviewAction::Refresh);
+        #[cfg(feature = "layer-shell")]
+        if gtk4_layer_shell::is_supported() {
+            self.window.set_keyboard_mode(KeyboardMode::Exclusive);
+        }
         if !self.window.is_visible() {
             self.window.present();
         }
@@ -364,6 +389,10 @@ impl OverviewSurface {
             }
             (was, rt.anim_mode)
         };
+        #[cfg(feature = "layer-shell")]
+        if gtk4_layer_shell::is_supported() {
+            self.window.set_keyboard_mode(KeyboardMode::None);
+        }
         if was_open {
             self.runtime.borrow().emit(OverviewAction::Closed);
         }

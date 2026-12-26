@@ -402,12 +402,16 @@ impl HyprlandBackend {
             .unwrap_or_default()
     }
 
-    pub async fn query_active_workspace_id(&self) -> i32 {
+    pub async fn try_query_active_workspace_id(&self) -> Option<i32> {
         self.send_cmd("j/activeworkspace")
             .await
             .and_then(|raw| serde_json::from_str::<RawWorkspace>(&raw).ok())
             .map(|w| w.id)
-            .unwrap_or(1)
+            .filter(|&id| id > 0)
+    }
+
+    pub async fn query_active_workspace_id(&self) -> i32 {
+        self.try_query_active_workspace_id().await.unwrap_or(1)
     }
 
     pub async fn switch_workspace(&self, id: i32) {

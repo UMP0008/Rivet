@@ -699,16 +699,19 @@ fn start_background_services(
                 let hypr_ov = hypr.clone();
                 tokio::spawn(async move {
                     while let Some(action) = overview_cmd_rx.recv().await {
-                        match action {
-                            OverviewAction::Refresh => {}
+                        let switched_ws_id = match action {
+                            OverviewAction::Refresh => None,
                             OverviewAction::FocusWindow(addr) => {
                                 hypr_ov.restore_or_focus_window(&addr).await;
+                                None
                             }
                             OverviewAction::MinimizeWindow(addr) => {
                                 hypr_ov.minimize_window(&addr).await;
+                                None
                             }
                             OverviewAction::CloseWindow(addr) => {
                                 hypr_ov.close_window(&addr).await;
+                                None
                             }
                             OverviewAction::ToggleWindowFloating(addr) => {
                                 if addr.is_empty() {
@@ -731,9 +734,11 @@ fn start_background_services(
                                 } else {
                                     hypr_ov.toggle_window_floating(&addr).await;
                                 }
+                                None
                             }
                             OverviewAction::SwitchWorkspace(id) => {
                                 hypr_ov.switch_workspace(id).await;
+                                Some(id)
                             }
                             OverviewAction::ToggleWorkspaceTiling => {
                                 let now_floating = hypr_ov.toggle_workspace_tiling().await;
@@ -751,14 +756,16 @@ fn start_background_services(
                                         });
                                     });
                                 });
+                                None
                             }
-                            OverviewAction::Closed => {}
-                        }
-                        let (clients, ws_list, active_ws) = tokio::join!(
+                            OverviewAction::Closed => None,
+                        };
+                        let (clients, ws_list, queried_ws) = tokio::join!(
                             hypr_ov.query_clients(),
                             hypr_ov.query_workspaces(),
-                            hypr_ov.query_active_workspace_id(),
+                            hypr_ov.try_query_active_workspace_id(),
                         );
+                        let active_ws = switched_ws_id.or(queried_ws).unwrap_or(1);
                         let clients_ov = clients.clone();
                         glib::MainContext::default().invoke(move || {
                             with_dock(|dock| dock.update_windows(clients));
@@ -777,11 +784,16 @@ fn start_background_services(
                                 glib::MainContext::default().invoke(move || {
                                     with_island(|island| island.on_workspace_switch(id, name));
                                 });
-                                let (clients, ws_list, active_ws) = tokio::join!(
+                                let (clients, ws_list, queried_ws) = tokio::join!(
                                     hypr_query.query_clients(),
                                     hypr_query.query_workspaces(),
-                                    hypr_query.query_active_workspace_id(),
+                                    hypr_query.try_query_active_workspace_id(),
                                 );
+                                let active_ws = if id > 0 {
+                                    id
+                                } else {
+                                    queried_ws.unwrap_or(1)
+                                };
                                 let clients_ov = clients.clone();
                                 glib::MainContext::default().invoke(move || {
                                     with_dock(|dock| dock.update_windows(clients));
@@ -792,17 +804,19 @@ fn start_background_services(
                             }
                             CompositorEvent::WindowsChanged
                             | CompositorEvent::FocusedMonitorChanged { .. } => {
-                                let (clients, ws_list, active_ws) = tokio::join!(
+                                let (clients, ws_list, queried_ws) = tokio::join!(
                                     hypr_query.query_clients(),
                                     hypr_query.query_workspaces(),
-                                    hypr_query.query_active_workspace_id(),
+                                    hypr_query.try_query_active_workspace_id(),
                                 );
                                 let clients_ov = clients.clone();
                                 glib::MainContext::default().invoke(move || {
                                     with_dock(|dock| dock.update_windows(clients));
-                                    with_overview(|ov| {
-                                        ov.update_state(active_ws, ws_list, clients_ov);
-                                    });
+                                    if let Some(active_ws) = queried_ws {
+                                        with_overview(|ov| {
+                                            ov.update_state(active_ws, ws_list, clients_ov);
+                                        });
+                                    }
                                 });
                             }
                         }
