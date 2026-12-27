@@ -40,6 +40,8 @@ rivet-desktop-widgets = { path = "crates/desktop-widgets" }
 rivet-pet = { path = "crates/pet" }
 
 [profile.release]
-lto = "thin"
+opt-level = 3
+lto = "fat"
 codegen-units = 1
+panic = "abort"
 strip = true

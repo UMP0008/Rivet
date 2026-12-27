@@ -504,22 +504,31 @@ impl PetOverlay {
         }
         let rt = self.rt.clone();
         let running = self.timer_running.clone();
-        // Smooth 60 fps animation loop; Hyprland cursor socket polled at 30 Hz (every 2nd tick)
-        glib::timeout_add_local(Duration::from_millis(16), move || {
+        let last_cursor = Rc::new(Cell::new((f64::NAN, f64::NAN)));
+        let cursor_active_ticks = Rc::new(Cell::new(0u8));
+        // Adaptive animation loop: 30 fps when active/vibing/cursor-moving, ~10 fps when idle-breathing.
+        glib::timeout_add_local(Duration::from_millis(33), move || {
             let enabled = {
                 let mut r = rt.borrow_mut();
                 if r.state.enabled {
                     r.tick_count = r.tick_count.wrapping_add(1);
 
-                    // Smooth audio energy decay calibrated for 60 fps
-                    r.bass *= 0.945;
-                    r.energy *= 0.955;
+                    // Smooth audio energy decay calibrated for 30 fps
+                    r.bass *= 0.893;
+                    r.energy *= 0.912;
 
-                    // Global cursor-tracking eyes via fast Hyprland Unix socket read (30 Hz)
-                    if r.tick_count.is_multiple_of(2)
+                    // Global cursor-tracking eyes via Hyprland Unix socket read (~10 Hz)
+                    if r.tick_count.is_multiple_of(3)
                         && let Some(ref sock) = r.hypr_socket
                         && let Some((cx, cy)) = query_hypr_cursor(sock)
                     {
+                        let (prev_x, prev_y) = last_cursor.get();
+                        if !prev_x.is_finite()
+                            || (cx - prev_x).abs() + (cy - prev_y).abs() > 1.5
+                        {
+                            last_cursor.set((cx, cy));
+                            cursor_active_ticks.set(18);
+                        }
                         let (ox, oy, draw_w, draw_h) =
                             character_draw_box(PET_W as f64, PET_H as f64, &r.assets.rig);
                         let eye_x = r.state.x as f64 + ox + r.assets.rig.look_anchor_x * draw_w;
@@ -530,8 +539,13 @@ impl PetOverlay {
                         let norm = (dist / 260.0).min(1.0);
                         let target_x = (dx / dist) * norm;
                         let target_y = (dy / dist) * norm;
-                        r.look_x += (target_x - r.look_x) * 0.18;
-                        r.look_y += (target_y - r.look_y) * 0.18;
+                        r.look_x += (target_x - r.look_x) * 0.32;
+                        r.look_y += (target_y - r.look_y) * 0.32;
+                    }
+
+                    let rem_cursor = cursor_active_ticks.get();
+                    if rem_cursor > 0 {
+                        cursor_active_ticks.set(rem_cursor - 1);
                     }
 
                     // Check for completed background Groq AI reply
@@ -612,11 +626,18 @@ impl PetOverlay {
                     } else {
                         (t * 1.25).sin() * 0.014 + r.look_x * 0.026
                     };
-                    r.smooth_bob += (target_bob - r.smooth_bob) * 0.20;
-                    r.smooth_sway += (target_sway - r.smooth_sway) * 0.18;
-                    r.smooth_tilt += (target_tilt - r.smooth_tilt) * 0.16;
+                    r.smooth_bob += (target_bob - r.smooth_bob) * 0.36;
+                    r.smooth_sway += (target_sway - r.smooth_sway) * 0.33;
+                    r.smooth_tilt += (target_tilt - r.smooth_tilt) * 0.30;
 
-                    r.canvas.queue_draw();
+                    let high_rate = vibing
+                        || active_mood.is_some()
+                        || r.happy_until.is_some()
+                        || r.speech.is_some()
+                        || cursor_active_ticks.get() > 0;
+                    if high_rate || r.tick_count.is_multiple_of(3) {
+                        r.canvas.queue_draw();
+                    }
                     true
                 } else {
                     false

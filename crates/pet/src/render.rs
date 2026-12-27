@@ -525,7 +525,7 @@ fn blit_surface(
     cr.translate(x, y);
     cr.scale(target_w / sw, target_h / sh);
     let _ = cr.set_source_surface(surf, 0.0, 0.0);
-    cr.source().set_filter(Filter::Good);
+    cr.source().set_filter(Filter::Bilinear);
     let _ = cr.paint_with_alpha(alpha);
     cr.restore().ok();
 }

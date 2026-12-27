@@ -222,13 +222,22 @@ fn spawn_sysfs_osd_watcher(tx: mpsc::Sender<OsdEvent>) {
         let num_paths = find_all_led_brightness("numlock");
         let mic_led_paths = find_all_led_brightness("micmute");
 
+        if backlight_dir.is_none()
+            && kbd_dir.is_none()
+            && caps_paths.is_empty()
+            && num_paths.is_empty()
+            && mic_led_paths.is_empty()
+        {
+            return;
+        }
+
         let mut last_bl = backlight_dir.as_deref().and_then(read_sysfs_percent);
         let mut last_kbd = kbd_dir.as_deref().and_then(read_kbd_backlight_percent);
         let mut last_caps = read_any_led_on(&caps_paths);
         let mut last_num = read_any_led_on(&num_paths);
         let mut last_mic_led = read_any_led_on(&mic_led_paths);
 
-        let mut check_interval = tokio::time::interval(std::time::Duration::from_millis(200));
+        let mut check_interval = tokio::time::interval(std::time::Duration::from_millis(450));
         check_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {

@@ -86,9 +86,9 @@ pub fn spawn_mpris_watcher(
             let _ = tx.send(Some(snap)).await;
         }
 
-        // Light 1.2s sync tick while a player is active so external seeks & tab closes
-        // always stay in sync even if a browser drops silently.
-        let mut sync_interval = tokio::time::interval(Duration::from_millis(1_200));
+        // Light 2.5s fallback sync while a player is active (D-Bus PropertiesChanged handles
+        // instant updates; this only catches silent browser tab closes).
+        let mut sync_interval = tokio::time::interval(Duration::from_millis(2_500));
         sync_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {

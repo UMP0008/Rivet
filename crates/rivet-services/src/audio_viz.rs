@@ -1,5 +1,6 @@
 use std::f64::consts::PI;
 use std::process::Stdio;
+use std::sync::LazyLock;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
@@ -10,33 +11,65 @@ const CHUNK_SAMPLES: usize = 512; // ~32 ms (~31 Hz update rate)
 const BAND_FREQS_HZ: [f64; VIZ_BANDS] = [95.0, 240.0, 600.0, 1_500.0, 3_600.0];
 const BAND_GAINS: [f64; VIZ_BANDS] = [1.0, 1.15, 1.45, 2.0, 2.6];
 
+static HANN_WINDOW: LazyLock<[f64; CHUNK_SAMPLES]> = LazyLock::new(|| {
+    let mut w = [0.0_f64; CHUNK_SAMPLES];
+    let n = CHUNK_SAMPLES as f64;
+    for (i, slot) in w.iter_mut().enumerate() {
+        *slot = (0.5 * (1.0 - (2.0 * PI * i as f64 / n).cos())) / 32_768.0;
+    }
+    w
+});
+
+static GOERTZEL_COEFFS: LazyLock<[f64; VIZ_BANDS]> = LazyLock::new(|| {
+    let mut c = [0.0_f64; VIZ_BANDS];
+    for (i, &freq) in BAND_FREQS_HZ.iter().enumerate() {
+        c[i] = 2.0 * (2.0 * PI * freq / SAMPLE_RATE).cos();
+    }
+    c
+});
+
 /// Computes normalized 5-band spectral energy (`0.0..=1.0`) from mono 16-bit PCM samples
-/// using a lightweight Goertzel filter bank (zero heap allocations, negligible CPU).
+/// using a precomputed-window Goertzel filter bank (zero heap allocations, zero per-sample trig).
 pub fn analyze_pcm_bands(samples: &[i16]) -> [f64; VIZ_BANDS] {
     if samples.is_empty() {
         return [0.0; VIZ_BANDS];
     }
     let n = samples.len() as f64;
-    let mut out = [0.0_f64; VIZ_BANDS];
+    let coeffs = &*GOERTZEL_COEFFS;
+    let mut windowed = [0.0_f64; CHUNK_SAMPLES];
+    let use_precomputed = samples.len() == CHUNK_SAMPLES;
+    if use_precomputed {
+        let hann = &*HANN_WINDOW;
+        for (dst, (&raw, &w)) in windowed.iter_mut().zip(samples.iter().zip(hann.iter())) {
+            *dst = raw as f64 * w;
+        }
+    }
 
-    for (band_idx, &freq) in BAND_FREQS_HZ.iter().enumerate() {
-        let omega = 2.0 * PI * freq / SAMPLE_RATE;
-        let coeff = 2.0 * omega.cos();
+    let mut out = [0.0_f64; VIZ_BANDS];
+    let norm = n * 0.25;
+
+    for band_idx in 0..VIZ_BANDS {
+        let coeff = coeffs[band_idx];
         let mut s_prev = 0.0_f64;
         let mut s_prev2 = 0.0_f64;
 
-        for (i, &raw) in samples.iter().enumerate() {
-            // Hann window reduces spectral leakage between adjacent bars.
-            let win = 0.5 * (1.0 - (2.0 * PI * i as f64 / n).cos());
-            let x = (raw as f64 / 32_768.0) * win;
-            let s = x + coeff * s_prev - s_prev2;
-            s_prev2 = s_prev;
-            s_prev = s;
+        if use_precomputed {
+            for &x in &windowed {
+                let s = x + coeff * s_prev - s_prev2;
+                s_prev2 = s_prev;
+                s_prev = s;
+            }
+        } else {
+            for (i, &raw) in samples.iter().enumerate() {
+                let win = 0.5 * (1.0 - (2.0 * PI * i as f64 / n).cos());
+                let x = (raw as f64 / 32_768.0) * win;
+                let s = x + coeff * s_prev - s_prev2;
+                s_prev2 = s_prev;
+                s_prev = s;
+            }
         }
         let power = (s_prev2 * s_prev2 + s_prev * s_prev - coeff * s_prev * s_prev2).max(0.0);
-        let mag = power.sqrt() / (n * 0.25);
-        // High-sensitivity perceptual curve with gentle treble tilt so quiet tracks
-        // and upper harmonics both animate crisply.
+        let mag = power.sqrt() / norm;
         let shaped = (mag * 14.0 * BAND_GAINS[band_idx]).powf(0.48).clamp(0.0, 1.0);
         out[band_idx] = shaped;
     }
@@ -89,6 +122,7 @@ pub fn spawn_audio_visualizer(
             let mut buf = vec![0u8; CHUNK_SAMPLES * 2];
             let mut samples = [0i16; CHUNK_SAMPLES];
             let mut smoothed = [0.0_f64; VIZ_BANDS];
+            let mut last_was_silent = true;
 
             loop {
                 tokio::select! {
@@ -108,10 +142,23 @@ pub fn spawn_audio_visualizer(
                             samples[i] = i16::from_le_bytes(chunk);
                         }
                         let raw = analyze_pcm_bands(&samples);
+                        let mut is_silent = true;
                         for i in 0..VIZ_BANDS {
                             // Snappy attack, smooth decay.
                             let alpha = if raw[i] > smoothed[i] { 0.78 } else { 0.28 };
                             smoothed[i] += (raw[i] - smoothed[i]) * alpha;
+                            if smoothed[i] >= 0.004 {
+                                is_silent = false;
+                            }
+                        }
+                        if is_silent {
+                            if last_was_silent {
+                                continue;
+                            }
+                            smoothed = [0.0; VIZ_BANDS];
+                            last_was_silent = true;
+                        } else {
+                            last_was_silent = false;
                         }
                         if levels_tx.try_send(smoothed).is_err() {
                             // UI busy; drop oldest frame cleanly.

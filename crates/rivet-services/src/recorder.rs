@@ -292,7 +292,7 @@ pub fn spawn_recorder_worker(
                         }
                     }
                 }
-                _ = tick.tick() => {
+                _ = tick.tick(), if active.is_some() => {
                     if let Some(ref mut rec) = active {
                         match rec.child.try_wait() {
                             Ok(Some(_status)) => {

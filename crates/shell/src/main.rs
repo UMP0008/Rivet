@@ -776,6 +776,27 @@ fn start_background_services(
                 }
             });
 
+            let (viz_active_tx, viz_active_rx) = tokio::sync::watch::channel(false);
+            let viz_playing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let viz_fullscreen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let sync_viz_active = std::sync::Arc::new({
+                let tx = viz_active_tx.clone();
+                let playing = viz_playing.clone();
+                let fs = viz_fullscreen.clone();
+                move || {
+                    let should_run = playing.load(std::sync::atomic::Ordering::Relaxed)
+                        && !fs.load(std::sync::atomic::Ordering::Relaxed);
+                    let _ = tx.send_if_modified(|v| {
+                        if *v != should_run {
+                            *v = should_run;
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                }
+            });
+
             if let Some(hypr) = hypr_backend.clone() {
                 let thumb_gen = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
                 let schedule_thumb_capture = {
@@ -842,6 +863,8 @@ fn start_background_services(
                 let initial_fs = initial_clients
                     .iter()
                     .any(|w| w.workspace_id == initial_active_ws && w.fullscreen >= 2);
+                viz_fullscreen.store(initial_fs, std::sync::atomic::Ordering::Relaxed);
+                sync_viz_active();
                 let clients_for_overview = initial_clients.clone();
                 glib::MainContext::default().invoke(move || {
                     with_island(|island| island.set_fullscreen_active(initial_fs));
@@ -967,6 +990,7 @@ fn start_background_services(
                 hypr.spawn_event_stream(ws_tx);
                 let hypr_query = hypr.clone();
                 let cap_on_event = schedule_thumb_capture.clone();
+                let sync_viz_hypr = sync_viz_active.clone();
                 tokio::spawn(async move {
                     while let Some(ev) = ws_rx.recv().await {
                         match ev {
@@ -987,6 +1011,8 @@ fn start_background_services(
                                 let has_fs = clients
                                     .iter()
                                     .any(|w| w.workspace_id == active_ws && w.fullscreen >= 2);
+                                viz_fullscreen.store(has_fs, std::sync::atomic::Ordering::Relaxed);
+                                sync_viz_hypr();
                                 let clients_ov = clients.clone();
                                 glib::MainContext::default().invoke(move || {
                                     with_island(|island| island.set_fullscreen_active(has_fs));
@@ -1009,6 +1035,8 @@ fn start_background_services(
                                         .iter()
                                         .any(|w| w.workspace_id == ws_id && w.fullscreen >= 2)
                                 });
+                                viz_fullscreen.store(has_fs, std::sync::atomic::Ordering::Relaxed);
+                                sync_viz_hypr();
                                 let clients_ov = clients.clone();
                                 glib::MainContext::default().invoke(move || {
                                     with_island(|island| island.set_fullscreen_active(has_fs));
@@ -1133,7 +1161,6 @@ fn start_background_services(
             // 4. Live MPRIS2 media watcher + on-demand PipeWire audio visualizer + synced lyrics.
             {
                 let (media_tx, mut media_rx) = tokio::sync::mpsc::channel(16);
-                let (viz_active_tx, viz_active_rx) = tokio::sync::watch::channel(true);
                 let (viz_levels_tx, mut viz_levels_rx) = tokio::sync::mpsc::channel(4);
 
                 spawn_mpris_watcher(media_tx, media_cmd_rx);
@@ -1156,7 +1183,8 @@ fn start_background_services(
                         match maybe_snap {
                             Some(snap) => {
                                 let playing = snap.status == MediaPlaybackStatus::Playing;
-                                let _ = viz_active_tx.send(playing);
+                                viz_playing.store(playing, std::sync::atomic::Ordering::Relaxed);
+                                sync_viz_active();
                                 glib::MainContext::default().invoke(move || {
                                     with_pet(|pet| pet.set_music_playing(playing));
                                 });
@@ -1266,7 +1294,8 @@ fn start_background_services(
                                 last_track_key = None;
                                 last_status = None;
                                 last_pos_ms = None;
-                                let _ = viz_active_tx.send(false);
+                                viz_playing.store(false, std::sync::atomic::Ordering::Relaxed);
+                                sync_viz_active();
                                 glib::MainContext::default().invoke(|| {
                                     with_pet(|pet| pet.set_music_playing(false));
                                     with_island(|island| island.on_media_cleared());
