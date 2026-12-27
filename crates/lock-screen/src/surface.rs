@@ -228,6 +228,58 @@ impl LockAnim {
 
 type MediaCallback = Rc<dyn Fn(MediaCommand)>;
 
+/// Raw BGRA pixel buffer of the crisp wallpaper for real-time SDF Snell's Law refraction.
+struct BgPixels {
+    w: i32,
+    h: i32,
+    stride: i32,
+    data: Vec<u8>,
+}
+
+impl BgPixels {
+    fn sample_bilinear(&self, fx: f64, fy: f64) -> (f64, f64, f64) {
+        let max_x = (self.w - 1).max(0) as f64;
+        let max_y = (self.h - 1).max(0) as f64;
+        let x = fx.clamp(0.0, max_x);
+        let y = fy.clamp(0.0, max_y);
+        let x0 = x.floor() as i32;
+        let y0 = y.floor() as i32;
+        let x1 = (x0 + 1).min(self.w - 1);
+        let y1 = (y0 + 1).min(self.h - 1);
+        let tx = x - x0 as f64;
+        let ty = y - y0 as f64;
+
+        let at = |px: i32, py: i32| -> (f64, f64, f64) {
+            let idx = (py as usize) * (self.stride as usize) + (px as usize) * 4;
+            if idx + 2 < self.data.len() {
+                (
+                    self.data[idx + 2] as f64 / 255.0,
+                    self.data[idx + 1] as f64 / 255.0,
+                    self.data[idx] as f64 / 255.0,
+                )
+            } else {
+                (0.0, 0.0, 0.0)
+            }
+        };
+
+        let c00 = at(x0, y0);
+        let c10 = at(x1, y0);
+        let c01 = at(x0, y1);
+        let c11 = at(x1, y1);
+        let r0 = c00.0 + (c10.0 - c00.0) * tx;
+        let g0 = c00.1 + (c10.1 - c00.1) * tx;
+        let b0 = c00.2 + (c10.2 - c00.2) * tx;
+        let r1 = c01.0 + (c11.0 - c01.0) * tx;
+        let g1 = c01.1 + (c11.1 - c01.1) * tx;
+        let b1 = c01.2 + (c11.2 - c01.2) * tx;
+        (
+            r0 + (r1 - r0) * ty,
+            g0 + (g1 - g0) * ty,
+            b0 + (b1 - b0) * ty,
+        )
+    }
+}
+
 struct LockRuntime {
     app: Application,
     config: LockScreenConfig,
@@ -240,7 +292,9 @@ struct LockRuntime {
     loaded_wallpaper_path: Option<PathBuf>,
     /// Pre-scaled monitor-resolution crisp wallpaper surface for instant `< 0.5 ms` blits.
     cached_bg: Option<(i32, i32, cairo::ImageSurface)>,
-    /// Pre-blurred monitor-resolution frosted-glass surface (multi-pass Kawase blur).
+    /// Crisp wallpaper pixels for physical SDF Snell's Law liquid-glass refraction.
+    cached_bg_pixels: Option<BgPixels>,
+    /// Pre-blurred monitor-resolution gentle optical surface for clock glass numerals.
     cached_blur: Option<(i32, i32, cairo::ImageSurface)>,
     avatar_pixbuf: Option<Pixbuf>,
     avatar_loaded: bool,
@@ -272,6 +326,7 @@ impl LockRuntime {
             .as_deref()
             .and_then(|p| Pixbuf::from_file(p).ok());
         self.cached_bg = None;
+        self.cached_bg_pixels = None;
         self.cached_blur = None;
     }
 
@@ -326,9 +381,19 @@ impl LockRuntime {
             let _ = cr.paint();
         }
 
-        // Build real frosted-glass blurred copy via fast multi-octave downscale/upscale (< 3 ms).
+        // Build real frosted-glass blurred copy + crisp pixel buffer for SDF Snell's Law refraction.
+        drop(cr);
         let blur_surf = build_frosted_blur_surface(&surface, w, h);
+        let mut surface = surface;
+        let stride = surface.stride();
+        let bg_pixels = surface.data().ok().map(|slice| BgPixels {
+            w,
+            h,
+            stride,
+            data: slice.to_vec(),
+        });
         self.cached_bg = Some((w, h, surface));
+        self.cached_bg_pixels = bg_pixels;
         self.cached_blur = blur_surf.map(|b| (w, h, b));
     }
 
@@ -382,6 +447,7 @@ impl LockScreenSurface {
                 wallpaper_pixbuf: None,
                 loaded_wallpaper_path: None,
                 cached_bg: None,
+                cached_bg_pixels: None,
                 cached_blur: None,
                 avatar_pixbuf: None,
                 avatar_loaded: false,
@@ -405,6 +471,7 @@ impl LockScreenSurface {
         let mut rt = self.runtime.borrow_mut();
         rt.model.wallpaper_path = path;
         rt.cached_bg = None;
+        rt.cached_bg_pixels = None;
         rt.cached_blur = None;
         if rt.model.locked {
             rt.ensure_wallpaper_loaded();
@@ -600,6 +667,7 @@ impl LockScreenSurface {
                 rt.ensure_bg_surface(w, h);
                 let mut hits = Vec::new();
                 let bg_ref = rt.cached_bg.as_ref().map(|(_, _, s)| s);
+                let bg_px_ref = rt.cached_bg_pixels.as_ref();
                 let blur_ref = rt.cached_blur.as_ref().map(|(_, _, s)| s);
                 draw_lock_screen(
                     cr,
@@ -609,6 +677,7 @@ impl LockScreenSurface {
                     &rt.model,
                     &rt.anim,
                     bg_ref,
+                    bg_px_ref,
                     blur_ref,
                     rt.avatar_pixbuf.as_ref(),
                     rt.logo_pixbuf.as_ref(),
@@ -890,6 +959,7 @@ impl LockScreenSurface {
         let mut rt = self.runtime.borrow_mut();
         rt.config = cfg.lock_screen.clone();
         rt.cached_bg = None;
+        rt.cached_bg_pixels = None;
         rt.cached_blur = None;
         rt.queue_draw_all();
     }
@@ -932,6 +1002,7 @@ fn draw_lock_screen(
     model: &LockScreenModel,
     anim: &LockAnim,
     cached_bg: Option<&cairo::ImageSurface>,
+    cached_bg_pixels: Option<&BgPixels>,
     cached_blur: Option<&cairo::ImageSurface>,
     avatar: Option<&Pixbuf>,
     _logo: Option<&Pixbuf>,
@@ -1043,7 +1114,7 @@ fn draw_lock_screen(
                 pw,
                 ph,
                 ph * 0.5,
-                cached_blur,
+                cached_bg_pixels,
                 ui_alpha,
                 false,
             );
@@ -1089,7 +1160,7 @@ fn draw_lock_screen(
                 card_w,
                 card_h,
                 22.0,
-                cached_blur,
+                cached_bg_pixels,
                 ui_alpha,
                 false,
             );
@@ -1154,11 +1225,11 @@ fn draw_lock_screen(
         // Bottom-Center Authentic macOS Auth Stack (Circular Avatar -> Name -> Compact Liquid-Glass Pill)
         let bottom_y = h - 46.0 + glide_y * 0.5;
         let pill_w = if !anim.dots.is_empty() || anim.auth_t > 0.3 {
-            218.0
+            248.0
         } else {
-            196.0
+            224.0
         };
-        let pill_h = 34.0;
+        let pill_h = 40.0;
         let shake_x = model.error_shake_offset_px(Instant::now());
         let pill_x = ((w - pill_w) * 0.5 + shake_x).round();
         let pill_y = (bottom_y - pill_h - 18.0).round();
@@ -1265,7 +1336,7 @@ fn draw_lock_screen(
             ));
         }
 
-        // Apple Liquid-Glass Password Pill (real blurred wallpaper inside + specular rim)
+        // Apple WWDC25 Clear Liquid-Glass Password Pill (physical SDF Snell's Law refraction)
         draw_liquid_glass_pill(
             cr,
             pill_x,
@@ -1273,7 +1344,7 @@ fn draw_lock_screen(
             pill_w,
             pill_h,
             pill_h * 0.5,
-            cached_blur,
+            cached_bg_pixels,
             ui_alpha,
             model.auth_phase == AuthPhase::Error,
         );
@@ -1573,9 +1644,10 @@ fn draw_liquid_glass_clock_text(
     cr.restore().ok();
 }
 
-/// Renders an authentic Apple Clear 3D Liquid-Glass pill/card:
-/// layered 3D lift shadow, crystal-clear 1.14x optical lens refraction (no milky fog),
-/// top meniscus glare, subtle chromatic dispersion rim, and crisp specular bevel.
+/// Renders authentic Apple WWDC25 Clear Liquid Glass:
+/// physical per-pixel rounded-box SDF Snell's Law curved-edge refraction with RGB chromatic
+/// dispersion, crystal-clear flat center (zero milky fog), directional studio specular rims,
+/// soft internal bottom-right volume shading, and a luminous caustic light pool underneath.
 #[allow(clippy::too_many_arguments)]
 fn draw_liquid_glass_pill(
     cr: &cairo::Context,
@@ -1584,19 +1656,23 @@ fn draw_liquid_glass_pill(
     w: f64,
     h: f64,
     r: f64,
-    cached_blur: Option<&cairo::ImageSurface>,
+    cached_bg_pixels: Option<&BgPixels>,
     alpha: f64,
     is_error: bool,
 ) {
-    // 1. Multi-layered 3D floating shadows (wide diffused lift + tight contact shadow)
-    for &(dy, spread, a) in &[(10.0, 6.0, 0.14), (4.0, 2.0, 0.22)] {
+    if w <= 2.0 || h <= 2.0 || alpha <= 0.005 {
+        return;
+    }
+
+    // 1. Soft 3D lift shadow + luminous caustic light pool cast underneath the glass
+    for &(dy, spread, a) in &[(12.0, 8.0, 0.14), (4.0, 2.0, 0.18)] {
         cr.save().ok();
         rounded_rect_path(
             cr,
             x - spread * 0.5,
             y + dy,
             w + spread,
-            h + spread * 0.3,
+            h + spread * 0.35,
             r + spread * 0.25,
         );
         cr.set_source_rgba(0.0, 0.0, 0.0, a * alpha);
@@ -1604,77 +1680,161 @@ fn draw_liquid_glass_pill(
         cr.restore().ok();
     }
 
-    // 2. Crystal-clear 1.14x optical lens refraction inside the pill (zero milky fog!)
+    // Subtle luminous caustic glow pool right below the lower curved edge
     cr.save().ok();
-    rounded_rect_path(cr, x, y, w, h, r);
-    cr.clip();
-    if let Some(blur) = cached_blur {
-        let cx = x + w * 0.5;
-        let cy = y + h * 0.5;
-        cr.save().ok();
-        cr.translate(cx, cy);
-        cr.scale(1.14, 1.16);
-        cr.translate(-cx, -cy);
-        let _ = cr.set_source_surface(blur, 0.0, 0.0);
-        cr.source().set_filter(cairo::Filter::Bilinear);
-        let _ = cr.paint_with_alpha(alpha);
-        cr.restore().ok();
-    }
-
-    // Ultra-clear subtle contrast veil (keeps interior transparent like pure crystal)
-    cr.set_source_rgba(0.04, 0.05, 0.08, 0.16 * alpha);
-    cr.rectangle(x, y, w, h);
-    let _ = cr.fill();
-
-    // 3D curved top meniscus specular glare (upper 46% liquid highlight)
-    let meniscus = cairo::LinearGradient::new(x, y, x, y + h * 0.52);
-    meniscus.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.34 * alpha);
-    meniscus.add_color_stop_rgba(0.45, 1.0, 1.0, 1.0, 0.08 * alpha);
-    meniscus.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.0);
-    let _ = cr.set_source(&meniscus);
-    cr.rectangle(x, y, w, h * 0.52);
-    let _ = cr.fill();
-
-    // Bottom internal caustic reflection
-    let caustic = cairo::LinearGradient::new(x, y + h * 0.65, x, y + h);
-    caustic.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.0);
-    caustic.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.18 * alpha);
+    let caustic_x = x + w * 0.12;
+    let caustic_w = w * 0.76;
+    let caustic_y = y + h - 3.0;
+    let caustic_h = 10.0;
+    let caustic = cairo::RadialGradient::new(
+        x + w * 0.5,
+        caustic_y + 2.0,
+        2.0,
+        x + w * 0.5,
+        caustic_y + 4.0,
+        caustic_w * 0.55,
+    );
+    caustic.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.24 * alpha);
+    caustic.add_color_stop_rgba(0.55, 1.0, 1.0, 1.0, 0.08 * alpha);
+    caustic.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.0);
     let _ = cr.set_source(&caustic);
-    cr.rectangle(x, y + h * 0.65, w, h * 0.35);
-    let _ = cr.fill();
-
-    // Inner recessed chromatic/refraction thickness groove (1.6px inside rim)
-    rounded_rect_path(cr, x + 1.6, y + 1.6, w - 3.2, h - 3.2, (r - 1.6).max(1.0));
-    let inner_rim = cairo::LinearGradient::new(x, y, x + w, y + h);
-    inner_rim.add_color_stop_rgba(0.0, 0.86, 0.95, 1.0, 0.28 * alpha);
-    inner_rim.add_color_stop_rgba(0.5, 1.0, 1.0, 1.0, 0.04 * alpha);
-    inner_rim.add_color_stop_rgba(1.0, 1.0, 0.92, 0.96, 0.22 * alpha);
-    let _ = cr.set_source(&inner_rim);
-    cr.set_line_width(1.2);
-    let _ = cr.stroke();
-    cr.restore().ok();
-
-    // 3. Outer razor-sharp 3D specular crystal rim
     rounded_rect_path(
         cr,
-        x + 0.55,
-        y + 0.55,
-        w - 1.1,
-        h - 1.1,
-        (r - 0.55).max(1.0),
+        caustic_x,
+        caustic_y,
+        caustic_w,
+        caustic_h,
+        caustic_h * 0.5,
     );
-    if is_error {
-        cr.set_source_rgba(1.0, 0.34, 0.30, 0.92 * alpha);
-    } else {
-        let rim = cairo::LinearGradient::new(x, y, x + w * 0.35, y + h);
-        rim.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.84 * alpha);
-        rim.add_color_stop_rgba(0.35, 1.0, 1.0, 1.0, 0.22 * alpha);
-        rim.add_color_stop_rgba(0.72, 1.0, 1.0, 1.0, 0.16 * alpha);
-        rim.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.54 * alpha);
-        let _ = cr.set_source(&rim);
+    let _ = cr.fill();
+    cr.restore().ok();
+
+    // 2. Per-pixel physical SDF Snell's Law Liquid Glass surface (matches liquid_glass.frag 1:1)
+    let iw = w.ceil() as i32;
+    let ih = h.ceil() as i32;
+    if let Ok(mut glass) = cairo::ImageSurface::create(cairo::Format::ARgb32, iw, ih) {
+        let half_w = w * 0.5;
+        let half_h = h * 0.5;
+        let rad = r.min(half_w).min(half_h);
+        let bevel_w = (h * 0.36).clamp(10.0, 18.0);
+        let max_disp = bevel_w * 0.85;
+
+        let l1_len = (0.62_f64 * 0.62 + 0.78 * 0.78).sqrt();
+        let l1x = -0.62 / l1_len;
+        let l1y = -0.78 / l1_len;
+        let l2_len = (0.58_f64 * 0.58 + 0.81 * 0.81).sqrt();
+        let l2x = 0.58 / l2_len;
+        let l2y = 0.81 / l2_len;
+
+        let (sr, sg, sb) = if is_error {
+            (1.0, 0.36, 0.32)
+        } else {
+            (1.0, 1.0, 1.0)
+        };
+
+        let stride = glass.stride() as usize;
+        if let Ok(mut data) = glass.data() {
+            for py in 0..ih {
+                let fy = py as f64 + 0.5;
+                let p_y = fy - half_h;
+                let uv_y = fy / h;
+                let top_glaze = ((0.45 - uv_y) / 0.45).clamp(0.0, 1.0);
+                let top_glaze = top_glaze * top_glaze * (3.0 - 2.0 * top_glaze) * 0.07;
+
+                let row_off = (py as usize) * stride;
+                for px in 0..iw {
+                    let fx = px as f64 + 0.5;
+                    let p_x = fx - half_w;
+
+                    // Exact rounded-box SDF
+                    let qx = p_x.abs() - half_w + rad;
+                    let qy = p_y.abs() - half_h + rad;
+                    let out_x = qx.max(0.0);
+                    let out_y = qy.max(0.0);
+                    let d = qx.max(qy).min(0.0) + (out_x * out_x + out_y * out_y).sqrt() - rad;
+
+                    let mask = (0.5 - d).clamp(0.0, 1.0);
+                    if mask <= 0.001 {
+                        continue;
+                    }
+
+                    // Analytical outward normal of rounded-box SDF
+                    let sx = if p_x < 0.0 { -1.0 } else { 1.0 };
+                    let sy = if p_y < 0.0 { -1.0 } else { 1.0 };
+                    let (gx, gy) = if qx > 0.0 && qy > 0.0 {
+                        let len = (qx * qx + qy * qy).sqrt().max(1e-6);
+                        (qx / len, qy / len)
+                    } else if qx > qy {
+                        (1.0, 0.0)
+                    } else {
+                        (0.0, 1.0)
+                    };
+                    let nx = gx * sx;
+                    let ny = gy * sy;
+
+                    let edge_dist = (-d).max(0.0);
+                    let t = (1.0 - edge_dist / bevel_w).clamp(0.0, 1.0);
+                    let slope = t * t * (3.0 - 2.0 * t);
+                    let curve = t.powf(2.2);
+
+                    let disp_x = nx * curve * max_disp;
+                    let disp_y = ny * curve * max_disp;
+                    let wx = x + fx;
+                    let wy = y + fy;
+
+                    let (mut cr_v, mut cg_v, mut cb_v) = if let Some(bg) = cached_bg_pixels {
+                        let r_s = bg.sample_bilinear(wx - disp_x * 1.06, wy - disp_y * 1.06).0;
+                        let g_s = bg.sample_bilinear(wx - disp_x, wy - disp_y).1;
+                        let b_s = bg.sample_bilinear(wx - disp_x * 0.94, wy - disp_y * 0.94).2;
+                        (r_s, g_s, b_s)
+                    } else {
+                        (0.18, 0.20, 0.24)
+                    };
+
+                    let ndl1 = (nx * l1x + ny * l1y).max(0.0);
+                    let ndl2 = (nx * l2x + ny * l2y).max(0.0);
+
+                    // Soft internal volume shadow along bottom-right curved bevel
+                    let inner_shade = 1.0 - ndl2 * slope * 0.16;
+                    cr_v *= inner_shade;
+                    cg_v *= inner_shade;
+                    cb_v *= inner_shade;
+
+                    // Subtle luminous glass body lift (crystal clear, zero milky fog)
+                    let body_lift = 0.045 + slope * 0.06;
+                    cr_v += (1.0 - cr_v) * body_lift;
+                    cg_v += (1.0 - cg_v) * body_lift;
+                    cb_v += (1.0 - cb_v) * body_lift;
+
+                    // WWDC25 directional specular highlights + Fresnel rim
+                    let spec1 = ndl1.powf(2.6) * t.powf(2.4) * 0.92;
+                    let spec2 = ndl2.powf(3.2) * t.powf(2.8) * 0.52;
+                    let fresnel = t.powi(5) * 0.56;
+                    let edge_s = ((1.6 - edge_dist) / 1.6).clamp(0.0, 1.0);
+                    let edge_line =
+                        edge_s * edge_s * (3.0 - 2.0 * edge_s) * (0.28 + 0.62 * ndl1 + 0.34 * ndl2);
+                    let spec_total = spec1 + spec2 + fresnel * 0.45 + edge_line * 0.72;
+
+                    cr_v = (cr_v + sr * spec_total + top_glaze).clamp(0.0, 1.0);
+                    cg_v = (cg_v + sg * spec_total + top_glaze).clamp(0.0, 1.0);
+                    cb_v = (cb_v + sb * spec_total + top_glaze).clamp(0.0, 1.0);
+
+                    let out_a = (mask * alpha).clamp(0.0, 1.0);
+                    let idx = row_off + (px as usize) * 4;
+                    data[idx] = (cb_v * out_a * 255.0 + 0.5) as u8;
+                    data[idx + 1] = (cg_v * out_a * 255.0 + 0.5) as u8;
+                    data[idx + 2] = (cr_v * out_a * 255.0 + 0.5) as u8;
+                    data[idx + 3] = (out_a * 255.0 + 0.5) as u8;
+                }
+            }
+        }
+        glass.mark_dirty();
+
+        cr.save().ok();
+        let _ = cr.set_source_surface(&glass, x.floor(), y.floor());
+        let _ = cr.paint();
+        cr.restore().ok();
     }
-    cr.set_line_width(1.15);
-    let _ = cr.stroke();
 }
 
 fn load_rivet_logo_pixbuf(size: i32) -> Option<Pixbuf> {

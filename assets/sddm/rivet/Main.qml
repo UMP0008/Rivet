@@ -256,12 +256,12 @@ Rectangle {
             color: "#f5ffffff"
         }
 
-        // Compact Apple Liquid-Glass Password Pill (real GPU blur of pixels behind pill)
+        // Compact WWDC25 Clear 3D Liquid-Glass Password Pill (real GPU SDF Snell's Law refraction)
         Item {
             id: pillContainer
             anchors.horizontalCenter: parent.horizontalCenter
-            width: passwordInput.text.length > 0 ? 222 : 198
-            height: 34
+            width: passwordInput.text.length > 0 ? 248 : 224
+            height: 40
 
             Behavior on width {
                 NumberAnimation { duration: 180; easing.type: Easing.OutCubic }
@@ -276,115 +276,45 @@ Rectangle {
                 NumberAnimation { target: pillContainer; property: "anchors.horizontalCenterOffset"; to: 0; duration: 45 }
             }
 
-            // Layered 3D floating shadows behind the crystal pill
+            // Soft 3D lift shadow + luminous caustic light pool cast underneath the crystal
             Rectangle {
-                x: -3
-                y: 8
-                width: parent.width + 6
+                x: -4
+                y: 9
+                width: parent.width + 8
                 height: parent.height + 2
-                radius: 20
+                radius: 22
                 color: "#22000000"
             }
             Rectangle {
-                x: -1
-                y: 3
-                width: parent.width + 2
-                height: parent.height
-                radius: 18
-                color: "#30000000"
+                x: 8
+                y: parent.height - 6
+                width: parent.width - 16
+                height: 14
+                radius: 7
+                color: "#1cffffff"
             }
 
-            Rectangle {
-                id: pillMask
+            ShaderEffectSource {
+                id: pillBgSource
                 anchors.fill: parent
-                radius: 17
+                sourceItem: wallpaper
+                sourceRect: Qt.rect(
+                    authColumn.x + pillContainer.x,
+                    authColumn.y + pillContainer.y,
+                    pillContainer.width,
+                    pillContainer.height
+                )
                 visible: false
-                layer.enabled: true
             }
 
-            // Clear 3D Liquid Glass (gentle optical lens refraction, zero milky fog)
-            Item {
+            ShaderEffect {
                 anchors.fill: parent
-                layer.enabled: true
-                layer.effect: MultiEffect {
-                    maskEnabled: true
-                    maskSource: pillMask
-                }
-
-                ShaderEffectSource {
-                    id: pillBlurSrc
-                    anchors.fill: parent
-                    sourceItem: wallpaper
-                    sourceRect: Qt.rect(
-                        authColumn.x + pillContainer.x + pillContainer.width * 0.06,
-                        authColumn.y + pillContainer.y + pillContainer.height * 0.08,
-                        pillContainer.width * 0.88,
-                        pillContainer.height * 0.84
-                    )
-                    visible: false
-                }
-
-                MultiEffect {
-                    anchors.fill: parent
-                    source: pillBlurSrc
-                    blurEnabled: true
-                    blur: 0.28
-                    blurMax: 18
-                    saturation: 0.35
-                    brightness: 0.04
-                    autoPaddingEnabled: false
-                }
-
-                // Ultra-clear subtle contrast veil (no opaque white milk)
-                Rectangle {
-                    anchors.fill: parent
-                    color: "#240a0c14"
-                }
-
-                // 3D curved top meniscus specular glare
-                Rectangle {
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.top: parent.top
-                    height: parent.height * 0.52
-                    gradient: Gradient {
-                        GradientStop { position: 0.0; color: "#54ffffff" }
-                        GradientStop { position: 0.45; color: "#14ffffff" }
-                        GradientStop { position: 1.0; color: "#00ffffff" }
-                    }
-                }
-
-                // Bottom internal caustic reflection
-                Rectangle {
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.bottom: parent.bottom
-                    height: parent.height * 0.34
-                    gradient: Gradient {
-                        GradientStop { position: 0.0; color: "#00ffffff" }
-                        GradientStop { position: 1.0; color: "#2cffffff" }
-                    }
-                }
-
-                // Inner recessed chromatic/refraction thickness groove
-                Rectangle {
-                    anchors.fill: parent
-                    anchors.margins: 2
-                    radius: 15
-                    color: "transparent"
-                    border.width: 1
-                    border.color: "#38dcf2ff"
-                }
-            }
-
-            // Outer razor-sharp 3D specular crystal rim
-            Rectangle {
-                anchors.fill: parent
-                radius: 17
-                color: "transparent"
-                border.width: 1
-                border.color: root.errorText.length > 0 ? "#ebff574f" : "#b8ffffff"
-                Behavior on border.color { ColorAnimation { duration: 140 } }
+                property variant source: pillBgSource
+                property vector2d boxSize: Qt.vector2d(width, height)
+                property real radius: height * 0.5
+                property real bevelWidth: 14.0
+                property real isError: root.errorText.length > 0 ? 1.0 : 0.0
+                fragmentShader: "liquid_glass.frag.qsb"
             }
 
             TextInput {
