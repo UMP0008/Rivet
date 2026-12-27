@@ -1664,50 +1664,21 @@ fn draw_liquid_glass_pill(
         return;
     }
 
-    // 1. Soft 3D lift shadow + luminous caustic light pool cast underneath the glass
-    for &(dy, spread, a) in &[(12.0, 8.0, 0.14), (4.0, 2.0, 0.18)] {
+    // 1. Subtle soft 3D lift shadow underneath the glass (no white glow)
+    for &(dy, spread, a) in &[(10.0, 6.0, 0.12), (3.0, 1.5, 0.16)] {
         cr.save().ok();
         rounded_rect_path(
             cr,
             x - spread * 0.5,
             y + dy,
             w + spread,
-            h + spread * 0.35,
+            h + spread * 0.3,
             r + spread * 0.25,
         );
         cr.set_source_rgba(0.0, 0.0, 0.0, a * alpha);
         let _ = cr.fill();
         cr.restore().ok();
     }
-
-    // Subtle luminous caustic glow pool right below the lower curved edge
-    cr.save().ok();
-    let caustic_x = x + w * 0.12;
-    let caustic_w = w * 0.76;
-    let caustic_y = y + h - 3.0;
-    let caustic_h = 10.0;
-    let caustic = cairo::RadialGradient::new(
-        x + w * 0.5,
-        caustic_y + 2.0,
-        2.0,
-        x + w * 0.5,
-        caustic_y + 4.0,
-        caustic_w * 0.55,
-    );
-    caustic.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.24 * alpha);
-    caustic.add_color_stop_rgba(0.55, 1.0, 1.0, 1.0, 0.08 * alpha);
-    caustic.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.0);
-    let _ = cr.set_source(&caustic);
-    rounded_rect_path(
-        cr,
-        caustic_x,
-        caustic_y,
-        caustic_w,
-        caustic_h,
-        caustic_h * 0.5,
-    );
-    let _ = cr.fill();
-    cr.restore().ok();
 
     // 2. Per-pixel physical SDF Snell's Law Liquid Glass surface (matches liquid_glass.frag 1:1)
     let iw = w.ceil() as i32;
@@ -1717,7 +1688,7 @@ fn draw_liquid_glass_pill(
         let half_h = h * 0.5;
         let rad = r.min(half_w).min(half_h);
         let bevel_w = (h * 0.36).clamp(10.0, 18.0);
-        let max_disp = bevel_w * 0.85;
+        let max_disp = bevel_w * 1.05;
 
         let l1_len = (0.62_f64 * 0.62 + 0.78 * 0.78).sqrt();
         let l1x = -0.62 / l1_len;
@@ -1737,9 +1708,6 @@ fn draw_liquid_glass_pill(
             for py in 0..ih {
                 let fy = py as f64 + 0.5;
                 let p_y = fy - half_h;
-                let uv_y = fy / h;
-                let top_glaze = ((0.45 - uv_y) / 0.45).clamp(0.0, 1.0);
-                let top_glaze = top_glaze * top_glaze * (3.0 - 2.0 * top_glaze) * 0.07;
 
                 let row_off = (py as usize) * stride;
                 for px in 0..iw {
@@ -1775,7 +1743,7 @@ fn draw_liquid_glass_pill(
                     let edge_dist = (-d).max(0.0);
                     let t = (1.0 - edge_dist / bevel_w).clamp(0.0, 1.0);
                     let slope = t * t * (3.0 - 2.0 * t);
-                    let curve = t.powf(2.2);
+                    let curve = t * t;
 
                     let disp_x = nx * curve * max_disp;
                     let disp_y = ny * curve * max_disp;
@@ -1783,9 +1751,9 @@ fn draw_liquid_glass_pill(
                     let wy = y + fy;
 
                     let (mut cr_v, mut cg_v, mut cb_v) = if let Some(bg) = cached_bg_pixels {
-                        let r_s = bg.sample_bilinear(wx - disp_x * 1.06, wy - disp_y * 1.06).0;
+                        let r_s = bg.sample_bilinear(wx - disp_x * 1.04, wy - disp_y * 1.04).0;
                         let g_s = bg.sample_bilinear(wx - disp_x, wy - disp_y).1;
-                        let b_s = bg.sample_bilinear(wx - disp_x * 0.94, wy - disp_y * 0.94).2;
+                        let b_s = bg.sample_bilinear(wx - disp_x * 0.96, wy - disp_y * 0.96).2;
                         (r_s, g_s, b_s)
                     } else {
                         (0.18, 0.20, 0.24)
@@ -1794,30 +1762,23 @@ fn draw_liquid_glass_pill(
                     let ndl1 = (nx * l1x + ny * l1y).max(0.0);
                     let ndl2 = (nx * l2x + ny * l2y).max(0.0);
 
-                    // Soft internal volume shadow along bottom-right curved bevel
-                    let inner_shade = 1.0 - ndl2 * slope * 0.16;
+                    // Subtle internal volume shadow along bottom-right underside for 3D depth
+                    let inner_shade = 1.0 - ndl2 * slope * 0.12;
                     cr_v *= inner_shade;
                     cg_v *= inner_shade;
                     cb_v *= inner_shade;
 
-                    // Subtle luminous glass body lift (crystal clear, zero milky fog)
-                    let body_lift = 0.045 + slope * 0.06;
-                    cr_v += (1.0 - cr_v) * body_lift;
-                    cg_v += (1.0 - cg_v) * body_lift;
-                    cb_v += (1.0 - cb_v) * body_lift;
-
-                    // WWDC25 directional specular highlights + Fresnel rim
-                    let spec1 = ndl1.powf(2.6) * t.powf(2.4) * 0.92;
-                    let spec2 = ndl2.powf(3.2) * t.powf(2.8) * 0.52;
-                    let fresnel = t.powi(5) * 0.56;
-                    let edge_s = ((1.6 - edge_dist) / 1.6).clamp(0.0, 1.0);
+                    // Razor-thin specular hairline strictly at the physical outer 1-2px glass rim
+                    let spec1 = ndl1.powi(4) * t.powi(6) * 0.22;
+                    let spec2 = ndl2.powf(4.5) * t.powi(7) * 0.14;
+                    let edge_s = ((1.1 - edge_dist) / 1.1).clamp(0.0, 1.0);
                     let edge_line =
-                        edge_s * edge_s * (3.0 - 2.0 * edge_s) * (0.28 + 0.62 * ndl1 + 0.34 * ndl2);
-                    let spec_total = spec1 + spec2 + fresnel * 0.45 + edge_line * 0.72;
+                        edge_s * edge_s * (3.0 - 2.0 * edge_s) * (0.08 + 0.22 * ndl1 + 0.12 * ndl2);
+                    let spec_total = spec1 + spec2 + edge_line;
 
-                    cr_v = (cr_v + sr * spec_total + top_glaze).clamp(0.0, 1.0);
-                    cg_v = (cg_v + sg * spec_total + top_glaze).clamp(0.0, 1.0);
-                    cb_v = (cb_v + sb * spec_total + top_glaze).clamp(0.0, 1.0);
+                    cr_v = (cr_v + sr * spec_total).clamp(0.0, 1.0);
+                    cg_v = (cg_v + sg * spec_total).clamp(0.0, 1.0);
+                    cb_v = (cb_v + sb * spec_total).clamp(0.0, 1.0);
 
                     let out_a = (mask * alpha).clamp(0.0, 1.0);
                     let idx = row_off + (px as usize) * 4;

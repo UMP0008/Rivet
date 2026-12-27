@@ -276,22 +276,14 @@ Rectangle {
                 NumberAnimation { target: pillContainer; property: "anchors.horizontalCenterOffset"; to: 0; duration: 45 }
             }
 
-            // Soft 3D lift shadow + luminous caustic light pool cast underneath the crystal
+            // Subtle soft 3D lift shadow underneath the crystal (zero border glow)
             Rectangle {
-                x: -4
-                y: 9
-                width: parent.width + 8
-                height: parent.height + 2
-                radius: 22
-                color: "#22000000"
-            }
-            Rectangle {
-                x: 8
-                y: parent.height - 6
-                width: parent.width - 16
-                height: 14
-                radius: 7
-                color: "#1cffffff"
+                x: -3
+                y: 8
+                width: parent.width + 6
+                height: parent.height + 1
+                radius: 21
+                color: "#1e000000"
             }
 
             ShaderEffectSource {
