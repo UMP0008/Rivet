@@ -81,9 +81,22 @@ impl Default for NotchConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LockScreenStyle {
+    #[default]
+    LiquidGlass,
+    Plain,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LockScreenConfig {
+    pub style: LockScreenStyle,
+    pub clock_rounded: bool,
+    pub glass_refraction: f64,
+    pub glass_rim_opacity: f64,
+    pub plain_card_opacity: f64,
     pub font_family: String,
     pub clock_font_family: String,
     pub clock_color: String,
@@ -103,6 +116,11 @@ pub struct LockScreenConfig {
 impl Default for LockScreenConfig {
     fn default() -> Self {
         Self {
+            style: LockScreenStyle::LiquidGlass,
+            clock_rounded: true,
+            glass_refraction: 1.0,
+            glass_rim_opacity: 1.0,
+            plain_card_opacity: 0.42,
             font_family: "Inter".to_string(),
             clock_font_family: "Inter Display".to_string(),
             clock_color: "#f7f7fa".to_string(),
@@ -356,5 +374,37 @@ mod tests {
         assert!((g - 0x77 as f64 / 255.0).abs() < 0.001);
         assert!((b - 0x45 as f64 / 255.0).abs() < 0.001);
         assert_eq!(parse_hex_rgb("bad", (0.2, 0.3, 0.4)), (0.2, 0.3, 0.4));
+    }
+
+    #[test]
+    fn lock_screen_style_roundtrips_and_defaults() {
+        let (default_cfg, warn) =
+            RivetConfig::parse_or_default("[lock_screen]\nclock_size = 90.0\n");
+        assert!(warn.is_none());
+        assert_eq!(default_cfg.lock_screen.style, LockScreenStyle::LiquidGlass);
+        assert!(default_cfg.lock_screen.clock_rounded);
+        assert!((default_cfg.lock_screen.glass_refraction - 1.0).abs() < 1e-6);
+        assert!((default_cfg.lock_screen.glass_rim_opacity - 1.0).abs() < 1e-6);
+        assert!((default_cfg.lock_screen.plain_card_opacity - 0.42).abs() < 1e-6);
+
+        let mut plain_cfg = default_cfg.clone();
+        plain_cfg.lock_screen.style = LockScreenStyle::Plain;
+        plain_cfg.lock_screen.clock_rounded = false;
+        plain_cfg.lock_screen.plain_card_opacity = 0.55;
+        let encoded = toml::to_string(&plain_cfg).expect("serialize config");
+        let (decoded, warn2) = RivetConfig::parse_or_default(&encoded);
+        assert!(warn2.is_none());
+        assert_eq!(decoded.lock_screen.style, LockScreenStyle::Plain);
+        assert!(!decoded.lock_screen.clock_rounded);
+        assert!((decoded.lock_screen.plain_card_opacity - 0.55).abs() < 1e-6);
+
+        plain_cfg.lock_screen.style = LockScreenStyle::LiquidGlass;
+        let encoded_glass = toml::to_string(&plain_cfg).expect("serialize glass config");
+        let (decoded_glass, warn3) = RivetConfig::parse_or_default(&encoded_glass);
+        assert!(warn3.is_none());
+        assert_eq!(
+            decoded_glass.lock_screen.style,
+            LockScreenStyle::LiquidGlass
+        );
     }
 }

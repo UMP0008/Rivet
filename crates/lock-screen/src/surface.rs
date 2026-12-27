@@ -14,7 +14,7 @@ use gtk::{
     Application, ApplicationWindow, DrawingArea, EventControllerKey, EventControllerMotion,
     GestureClick,
 };
-use rivet_core::config::{LockScreenConfig, RivetConfig, parse_hex_rgb};
+use rivet_core::config::{LockScreenConfig, LockScreenStyle, RivetConfig, parse_hex_rgb};
 use rivet_services::auth::verify_password;
 use rivet_services::connectivity::ConnectivityEvent;
 use rivet_services::lyrics::LyricLine;
@@ -281,8 +281,8 @@ impl BgPixels {
 }
 
 struct CachedGlassClock {
-    /// (time_str, font_desc, bg_w, bg_h, shift_x_px, cur_y_px, scale_milli)
-    key: (String, String, i32, i32, i32, i32, i32),
+    /// (time_str, font_desc, bg_w, bg_h, shift_x_px, cur_y_px, scale_milli, round_tenths, refr_pct, rim_pct)
+    key: (String, String, i32, i32, i32, i32, i32, i32, i32, i32),
     ink_x: f64,
     ink_y: f64,
     surface: cairo::ImageSurface,
@@ -389,21 +389,44 @@ impl LockRuntime {
             let _ = cr.paint();
         }
 
-        // Bake subtle top & bottom edge scrims directly into the cached surface so
-        // cached_bg and cached_bg_pixels share 1:1 backdrop brightness.
-        let top_scrim = cairo::LinearGradient::new(0.0, 0.0, 0.0, hf * 0.25);
-        top_scrim.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.18);
-        top_scrim.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.0);
-        let _ = cr.set_source(&top_scrim);
-        cr.rectangle(0.0, 0.0, wf, hf * 0.25);
-        let _ = cr.fill();
+        // Bake scrims directly into the cached surface so cached_bg and cached_bg_pixels
+        // share 1:1 backdrop brightness.
+        if self.config.style == LockScreenStyle::Plain {
+            let dim = self.config.scrim_opacity.clamp(0.0, 0.85);
+            if dim > 0.001 {
+                cr.set_source_rgba(0.0, 0.0, 0.0, dim);
+                cr.rectangle(0.0, 0.0, wf, hf);
+                let _ = cr.fill();
+            }
+            let top_scrim = cairo::LinearGradient::new(0.0, 0.0, 0.0, hf * 0.25);
+            top_scrim.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.10);
+            top_scrim.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.0);
+            let _ = cr.set_source(&top_scrim);
+            cr.rectangle(0.0, 0.0, wf, hf * 0.25);
+            let _ = cr.fill();
 
-        let bot_scrim = cairo::LinearGradient::new(0.0, hf * 0.72, 0.0, hf);
-        bot_scrim.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.0);
-        bot_scrim.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.22);
-        let _ = cr.set_source(&bot_scrim);
-        cr.rectangle(0.0, hf * 0.72, wf, hf * 0.28);
-        let _ = cr.fill();
+            let bot_scrim = cairo::LinearGradient::new(0.0, hf * 0.72, 0.0, hf);
+            bot_scrim.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.0);
+            bot_scrim.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.14);
+            let _ = cr.set_source(&bot_scrim);
+            cr.rectangle(0.0, hf * 0.72, wf, hf * 0.28);
+            let _ = cr.fill();
+        } else {
+            let edge_scale = (self.config.scrim_opacity / 0.42).clamp(0.0, 2.0);
+            let top_scrim = cairo::LinearGradient::new(0.0, 0.0, 0.0, hf * 0.25);
+            top_scrim.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, (0.18 * edge_scale).clamp(0.0, 0.85));
+            top_scrim.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.0);
+            let _ = cr.set_source(&top_scrim);
+            cr.rectangle(0.0, 0.0, wf, hf * 0.25);
+            let _ = cr.fill();
+
+            let bot_scrim = cairo::LinearGradient::new(0.0, hf * 0.72, 0.0, hf);
+            bot_scrim.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.0);
+            bot_scrim.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, (0.22 * edge_scale).clamp(0.0, 0.85));
+            let _ = cr.set_source(&bot_scrim);
+            cr.rectangle(0.0, hf * 0.72, wf, hf * 0.28);
+            let _ = cr.fill();
+        }
 
         // Snapshot crisp pixel buffer for SDF Snell's Law liquid-glass refraction.
         drop(cr);
@@ -1077,22 +1100,49 @@ fn draw_lock_screen(
     let lock_clock_y = lock_date_y + 28.0;
     let clock_bottom_y = lock_clock_y + clock_pt * 1.48;
 
-    // 3. Primary Monitor: Notifications, Optional Liquid-Glass Media, and Bottom-Center Apple Auth
+    // 3. Primary Monitor: Notifications, Optional Media, and Bottom-Center Auth
     if is_primary && ui_alpha > 0.01 {
-        // Compact Liquid-Glass notification pill below clock (only if notifications exist)
+        let greeting = cfg.greeting.trim();
         let mut mid_y = clock_bottom_y + 10.0;
+        if !greeting.is_empty() {
+            let gf = format!("{ui_family} Medium 11.0");
+            draw_pango_text(
+                cr,
+                greeting,
+                w * 0.15,
+                clock_bottom_y + 1.0,
+                w * 0.70,
+                &gf,
+                pango::Alignment::Center,
+                (0.0, 0.0, 0.0, 0.26 * ui_alpha),
+            );
+            draw_pango_text(
+                cr,
+                greeting,
+                w * 0.15,
+                clock_bottom_y,
+                w * 0.70,
+                &gf,
+                pango::Alignment::Center,
+                (dr, dg, db, 0.86 * ui_alpha),
+            );
+            mid_y += 24.0;
+        }
+
+        // Compact notification pill below clock (only if notifications exist)
         if !model.notification_dots.is_empty() {
             let count = model.notification_dots.len();
             let pw = 148.0 + (count.min(4) as f64) * 10.0;
             let ph = 28.0;
             let px = ((w - pw) * 0.5).round();
-            draw_liquid_glass_pill(
+            draw_lock_pill(
                 cr,
                 px,
                 mid_y,
                 pw,
                 ph,
                 ph * 0.5,
+                cfg,
                 cached_bg_pixels,
                 ui_alpha,
                 false,
@@ -1132,13 +1182,14 @@ fn draw_lock_screen(
             let card_h = 76.0;
             let card_x = ((w - card_w) * 0.5).round();
             let card_y = (mid_y + 14.0).min(h - 300.0);
-            draw_liquid_glass_pill(
+            draw_lock_pill(
                 cr,
                 card_x,
                 card_y,
                 card_w,
                 card_h,
                 22.0,
+                cfg,
                 cached_bg_pixels,
                 ui_alpha,
                 false,
@@ -1316,13 +1367,14 @@ fn draw_lock_screen(
         }
 
         // Apple WWDC25 Clear Liquid-Glass Password Pill (physical SDF Snell's Law refraction)
-        draw_liquid_glass_pill(
+        draw_lock_pill(
             cr,
             pill_x,
             pill_y,
             pill_w,
             pill_h,
             pill_h * 0.5,
+            cfg,
             cached_bg_pixels,
             ui_alpha,
             model.auth_phase == AuthPhase::Error,
@@ -1461,8 +1513,14 @@ fn draw_lock_screen(
         let shadow_a = 0.24 * (1.0 - aod_ease) * clock_vis;
 
         let date_font = format!("{clock_family} SemiBold 15.5");
-        let clock_font = format!("{clock_family} Regular {clock_pt}");
-        let clock_round_stroke = (clock_pt * 0.125).clamp(7.5, 15.0);
+        let (clock_font, clock_round_stroke) = if cfg.clock_rounded {
+            (
+                format!("{clock_family} Regular {clock_pt}"),
+                (clock_pt * 0.125).clamp(7.5, 15.0),
+            )
+        } else {
+            (format!("{clock_family} Bold {clock_pt}"), 0.0)
+        };
 
         cr.save().ok();
         cr.translate(w * 0.5 + shift_x, cur_y);
@@ -1493,38 +1551,69 @@ fn draw_lock_screen(
             (dr, dg, db, date_a),
         );
 
-        // Monumental 3D Clear Liquid-Glass clock numerals (wallpaper refracts right through
-        // the digits with a crisp specular crystal rim, morphing smoothly into clean AOD white).
-        let glass_mix = (1.0 - aod_ease).clamp(0.0, 1.0);
-        if glass_mix > 0.02 {
-            draw_liquid_glass_clock_text(
-                cr,
-                &time_str,
-                0.0,
-                26.0,
-                w,
-                &clock_font,
-                clock_round_stroke,
-                w,
-                shift_x,
-                cur_y,
-                cur_scale,
-                cached_bg_pixels,
-                cached_clock,
-                clock_vis * glass_mix,
-            );
-        }
-        if aod_ease > 0.02 {
-            draw_rounded_pango_text(
-                cr,
-                &time_str,
-                0.0,
-                26.0,
-                w,
-                &clock_font,
-                clock_round_stroke,
-                (cr_r, cr_g, cr_b, clock_a * aod_ease),
-            );
+        match cfg.style {
+            LockScreenStyle::LiquidGlass => {
+                // Monumental 3D Clear Liquid-Glass clock numerals (wallpaper refracts right through
+                // the digits with a crisp specular crystal rim, morphing smoothly into clean AOD white).
+                let glass_mix = (1.0 - aod_ease).clamp(0.0, 1.0);
+                if glass_mix > 0.02 {
+                    draw_liquid_glass_clock_text(
+                        cr,
+                        &time_str,
+                        0.0,
+                        26.0,
+                        w,
+                        &clock_font,
+                        clock_round_stroke,
+                        cfg.glass_refraction,
+                        cfg.glass_rim_opacity,
+                        w,
+                        shift_x,
+                        cur_y,
+                        cur_scale,
+                        cached_bg_pixels,
+                        cached_clock,
+                        clock_vis * glass_mix,
+                    );
+                }
+                if aod_ease > 0.02 {
+                    draw_rounded_pango_text(
+                        cr,
+                        &time_str,
+                        0.0,
+                        26.0,
+                        w,
+                        &clock_font,
+                        clock_round_stroke,
+                        (cr_r, cr_g, cr_b, clock_a * aod_ease),
+                    );
+                }
+            }
+            LockScreenStyle::Plain => {
+                let clock_shadow_a = 0.28 * (1.0 - aod_ease) * clock_vis;
+                if clock_shadow_a > 0.01 {
+                    draw_rounded_pango_text(
+                        cr,
+                        &time_str,
+                        0.0,
+                        29.0,
+                        w,
+                        &clock_font,
+                        clock_round_stroke,
+                        (0.0, 0.0, 0.0, clock_shadow_a),
+                    );
+                }
+                draw_rounded_pango_text(
+                    cr,
+                    &time_str,
+                    0.0,
+                    26.0,
+                    w,
+                    &clock_font,
+                    clock_round_stroke,
+                    (cr_r, cr_g, cr_b, clock_a),
+                );
+            }
         }
 
         if is_primary && aod_ease > 0.25 && !model.notification_dots.is_empty() {
@@ -1640,11 +1729,13 @@ fn configure_rounded_clock_layout(
 ) -> pango::Layout {
     let layout = pangocairo::functions::create_layout(cr);
     layout.set_font_description(Some(&pango::FontDescription::from_string(font_desc)));
-    let attrs = pango::AttrList::new();
-    attrs.insert(pango::AttrInt::new_letter_spacing(
-        (round_stroke * 1.05 * pango::SCALE as f64).round() as i32,
-    ));
-    layout.set_attributes(Some(&attrs));
+    if round_stroke > 0.01 {
+        let attrs = pango::AttrList::new();
+        attrs.insert(pango::AttrInt::new_letter_spacing(
+            (round_stroke * 1.05 * pango::SCALE as f64).round() as i32,
+        ));
+        layout.set_attributes(Some(&attrs));
+    }
     layout.set_width((max_w * pango::SCALE as f64) as i32);
     layout.set_alignment(pango::Alignment::Center);
     layout.set_text(text);
@@ -1663,6 +1754,19 @@ fn draw_rounded_pango_text(
     color: (f64, f64, f64, f64),
 ) {
     if color.3 <= 0.005 || text.is_empty() {
+        return;
+    }
+    if round_stroke <= 0.01 {
+        draw_pango_text(
+            cr,
+            text,
+            x,
+            y,
+            max_w,
+            font_desc,
+            pango::Alignment::Center,
+            color,
+        );
         return;
     }
     let layout = configure_rounded_clock_layout(cr, text, max_w, font_desc, round_stroke);
@@ -1692,6 +1796,8 @@ fn draw_liquid_glass_clock_text(
     max_w: f64,
     font_desc: &str,
     round_stroke: f64,
+    glass_refraction: f64,
+    glass_rim_opacity: f64,
     screen_w: f64,
     shift_x: f64,
     cur_y: f64,
@@ -1704,6 +1810,8 @@ fn draw_liquid_glass_clock_text(
         return;
     }
 
+    let refr_scale = glass_refraction.clamp(0.25, 1.75);
+    let rim_scale = glass_rim_opacity.clamp(0.0, 1.5);
     let (bg_w, bg_h) = cached_bg_pixels.map(|b| (b.w, b.h)).unwrap_or((0, 0));
     let key = (
         text.to_string(),
@@ -1713,6 +1821,9 @@ fn draw_liquid_glass_clock_text(
         shift_x.round() as i32,
         cur_y.round() as i32,
         (cur_scale * 1000.0).round() as i32,
+        (round_stroke * 10.0).round() as i32,
+        (refr_scale * 100.0).round() as i32,
+        (rim_scale * 100.0).round() as i32,
     );
 
     if cached_clock.as_ref().is_some_and(|c| c.key == key) {
@@ -1751,13 +1862,17 @@ fn draw_liquid_glass_clock_text(
     if let Ok(cr_m) = cairo::Context::new(&mask_surf) {
         cr_m.set_antialias(cairo::Antialias::Best);
         cr_m.move_to(pad_f - ink_rect.x() as f64, pad_f - ink_rect.y() as f64);
-        pangocairo::functions::layout_path(&cr_m, &layout);
         cr_m.set_source_rgba(1.0, 1.0, 1.0, 1.0);
-        let _ = cr_m.fill_preserve();
-        cr_m.set_line_join(cairo::LineJoin::Round);
-        cr_m.set_line_cap(cairo::LineCap::Round);
-        cr_m.set_line_width(round_stroke);
-        let _ = cr_m.stroke();
+        if round_stroke > 0.01 {
+            pangocairo::functions::layout_path(&cr_m, &layout);
+            let _ = cr_m.fill_preserve();
+            cr_m.set_line_join(cairo::LineJoin::Round);
+            cr_m.set_line_cap(cairo::LineCap::Round);
+            cr_m.set_line_width(round_stroke);
+            let _ = cr_m.stroke();
+        } else {
+            pangocairo::functions::show_layout(&cr_m, &layout);
+        }
     }
 
     let mask_stride = mask_surf.stride() as usize;
@@ -1821,7 +1936,7 @@ fn draw_liquid_glass_clock_text(
     };
 
     let bevel_px = 7.5_f64;
-    let max_throw = 34.0_f64;
+    let max_throw = 34.0_f64 * refr_scale;
     let vol_w = 14.0_f64;
     let l1_len = (0.64_f64 * 0.64 + 0.77 * 0.77).sqrt();
     let l1x = -0.64 / l1_len;
@@ -1951,7 +2066,7 @@ fn draw_liquid_glass_clock_text(
                     * smoothstep(7.0, 1.2, edge_dist)
                     * smoothstep(0.0, 1.2, edge_dist)
                     * 0.14;
-                let spec_mix = (aniso_rim + dome_catch).min(0.44);
+                let spec_mix = ((aniso_rim + dome_catch) * rim_scale).min(0.65);
                 cr_v = (cr_v + (1.0 - cr_v) * spec_mix).clamp(0.0, 1.0);
                 cg_v = (cg_v + (1.0 - cg_v) * spec_mix).clamp(0.0, 1.0);
                 cb_v = (cb_v + (1.0 - cb_v) * spec_mix).clamp(0.0, 1.0);
@@ -1989,6 +2104,84 @@ fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn draw_plain_pill(
+    cr: &cairo::Context,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    r: f64,
+    card_opacity: f64,
+    alpha: f64,
+    is_error: bool,
+) {
+    if w <= 2.0 || h <= 2.0 || alpha <= 0.005 {
+        return;
+    }
+    let rad = r.min(w * 0.5).min(h * 0.5);
+    let fill_a = card_opacity.clamp(0.10, 0.85) * alpha;
+
+    cr.save().ok();
+    // Soft 2-layer drop shadow
+    rounded_rect_path(cr, x, y + 4.0, w, h, rad);
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.18 * alpha);
+    let _ = cr.fill();
+
+    rounded_rect_path(cr, x, y + 1.5, w, h, rad);
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.10 * alpha);
+    let _ = cr.fill();
+
+    // Matte dark translucent capsule fill
+    rounded_rect_path(cr, x, y, w, h, rad);
+    cr.set_source_rgba(0.09, 0.10, 0.13, fill_a);
+    let _ = cr.fill();
+
+    // Clean 1.0 px border
+    rounded_rect_path(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, (rad - 0.5).max(0.0));
+    if is_error {
+        cr.set_source_rgba(1.0, 0.36, 0.32, 0.72 * alpha);
+    } else {
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.18 * alpha);
+    }
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+    cr.restore().ok();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_lock_pill(
+    cr: &cairo::Context,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    r: f64,
+    cfg: &LockScreenConfig,
+    cached_bg_pixels: Option<&BgPixels>,
+    alpha: f64,
+    is_error: bool,
+) {
+    match cfg.style {
+        LockScreenStyle::LiquidGlass => draw_liquid_glass_pill(
+            cr,
+            x,
+            y,
+            w,
+            h,
+            r,
+            cached_bg_pixels,
+            alpha,
+            is_error,
+            cfg.glass_refraction,
+            cfg.glass_rim_opacity,
+        ),
+        LockScreenStyle::Plain => {
+            draw_plain_pill(cr, x, y, w, h, r, cfg.plain_card_opacity, alpha, is_error)
+        }
+    }
+}
+
 /// Renders authentic Apple WWDC25 Clear Liquid Glass (v8):
 /// silky 1.5px antialiased borders, bell-shaped Fresnel specular rim, floating-just-over-surface
 /// 2-layer 3D shadow with translucent bottom caustic pool, and 3-tap meniscus refraction.
@@ -2003,10 +2196,15 @@ fn draw_liquid_glass_pill(
     cached_bg_pixels: Option<&BgPixels>,
     alpha: f64,
     is_error: bool,
+    glass_refraction: f64,
+    glass_rim_opacity: f64,
 ) {
     if w <= 2.0 || h <= 2.0 || alpha <= 0.005 {
         return;
     }
+
+    let refr_scale = glass_refraction.clamp(0.25, 1.75);
+    let rim_scale = glass_rim_opacity.clamp(0.0, 1.5);
 
     let sh_pad = 32_i32;
     let pad_f = sh_pad as f64;
@@ -2020,7 +2218,7 @@ fn draw_liquid_glass_pill(
         let half_h = h * 0.5;
         let rad = r.min(half_w).min(half_h);
         let bevel_px = (h * 0.205).clamp(7.0, 13.0);
-        let max_throw = (h * 1.28).clamp(36.0, 96.0);
+        let max_throw = (h * 1.28).clamp(36.0, 96.0) * refr_scale;
         let vol_w = (h * 0.455).clamp(15.0, 34.0);
 
         let l1_len = (0.64_f64 * 0.64 + 0.77 * 0.77).sqrt();
@@ -2169,7 +2367,7 @@ fn draw_liquid_glass_pill(
                             * smoothstep(7.5, 1.2, edge_dist)
                             * smoothstep(0.0, 1.4, edge_dist)
                             * 0.13;
-                        (aniso_rim + corner_kiss + dome_catch).min(0.56)
+                        ((aniso_rim + corner_kiss + dome_catch) * rim_scale).min(0.75)
                     };
 
                     cr_v = (cr_v + (sr - cr_v) * rim_mix).clamp(0.0, 1.0);

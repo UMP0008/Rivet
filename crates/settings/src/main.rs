@@ -9,7 +9,7 @@ use gtk::{
     PasswordEntry, ProgressBar, Scale, ScrolledWindow, Separator, Stack, StackTransitionType,
     StringList, Switch,
 };
-use rivet_core::config::{AnimationMode, RivetConfig, parse_hex_rgb};
+use rivet_core::config::{AnimationMode, LockScreenStyle, RivetConfig, parse_hex_rgb};
 use rivet_core::state::{ClockStyle, ThemeState};
 use rivet_desktop_widgets::model::{DesktopWidgetKind, DesktopWidgetsLayout, WidgetAlign};
 use std::cell::{Cell, RefCell};
@@ -1270,8 +1270,127 @@ fn build_notch_page(ctx: &AppCtx) -> GtkBox {
 fn build_lock_page(ctx: &AppCtx) -> GtkBox {
     let page = page_shell(
         "Lock Screen",
-        "Customize clock typeface, scale, color hierarchy, wallpaper dim scrim, and lock screen widgets.",
+        "Switch between Liquid Glass and Plain lock screen styles, and customize typography, colors, and widgets.",
     );
+
+    page.append(&section_title("Style & Material"));
+    let g_style = group_box();
+
+    let cur_style = ctx.cfg.borrow().lock_screen.style;
+    let liquid_group = GtkBox::new(Orientation::Vertical, 0);
+    liquid_group.set_visible(cur_style == LockScreenStyle::LiquidGlass);
+    let plain_group = GtkBox::new(Orientation::Vertical, 0);
+    plain_group.set_visible(cur_style == LockScreenStyle::Plain);
+
+    let style_row = setting_row(
+        "Lock Screen Style",
+        "Choose between refractive Liquid Glass or a clean Plain matte layout",
+    );
+    let style_tray = GtkBox::new(Orientation::Horizontal, 2);
+    style_tray.add_css_class("seg-tray");
+    let styles = [
+        ("Liquid Glass", LockScreenStyle::LiquidGlass),
+        ("Plain", LockScreenStyle::Plain),
+    ];
+    let style_btns: Rc<RefCell<Vec<(LockScreenStyle, Button)>>> = Rc::new(RefCell::new(Vec::new()));
+    for (label, st) in styles {
+        let b = Button::with_label(label);
+        b.add_css_class("seg-btn");
+        if cur_style == st {
+            b.add_css_class("active");
+        }
+        let ctx_s = ctx.clone();
+        let btns = style_btns.clone();
+        let lg = liquid_group.clone();
+        let pg = plain_group.clone();
+        b.connect_clicked(move |_| {
+            ctx_s.cfg.borrow_mut().lock_screen.style = st;
+            for (kind, btn) in btns.borrow().iter() {
+                if *kind == st {
+                    btn.add_css_class("active");
+                } else {
+                    btn.remove_css_class("active");
+                }
+            }
+            lg.set_visible(st == LockScreenStyle::LiquidGlass);
+            pg.set_visible(st == LockScreenStyle::Plain);
+            let msg = match st {
+                LockScreenStyle::LiquidGlass => "Liquid Glass lock screen enabled",
+                LockScreenStyle::Plain => "Plain lock screen enabled",
+            };
+            ctx_s.save_and_reload(msg);
+        });
+        style_btns.borrow_mut().push((st, b.clone()));
+        style_tray.append(&b);
+    }
+    style_row.append(&style_tray);
+    g_style.append(&style_row);
+    g_style.append(&row_sep());
+
+    let cur_rounded = ctx.cfg.borrow().lock_screen.clock_rounded;
+    let ctx_rnd = ctx.clone();
+    g_style.append(&switch_row(
+        "Rounded Clock Corners",
+        "Smooth rounded clock terminals for Liquid Glass and Plain styles",
+        cur_rounded,
+        move |v| {
+            ctx_rnd.cfg.borrow_mut().lock_screen.clock_rounded = v;
+            ctx_rnd.save_and_reload("Lock clock corners saved");
+        },
+    ));
+
+    liquid_group.append(&row_sep());
+    let cur_refr = ctx.cfg.borrow().lock_screen.glass_refraction * 100.0;
+    let ctx_refr = ctx.clone();
+    liquid_group.append(&slider_row(
+        "Glass Refraction",
+        "Optical bending strength along Liquid Glass edges",
+        25.0,
+        175.0,
+        5.0,
+        cur_refr,
+        "%",
+        move |v| {
+            ctx_refr.cfg.borrow_mut().lock_screen.glass_refraction = v / 100.0;
+            ctx_refr.save_and_reload("Glass refraction saved");
+        },
+    ));
+    liquid_group.append(&row_sep());
+    let cur_rim = ctx.cfg.borrow().lock_screen.glass_rim_opacity * 100.0;
+    let ctx_rim = ctx.clone();
+    liquid_group.append(&slider_row(
+        "Glass Specular Rim",
+        "Intensity of the soft Fresnel highlight along glass borders",
+        0.0,
+        150.0,
+        5.0,
+        cur_rim,
+        "%",
+        move |v| {
+            ctx_rim.cfg.borrow_mut().lock_screen.glass_rim_opacity = v / 100.0;
+            ctx_rim.save_and_reload("Glass rim saved");
+        },
+    ));
+    g_style.append(&liquid_group);
+
+    plain_group.append(&row_sep());
+    let cur_plain_op = ctx.cfg.borrow().lock_screen.plain_card_opacity * 100.0;
+    let ctx_po = ctx.clone();
+    plain_group.append(&slider_row(
+        "Card Opacity",
+        "Matte capsule fill opacity for password, media, and notifications",
+        10.0,
+        85.0,
+        5.0,
+        cur_plain_op,
+        "%",
+        move |v| {
+            ctx_po.cfg.borrow_mut().lock_screen.plain_card_opacity = v / 100.0;
+            ctx_po.save_and_reload("Plain card opacity saved");
+        },
+    ));
+    g_style.append(&plain_group);
+    page.append(&g_style);
 
     page.append(&section_title("Typography & Colors"));
     let g1 = group_box();
