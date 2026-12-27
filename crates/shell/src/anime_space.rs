@@ -91,9 +91,7 @@ impl AnimeSpaceState {
         let base = std::env::var_os("XDG_STATE_HOME")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state"))
-            })?;
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
         Some(base.join("rivet").join("anime-space.json"))
     }
 
@@ -401,7 +399,8 @@ impl AnimeSpaceSurface {
         if current_tab == ActiveTab::Discover {
             let items = self.trending.borrow().clone();
             if items.is_empty() {
-                let lbl = gtk::Label::new(Some("Loading live seasonal trending anime from AniList…"));
+                let lbl =
+                    gtk::Label::new(Some("Loading live seasonal trending anime from AniList…"));
                 lbl.add_css_class("anime-sub");
                 lbl.set_margin_top(24);
                 self.list_box.append(&lbl);
@@ -488,7 +487,9 @@ impl AnimeSpaceSurface {
             .collect();
 
         if entries.is_empty() {
-            let lbl = gtk::Label::new(Some("No anime in this list yet — add one above or check Discover!"));
+            let lbl = gtk::Label::new(Some(
+                "No anime in this list yet — add one above or check Discover!",
+            ));
             lbl.add_css_class("anime-sub");
             lbl.set_margin_top(24);
             self.list_box.append(&lbl);

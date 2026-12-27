@@ -1,9 +1,9 @@
-use rivet_core::config::AnimationMode;
-use rivet_core::fluid::{AnchorOrigin, FluidContour, FluidSpec};
 use gtk::cairo;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::{Application, ApplicationWindow, DrawingArea, GestureClick};
+use rivet_core::config::AnimationMode;
+use rivet_core::fluid::{AnchorOrigin, FluidContour, FluidSpec};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -150,7 +150,12 @@ impl FluidWidget {
 
 /// Applies an input region matching the settled contour rect so transparent
 /// headroom around the fluid surface passes pointer clicks through.
-pub fn apply_settled_input_region(window: &ApplicationWindow, spec: FluidSpec, view_w: i32, view_h: i32) {
+pub fn apply_settled_input_region(
+    window: &ApplicationWindow,
+    spec: FluidSpec,
+    view_w: i32,
+    view_h: i32,
+) {
     let Some(surface) = window.surface() else {
         return;
     };

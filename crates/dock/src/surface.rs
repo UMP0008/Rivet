@@ -55,14 +55,17 @@ struct DockHitRegions {
     add_button: Option<RectF>,
     pin_button: Option<(String, RectF)>,
     icons: Vec<(String, RectF)>,
-    previews: Vec<(String, RectF)>,      // (window_address, rect)
-    picker_items: Vec<(usize, RectF)>,   // (desktop_apps index, rect)
+    previews: Vec<(String, RectF)>,    // (window_address, rect)
+    picker_items: Vec<(usize, RectF)>, // (desktop_apps index, rect)
 }
 
 impl DockHitRegions {
     fn is_clickable(&self, x: f64, y: f64) -> bool {
         self.add_button.is_some_and(|r| r.contains(x, y))
-            || self.pin_button.as_ref().is_some_and(|(_, r)| r.contains(x, y))
+            || self
+                .pin_button
+                .as_ref()
+                .is_some_and(|(_, r)| r.contains(x, y))
             || self.icons.iter().any(|(_, r)| r.contains(x, y))
             || self.previews.iter().any(|(_, r)| r.contains(x, y))
             || self.picker_items.iter().any(|(_, r)| r.contains(x, y))
@@ -378,7 +381,8 @@ impl DockSurface {
                     return glib::Propagation::Proceed;
                 }
                 let max_scroll = picker_max_scroll(rt.desktop_apps.len());
-                rt.model.picker_scroll = (rt.model.picker_scroll + dy * 46.0).clamp(0.0, max_scroll);
+                rt.model.picker_scroll =
+                    (rt.model.picker_scroll + dy * 46.0).clamp(0.0, max_scroll);
                 drop(rt);
                 h.area.queue_draw();
                 glib::Propagation::Stop
@@ -457,25 +461,30 @@ impl DockSurface {
 
                 // Check preview card or dock app icon.
                 enum IconAction {
-                    Focus { addr: String, close_dock: bool },
-                    Minimize { addr: String },
-                    Launch { group: DockAppGroup, apps: Vec<AppRecord> },
+                    Focus {
+                        addr: String,
+                        close_dock: bool,
+                    },
+                    Minimize {
+                        addr: String,
+                    },
+                    Launch {
+                        group: DockAppGroup,
+                        apps: Vec<AppRecord>,
+                    },
                     None,
                 }
                 let action = {
                     let rt = h.runtime.borrow();
-                    if let Some((addr, _)) = rt
-                        .hits
-                        .previews
-                        .iter()
-                        .find(|(_, r)| r.contains(x, y))
+                    if let Some((addr, _)) = rt.hits.previews.iter().find(|(_, r)| r.contains(x, y))
                     {
                         IconAction::Focus {
                             addr: addr.clone(),
                             close_dock: true,
                         }
                     } else if let Some(class_key) = rt.hits.icon_at(x, y) {
-                        if let Some(group) = rt.model.slots.iter().find(|s| s.class_key == class_key)
+                        if let Some(group) =
+                            rt.model.slots.iter().find(|s| s.class_key == class_key)
                         {
                             if let Some(win) = group.windows.first() {
                                 // Clicking the currently focused active app minimizes it cleanly;
@@ -731,9 +740,7 @@ impl DockSurface {
                 rt.last_tick_us = Some(now_us);
                 let anim = rt.anim_mode;
                 let model_copy = rt.model.clone();
-                let frame = rt
-                    .physics
-                    .step(&model_copy, SURFACE_WIDTH as f64, dt, anim);
+                let frame = rt.physics.step(&model_copy, SURFACE_WIDTH as f64, dt, anim);
 
                 // Tight dynamic input region (dock bar + preview or picker shelf if open).
                 let cx = SURFACE_WIDTH as f64 * 0.5;
@@ -861,8 +868,7 @@ fn draw_dock_and_shelves(
                 let group = model.slots.iter().find(|s| s.class_key == icon.class_key);
                 let is_running = group.is_some_and(DockAppGroup::is_running);
                 let ix = (icon.cx - icon.size * 0.5).round();
-                let iy = (dock_y
-                    + (dock_h - icon.size) * 0.5
+                let iy = (dock_y + (dock_h - icon.size) * 0.5
                     - if icon.is_active { 2.0 } else { 0.0 })
                 .round();
                 let rect = RectF {
@@ -921,8 +927,8 @@ fn draw_dock_and_shelves(
                     cr.set_source_rgba(ar, ag, ab, 0.96 * content_alpha);
                     let _ = cr.fill();
                 } else if is_running {
-                    let all_minimized = group
-                        .is_some_and(|g| g.windows.iter().all(|w| w.is_minimized()));
+                    let all_minimized =
+                        group.is_some_and(|g| g.windows.iter().all(|w| w.is_minimized()));
                     let py = (view_h - 6.0).round();
                     if all_minimized {
                         // Subtle amber dash under minimized apps so you know clicking restores them.
@@ -989,7 +995,11 @@ fn draw_dock_and_shelves(
                     1.0,
                     1.0,
                     1.0,
-                    (if model.picker_open || btn_hov { 0.96 } else { 0.70 }) * content_alpha,
+                    (if model.picker_open || btn_hov {
+                        0.96
+                    } else {
+                        0.70
+                    }) * content_alpha,
                 );
                 cr.set_line_width(1.6);
                 cr.set_line_cap(cairo::LineCap::Round);
@@ -1081,8 +1091,8 @@ fn draw_running_preview_shelf(
     let gap = 10.0;
     let header_h = 28.0;
     let max_cards = group.windows.len().min(4);
-    let shelf_w = (max_cards as f64 * card_w + (max_cards.saturating_sub(1)) as f64 * gap + 20.0)
-        .max(216.0);
+    let shelf_w =
+        (max_cards as f64 * card_w + (max_cards.saturating_sub(1)) as f64 * gap + 20.0).max(216.0);
     let shelf_h = header_h + card_h + 16.0;
     let shelf_x = (icon_cx - shelf_w * 0.5)
         .clamp(12.0, view_w - shelf_w - 12.0)
@@ -1182,12 +1192,7 @@ fn draw_running_preview_shelf(
         let hovered = pointer_xy.is_some_and(|(px, py)| card_rect.contains(px, py));
 
         rounded_rect_path(cr, cx_card, cy_card, card_w, card_h, 11.0);
-        cr.set_source_rgba(
-            1.0,
-            1.0,
-            1.0,
-            (if hovered { 0.14 } else { 0.07 }) * p_alpha,
-        );
+        cr.set_source_rgba(1.0, 1.0, 1.0, (if hovered { 0.14 } else { 0.07 }) * p_alpha);
         let _ = cr.fill();
 
         if win.focus_history_id == 0 {
@@ -1507,17 +1512,19 @@ fn draw_favourite_picker_shelf(
                 (if hovered { 0.24 } else { 0.14 }) * p_alpha,
             );
         } else {
-            cr.set_source_rgba(
-                1.0,
-                1.0,
-                1.0,
-                (if hovered { 0.12 } else { 0.04 }) * p_alpha,
-            );
+            cr.set_source_rgba(1.0, 1.0, 1.0, (if hovered { 0.12 } else { 0.04 }) * p_alpha);
         }
         let _ = cr.fill();
 
         if is_pinned {
-            rounded_rect_path(cr, tx + 0.5, ty + 0.5, cell_w - 1.0, PICKER_CELL_H - 1.0, 10.0);
+            rounded_rect_path(
+                cr,
+                tx + 0.5,
+                ty + 0.5,
+                cell_w - 1.0,
+                PICKER_CELL_H - 1.0,
+                10.0,
+            );
             cr.set_source_rgba(accent.0, accent.1, accent.2, 0.55 * p_alpha);
             cr.set_line_width(1.0);
             let _ = cr.stroke();
@@ -1639,7 +1646,14 @@ fn bottom_dock_path(cr: &cairo::Context, x: f64, bottom_y: f64, w: f64, h: f64) 
     cr.line_to((x + w - tr).max(x + tr), top_y);
     cr.arc(x + w - tr, top_y + tr, tr, -FRAC_PI_2, 0.0);
     cr.line_to(x + w, bottom_y - sr);
-    cr.curve_to(x + w, bottom_y - sr * 0.4, x + w, bottom_y, x + w + sr, bottom_y);
+    cr.curve_to(
+        x + w,
+        bottom_y - sr * 0.4,
+        x + w,
+        bottom_y,
+        x + w + sr,
+        bottom_y,
+    );
     cr.close_path();
 }
 
@@ -1737,11 +1751,7 @@ fn find_desktop_app<'a>(class_key: &str, apps: &'a [AppRecord]) -> Option<&'a Ap
             .filter(|c| c.is_ascii_alphanumeric())
             .map(|c| c.to_ascii_lowercase())
             .collect();
-        let icon_lower = app
-            .icon
-            .as_deref()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+        let icon_lower = app.icon.as_deref().unwrap_or_default().to_ascii_lowercase();
         id == lower
             || id == short
             || name_compact == short

@@ -43,12 +43,7 @@ pub fn spawn_weather_monitor(tx: mpsc::UnboundedSender<WeatherSnapshot>) {
 
 async fn fetch_weather() -> Option<WeatherSnapshot> {
     let out = Command::new("curl")
-        .args([
-            "-sS",
-            "--max-time",
-            "6",
-            "https://wttr.in/?format=%t|%C|%l",
-        ])
+        .args(["-sS", "--max-time", "6", "https://wttr.in/?format=%t|%C|%l"])
         .output()
         .await
         .ok()?;
@@ -81,7 +76,12 @@ pub fn parse_wttr_line(raw: &str) -> Option<WeatherSnapshot> {
     }
 
     let kind = classify_condition(cond_raw);
-    let location = loc_raw.split(',').next().unwrap_or(loc_raw).trim().to_string();
+    let location = loc_raw
+        .split(',')
+        .next()
+        .unwrap_or(loc_raw)
+        .trim()
+        .to_string();
 
     Some(WeatherSnapshot {
         temp: temp_clean,
@@ -95,7 +95,11 @@ fn classify_condition(cond: &str) -> WeatherKind {
     let c = cond.to_ascii_lowercase();
     if c.contains("thunder") || c.contains("storm") {
         WeatherKind::Storm
-    } else if c.contains("snow") || c.contains("sleet") || c.contains("blizzard") || c.contains("ice") {
+    } else if c.contains("snow")
+        || c.contains("sleet")
+        || c.contains("blizzard")
+        || c.contains("ice")
+    {
         WeatherKind::Snow
     } else if c.contains("rain") || c.contains("drizzle") || c.contains("shower") {
         WeatherKind::Rain

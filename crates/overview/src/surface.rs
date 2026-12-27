@@ -236,9 +236,7 @@ impl OverviewSurface {
                             })
                         };
                         if let Some(addr) = sel_addr {
-                            h.runtime
-                                .borrow()
-                                .emit(OverviewAction::FocusWindow(addr));
+                            h.runtime.borrow().emit(OverviewAction::FocusWindow(addr));
                         }
                         h.close();
                         return glib::Propagation::Stop;
@@ -305,9 +303,7 @@ impl OverviewSurface {
                             wins.get(idx).map(|w| w.address.clone())
                         };
                         if let Some(addr) = addr {
-                            h.runtime
-                                .borrow()
-                                .emit(OverviewAction::CloseWindow(addr));
+                            h.runtime.borrow().emit(OverviewAction::CloseWindow(addr));
                         }
                         return glib::Propagation::Stop;
                     }
@@ -391,12 +387,7 @@ impl OverviewSurface {
         {
             let h = handle.clone();
             click.connect_released(move |_, _, x, y| {
-                let was_dragging = h
-                    .runtime
-                    .borrow()
-                    .drag
-                    .as_ref()
-                    .is_some_and(|d| d.active);
+                let was_dragging = h.runtime.borrow().drag.as_ref().is_some_and(|d| d.active);
                 if was_dragging {
                     return;
                 }
@@ -409,9 +400,7 @@ impl OverviewSurface {
                             rt.selected_win_idx = None;
                         }
                         h.area.queue_draw();
-                        h.runtime
-                            .borrow()
-                            .emit(OverviewAction::SwitchWorkspace(id));
+                        h.runtime.borrow().emit(OverviewAction::SwitchWorkspace(id));
                     }
                     Some(HitTarget::ToggleWorkspaceTile) => {
                         h.runtime
@@ -419,9 +408,7 @@ impl OverviewSurface {
                             .emit(OverviewAction::ToggleWorkspaceTiling);
                     }
                     Some(HitTarget::FocusWindow(addr)) => {
-                        h.runtime
-                            .borrow()
-                            .emit(OverviewAction::FocusWindow(addr));
+                        h.runtime.borrow().emit(OverviewAction::FocusWindow(addr));
                         h.close();
                     }
                     Some(HitTarget::MinimizeWindow(addr)) => {
@@ -430,9 +417,7 @@ impl OverviewSurface {
                             .emit(OverviewAction::MinimizeWindow(addr));
                     }
                     Some(HitTarget::CloseWindow(addr)) => {
-                        h.runtime
-                            .borrow()
-                            .emit(OverviewAction::CloseWindow(addr));
+                        h.runtime.borrow().emit(OverviewAction::CloseWindow(addr));
                     }
                     Some(HitTarget::ToggleWindowFloat(addr)) => {
                         h.runtime
@@ -511,9 +496,7 @@ impl OverviewSurface {
                         let fy = d.start_y + dy;
                         match rt.hits.at(fx, fy) {
                             Some(HitTarget::Workspace(ws_id))
-                            | Some(HitTarget::AddWorkspace(ws_id)) => {
-                                Some((d.address, ws_id))
-                            }
+                            | Some(HitTarget::AddWorkspace(ws_id)) => Some((d.address, ws_id)),
                             _ => None,
                         }
                     } else {
@@ -522,10 +505,12 @@ impl OverviewSurface {
                 };
                 h.area.set_cursor_from_name(None);
                 if let Some((address, workspace_id)) = drop_action {
-                    h.runtime.borrow().emit(OverviewAction::MoveWindowToWorkspace {
-                        address,
-                        workspace_id,
-                    });
+                    h.runtime
+                        .borrow()
+                        .emit(OverviewAction::MoveWindowToWorkspace {
+                            address,
+                            workspace_id,
+                        });
                 }
                 h.area.queue_draw();
             });
@@ -756,7 +741,12 @@ fn draw_overview(
     for (idx, ws) in model.workspaces.iter().enumerate() {
         let px = (strip_x + 10.0 + idx as f64 * (ws_pill_w + ws_gap)).round();
         let py = (strip_y + 7.0).round();
-        let rect = RectF { x: px, y: py, w: ws_pill_w, h: ws_pill_h };
+        let rect = RectF {
+            x: px,
+            y: py,
+            w: ws_pill_w,
+            h: ws_pill_h,
+        };
         hits.targets.push((HitTarget::Workspace(ws.id), rect));
         let active = ws.id == model.active_workspace_id;
         let hov = pointer_xy.is_some_and(|(mx, my)| rect.contains(mx, my));
@@ -775,7 +765,14 @@ fn draw_overview(
         }
         let _ = cr.fill();
         if is_drop_target {
-            rounded_rect_path(cr, px - 1.5, py - 1.5, ws_pill_w + 3.0, ws_pill_h + 3.0, 18.5);
+            rounded_rect_path(
+                cr,
+                px - 1.5,
+                py - 1.5,
+                ws_pill_w + 3.0,
+                ws_pill_h + 3.0,
+                18.5,
+            );
             cr.set_source_rgba(1.0, 1.0, 1.0, 0.75 * t);
             cr.set_line_width(1.5);
             let _ = cr.stroke();
@@ -803,7 +800,13 @@ fn draw_overview(
             let start_dx = px + ws_pill_w * 0.5 - (dots as f64 - 1.0) * dot_gap * 0.5;
             cr.set_source_rgba(fg.0, fg.1, fg.2, 0.65 * t);
             for d in 0..dots {
-                cr.arc(start_dx + d as f64 * dot_gap, py + ws_pill_h - 5.5, 1.4, 0.0, 2.0 * PI);
+                cr.arc(
+                    start_dx + d as f64 * dot_gap,
+                    py + ws_pill_h - 5.5,
+                    1.4,
+                    0.0,
+                    2.0 * PI,
+                );
                 let _ = cr.fill();
             }
         }
@@ -813,8 +816,14 @@ fn draw_overview(
     let next_ws = model.next_empty_workspace_id();
     let plus_x = (strip_x + 10.0 + ws_count as f64 * (ws_pill_w + ws_gap)).round();
     let plus_y = (strip_y + 7.0).round();
-    let plus_rect = RectF { x: plus_x, y: plus_y, w: ws_pill_w, h: ws_pill_h };
-    hits.targets.push((HitTarget::AddWorkspace(next_ws), plus_rect));
+    let plus_rect = RectF {
+        x: plus_x,
+        y: plus_y,
+        w: ws_pill_w,
+        h: ws_pill_h,
+    };
+    hits.targets
+        .push((HitTarget::AddWorkspace(next_ws), plus_rect));
     let plus_hov = pointer_xy.is_some_and(|(mx, my)| plus_rect.contains(mx, my));
     let plus_drop = active_drag.is_some() && plus_hov;
     if plus_hov {
@@ -908,8 +917,14 @@ fn draw_overview(
         let btn_w = 104.0;
         let btn_h = 30.0;
         let btn_x = (grid_x + grid_w - btn_w).round();
-        let btn_rect = RectF { x: btn_x, y: header_y, w: btn_w, h: btn_h };
-        hits.targets.push((HitTarget::ToggleWorkspaceTile, btn_rect));
+        let btn_rect = RectF {
+            x: btn_x,
+            y: header_y,
+            w: btn_w,
+            h: btn_h,
+        };
+        hits.targets
+            .push((HitTarget::ToggleWorkspaceTile, btn_rect));
         let btn_hov = pointer_xy.is_some_and(|(mx, my)| btn_rect.contains(mx, my));
         rounded_rect_path(cr, btn_x, header_y, btn_w, btn_h, 15.0);
         cr.set_source_rgba(1.0, 1.0, 1.0, (if btn_hov { 0.18 } else { 0.10 }) * t);
@@ -978,7 +993,11 @@ fn draw_overview(
             let cw = ((grid_w - g) * 0.5).min(480.0).floor();
             (2usize, cw, 310.0, g)
         } else {
-            let c = if wins.len() <= 4 || grid_w < 860.0 { 2 } else { 3 };
+            let c = if wins.len() <= 4 || grid_w < 860.0 {
+                2
+            } else {
+                3
+            };
             let g = 18.0;
             let cw = ((grid_w - g * (c as f64 - 1.0)) / c as f64)
                 .min(380.0)
@@ -1024,7 +1043,11 @@ fn draw_overview(
         let min_header = format!(
             "Minimized · {} {} (click to restore)",
             minimized.len(),
-            if minimized.len() == 1 { "window" } else { "windows" }
+            if minimized.len() == 1 {
+                "window"
+            } else {
+                "windows"
+            }
         );
         draw_pango_text(
             cr,
@@ -1117,7 +1140,12 @@ fn draw_window_card(
     thumbnail: Option<&cairo::ImageSurface>,
     hits: &mut OverviewHitMap,
 ) {
-    let base_rect = RectF { x: cx, y: cy, w: card_w, h: card_h };
+    let base_rect = RectF {
+        x: cx,
+        y: cy,
+        w: card_w,
+        h: card_h,
+    };
     hits.targets
         .push((HitTarget::FocusWindow(win.address.clone()), base_rect));
     let card_hov = pointer_xy.is_some_and(|(mx, my)| base_rect.contains(mx, my)) || is_kb_selected;
@@ -1147,7 +1175,13 @@ fn draw_window_card(
     rounded_rect_path(cr, cx, cy, card_w, card_h, 20.0);
     cr.clip();
     let grad = cairo::LinearGradient::new(cx, cy, cx, cy + 54.0);
-    grad.add_color_stop_rgba(0.0, cr_a, cg_a, cb_a, (if card_hov { 0.24 } else { 0.14 }) * t);
+    grad.add_color_stop_rgba(
+        0.0,
+        cr_a,
+        cg_a,
+        cb_a,
+        (if card_hov { 0.24 } else { 0.14 }) * t,
+    );
     grad.add_color_stop_rgba(1.0, cr_a, cg_a, cb_a, 0.0);
     let _ = cr.set_source(&grad);
     cr.rectangle(cx, cy, card_w, 54.0);
@@ -1445,8 +1479,12 @@ fn resolve_icon_hint(class_key: &str, apps: &[AppRecord]) -> String {
             || icon_lower == lower
             || icon_lower == short
             || (short == "vscode" && (id.contains("code") || icon_lower.contains("vscode")))
-            || (lower.starts_with("brave") && (id.contains("brave") || icon_lower.contains("brave")));
-        if matched && let Some(ref ic) = app.icon && !ic.trim().is_empty() {
+            || (lower.starts_with("brave")
+                && (id.contains("brave") || icon_lower.contains("brave")));
+        if matched
+            && let Some(ref ic) = app.icon
+            && !ic.trim().is_empty()
+        {
             return ic.clone();
         }
     }

@@ -15,8 +15,7 @@ use rivet_services::wallpaper::{
     list_wallpaper_outputs, pretty_wallpaper_name, query_current_wallpaper,
 };
 use rivet_ui::fluid_surface::{
-    BackdropCatcher, FluidWidget, LayerKeyboardPolicy, configure_layer_window,
-    set_target_monitor,
+    BackdropCatcher, FluidWidget, LayerKeyboardPolicy, configure_layer_window, set_target_monitor,
 };
 use std::cell::{Cell, RefCell};
 use std::f64::consts::{FRAC_PI_2, PI};
@@ -258,9 +257,12 @@ impl WallpaperSwitcherSurface {
             set_target_monitor(&self.window, Some(m));
         }
         let this_dismiss = self.clone();
-        self.backdrop.show(monitor, Rc::new(move || {
-            this_dismiss.close();
-        }));
+        self.backdrop.show(
+            monitor,
+            Rc::new(move || {
+                this_dismiss.close();
+            }),
+        );
         self.window.present();
         self.fluid.open();
         self.refresh_outputs();
@@ -563,10 +565,7 @@ impl WallpaperSwitcherSurface {
             rt.active_accent = accent_rgb;
             rt.on_accent.clone()
         };
-        cb(
-            path.map(|p| p.to_string_lossy().into_owned()),
-            accent_rgb,
-        );
+        cb(path.map(|p| p.to_string_lossy().into_owned()), accent_rgb);
         self.rebuild_ui();
     }
 }

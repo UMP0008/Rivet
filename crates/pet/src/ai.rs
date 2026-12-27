@@ -598,9 +598,15 @@ fn run_observation_tool(cfg: &CompanionAiConfig, tool: &AgentTool) -> String {
     match tool {
         AgentTool::SysInfo => collect_sysinfo(),
         AgentTool::ListWindows => collect_hypr_windows(),
-        AgentTool::NowPlaying => run_capture("playerctl", &["metadata", "--format", "{{status}}: {{title}} - {{artist}}"]),
+        AgentTool::NowPlaying => run_capture(
+            "playerctl",
+            &["metadata", "--format", "{{status}}: {{title}} - {{artist}}"],
+        ),
         AgentTool::Weather => {
-            let w = run_capture("curl", &["-sS", "--max-time", "5", "https://wttr.in/?format=3"]);
+            let w = run_capture(
+                "curl",
+                &["-sS", "--max-time", "5", "https://wttr.in/?format=3"],
+            );
             if w.is_empty() {
                 "Weather unavailable".into()
             } else {
@@ -641,7 +647,8 @@ fn run_observation_tool(cfg: &CompanionAiConfig, tool: &AgentTool) -> String {
                 return "Invalid path".into();
             };
             if is_sensitive_read_path(&path) {
-                return "Access denied: reading credential, key, or secret files is blocked.".into();
+                return "Access denied: reading credential, key, or secret files is blocked."
+                    .into();
             }
             match std::fs::read_to_string(&path) {
                 Ok(s) => truncate_chars(&s, 1800),
@@ -693,9 +700,17 @@ fn collect_sysinfo() -> String {
         let mut avail_kb = 0u64;
         for l in mem.lines() {
             if let Some(rest) = l.strip_prefix("MemTotal:") {
-                total_kb = rest.split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or(0);
+                total_kb = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(0);
             } else if let Some(rest) = l.strip_prefix("MemAvailable:") {
-                avail_kb = rest.split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or(0);
+                avail_kb = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(0);
             }
         }
         if total_kb > 0 {
@@ -725,7 +740,10 @@ fn collect_sysinfo() -> String {
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(&active) {
         let class = v.get("class").and_then(|c| c.as_str()).unwrap_or("");
         let title = v.get("title").and_then(|t| t.as_str()).unwrap_or("");
-        let ws = v.pointer("/workspace/id").and_then(|w| w.as_i64()).unwrap_or(0);
+        let ws = v
+            .pointer("/workspace/id")
+            .and_then(|w| w.as_i64())
+            .unwrap_or(0);
         if !class.is_empty() {
             lines.push(format!("Active: [{class}] {title} (ws {ws})"));
         }
@@ -740,7 +758,10 @@ fn collect_hypr_windows() -> String {
     };
     let mut items = Vec::new();
     for w in arr.iter().take(15) {
-        let ws = w.pointer("/workspace/id").and_then(|i| i.as_i64()).unwrap_or(0);
+        let ws = w
+            .pointer("/workspace/id")
+            .and_then(|i| i.as_i64())
+            .unwrap_or(0);
         let class = w.get("class").and_then(|c| c.as_str()).unwrap_or("?");
         let title = w.get("title").and_then(|t| t.as_str()).unwrap_or("");
         items.push(format!("ws{ws}: {class} ({})", truncate_chars(title, 36)));
@@ -759,13 +780,19 @@ pub fn execute_command(cmd: &CompanionCommand) {
         CompanionCommand::FocusWindow(target) => {
             let clean = target.trim();
             if !clean.is_empty() {
-                spawn_detached("hyprctl", &["dispatch", "focuswindow", &format!("class:^(?i){clean}$")]);
+                spawn_detached(
+                    "hyprctl",
+                    &["dispatch", "focuswindow", &format!("class:^(?i){clean}$")],
+                );
             }
         }
         CompanionCommand::CloseWindow(target) => {
             let clean = target.trim();
             if !clean.is_empty() {
-                spawn_detached("hyprctl", &["dispatch", "closewindow", &format!("class:^(?i){clean}$")]);
+                spawn_detached(
+                    "hyprctl",
+                    &["dispatch", "closewindow", &format!("class:^(?i){clean}$")],
+                );
             }
         }
         CompanionCommand::SwitchWorkspace(ws) => {
@@ -1052,7 +1079,9 @@ pub fn speak_kokoro(cfg: &CompanionAiConfig, text: &str) -> bool {
         let script = if !configured_script.is_empty() {
             Some(configured_script.to_string())
         } else {
-            default_script.as_ref().map(|p| p.to_string_lossy().into_owned())
+            default_script
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned())
         };
         script.is_some_and(|s| synthesize_via_script(&s, cfg, text, &tmp_wav))
     } else if synthesize_via_http(cfg, text, &tmp_wav) {
@@ -1242,7 +1271,10 @@ fn is_sensitive_read_path(path: &std::path::Path) -> bool {
     let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let s = resolved.to_string_lossy().to_ascii_lowercase();
 
-    if s.starts_with("/proc/") || s.starts_with("/sys/") || s == "/etc/shadow" || s == "/etc/gshadow"
+    if s.starts_with("/proc/")
+        || s.starts_with("/sys/")
+        || s == "/etc/shadow"
+        || s == "/etc/gshadow"
     {
         return true;
     }
@@ -1332,7 +1364,10 @@ mod tests {
 
     #[test]
     fn parses_observation_tool_requests() {
-        assert_eq!(parse_tool_request("[tool:sysinfo]"), Some(AgentTool::SysInfo));
+        assert_eq!(
+            parse_tool_request("[tool:sysinfo]"),
+            Some(AgentTool::SysInfo)
+        );
         assert_eq!(
             parse_tool_request("[tool:read:~/notes.md]"),
             Some(AgentTool::ReadFile("~/notes.md".into()))

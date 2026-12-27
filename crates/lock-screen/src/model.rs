@@ -213,9 +213,12 @@ impl LockScreenModel {
     }
 
     pub fn has_active_media(&self) -> bool {
-        self.media
-            .as_ref()
-            .is_some_and(|m| matches!(m.status, MediaPlaybackStatus::Playing | MediaPlaybackStatus::Paused))
+        self.media.as_ref().is_some_and(|m| {
+            matches!(
+                m.status,
+                MediaPlaybackStatus::Playing | MediaPlaybackStatus::Paused
+            )
+        })
     }
 
     /// Computes live interpolated playback position in milliseconds.
@@ -306,9 +309,18 @@ mod tests {
                 duration_ms: 180_000,
             }),
             lyrics: vec![
-                LyricLine { time_ms: 5_000, text: "Line one".into() },
-                LyricLine { time_ms: 10_000, text: "Line two".into() },
-                LyricLine { time_ms: 15_000, text: "Line three".into() },
+                LyricLine {
+                    time_ms: 5_000,
+                    text: "Line one".into(),
+                },
+                LyricLine {
+                    time_ms: 10_000,
+                    text: "Line two".into(),
+                },
+                LyricLine {
+                    time_ms: 15_000,
+                    text: "Line three".into(),
+                },
             ],
             ..Default::default()
         };

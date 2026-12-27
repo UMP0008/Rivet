@@ -44,7 +44,9 @@ pub fn cpu_percent_delta(prev: CpuTimes, curr: CpuTimes) -> u8 {
     }
     let di = curr.idle.saturating_sub(prev.idle);
     let busy = dt.saturating_sub(di);
-    ((busy as f64 / dt as f64) * 100.0).round().clamp(0.0, 100.0) as u8
+    ((busy as f64 / dt as f64) * 100.0)
+        .round()
+        .clamp(0.0, 100.0) as u8
 }
 
 /// Parses `MemTotal` and `MemAvailable` (in kB) from `/proc/meminfo`.
@@ -69,7 +71,9 @@ pub fn parse_proc_meminfo(raw: &str) -> Option<(f64, f64, u8)> {
     let used = total.saturating_sub(avail);
     let used_gb = used as f64 / 1_048_576.0;
     let total_gb = total as f64 / 1_048_576.0;
-    let pct = ((used as f64 / total as f64) * 100.0).round().clamp(0.0, 100.0) as u8;
+    let pct = ((used as f64 / total as f64) * 100.0)
+        .round()
+        .clamp(0.0, 100.0) as u8;
     Some((used_gb, total_gb, pct))
 }
 

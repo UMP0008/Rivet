@@ -113,11 +113,7 @@ fn calibrate_wallpaper_accent(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
     } else {
         (s * 1.35).clamp(0.54, 0.84)
     };
-    let target_l = if s < 0.08 {
-        0.86
-    } else {
-        l.clamp(0.46, 0.62)
-    };
+    let target_l = if s < 0.08 { 0.86 } else { l.clamp(0.46, 0.62) };
 
     let (fr, fg, fb) = hsl_to_rgb(h, target_s, target_l);
     (
@@ -374,7 +370,9 @@ fn build_ui(app: &Application) {
                     }
                 }
             });
-            nav_buttons.borrow_mut().push(((*id).to_string(), btn.clone()));
+            nav_buttons
+                .borrow_mut()
+                .push(((*id).to_string(), btn.clone()));
             nav_list.append(&btn);
         }
     }
@@ -1107,7 +1105,10 @@ fn build_notch_page(ctx: &AppCtx) -> GtkBox {
     ));
     g1.append(&row_sep());
 
-    let style_row = setting_row("Clock Style", "Visual layout in the idle and expanded notch");
+    let style_row = setting_row(
+        "Clock Style",
+        "Visual layout in the idle and expanded notch",
+    );
     let style_tray = GtkBox::new(Orientation::Horizontal, 2);
     style_tray.add_css_class("seg-tray");
     let styles = [
@@ -1633,9 +1634,8 @@ fn build_widgets_page(ctx: &AppCtx) -> GtkBox {
     );
 
     let layout = Rc::new(RefCell::new(DesktopWidgetsLayout::load()));
-    let selected_id: Rc<RefCell<Option<u64>>> = Rc::new(RefCell::new(
-        layout.borrow().widgets.first().map(|w| w.id),
-    ));
+    let selected_id: Rc<RefCell<Option<u64>>> =
+        Rc::new(RefCell::new(layout.borrow().widgets.first().map(|w| w.id)));
 
     page.append(&section_title("Desktop Canvas"));
     let g1 = group_box();
@@ -1770,15 +1770,14 @@ fn build_widgets_page(ctx: &AppCtx) -> GtkBox {
         dup_btn.connect_clicked(move |_| {
             let cur = *sel_c.borrow();
             if let Some(cid) = cur {
-                let cloned = lay_c
-                    .borrow()
-                    .widgets
-                    .iter()
-                    .find(|w| w.id == cid)
-                    .cloned();
+                let cloned = lay_c.borrow().widgets.iter().find(|w| w.id == cid).cloned();
                 if let Some(src) = cloned {
                     let new_id = lay_c.borrow_mut().add_widget(src.kind, 1920.0, 1080.0);
-                    if let Some(dst) = lay_c.borrow_mut().widgets.iter_mut().find(|w| w.id == new_id)
+                    if let Some(dst) = lay_c
+                        .borrow_mut()
+                        .widgets
+                        .iter_mut()
+                        .find(|w| w.id == new_id)
                     {
                         dst.size = src.size;
                         dst.style = src.style;
@@ -1862,12 +1861,12 @@ fn build_widgets_page(ctx: &AppCtx) -> GtkBox {
         }
 
         for w in &widgets_snapshot {
-            let tag = if w.kind == DesktopWidgetKind::Custom && !w.style.custom_title.trim().is_empty()
-            {
-                format!("#{} {}", w.id, w.style.custom_title.trim())
-            } else {
-                format!("#{} {}", w.id, w.kind.label())
-            };
+            let tag =
+                if w.kind == DesktopWidgetKind::Custom && !w.style.custom_title.trim().is_empty() {
+                    format!("#{} {}", w.id, w.style.custom_title.trim())
+                } else {
+                    format!("#{} {}", w.id, w.kind.label())
+                };
             let b = Button::with_label(&tag);
             b.add_css_class("seg-btn");
             if Some(w.id) == active_id {
@@ -1890,13 +1889,7 @@ fn build_widgets_page(ctx: &AppCtx) -> GtkBox {
             return;
         };
 
-        populate_widget_inspector(
-            &host_rb,
-            &ctx_rb,
-            &lay_rb,
-            &w,
-            &rb_self,
-        );
+        populate_widget_inspector(&host_rb, &ctx_rb, &lay_rb, &w, &rb_self);
     });
 
     *rebuild_slot.borrow_mut() = Some(rebuilder.clone());
@@ -2015,8 +2008,17 @@ fn populate_widget_inspector(
         tok_box.append(&tok_lbl);
 
         let tokens = [
-            "{time}", "{time24}", "{date}", "{temp}", "{weather}", "{city}", "{cpu}", "{ram}",
-            "{battery}", "{song}", "{artist}",
+            "{time}",
+            "{time24}",
+            "{date}",
+            "{temp}",
+            "{weather}",
+            "{city}",
+            "{cpu}",
+            "{ram}",
+            "{battery}",
+            "{song}",
+            "{artist}",
         ];
         let row1 = GtkBox::new(Orientation::Horizontal, 6);
         let row2 = GtkBox::new(Orientation::Horizontal, 6);
@@ -2167,7 +2169,10 @@ fn populate_widget_inspector(
     }
     g_geo.append(&row_sep());
 
-    let rst_row = setting_row("Reset Dimensions", "Revert width and height to default preset");
+    let rst_row = setting_row(
+        "Reset Dimensions",
+        "Revert width and height to default preset",
+    );
     let rst_btn = Button::with_label("Reset Size");
     rst_btn.add_css_class("action-btn");
     rst_btn.set_valign(Align::Center);
@@ -2522,7 +2527,10 @@ fn populate_widget_inspector(
     g_type.append(&row_sep());
 
     // Alignment segmented row
-    let align_row = setting_row("Text Alignment", "Horizontal text alignment inside the widget");
+    let align_row = setting_row(
+        "Text Alignment",
+        "Horizontal text alignment inside the widget",
+    );
     let align_tray = GtkBox::new(Orientation::Horizontal, 2);
     align_tray.add_css_class("seg-tray");
     let aligns = [
@@ -2606,9 +2614,15 @@ fn populate_widget_inspector(
             b_wp1.add_css_class("active");
             b_cu1.remove_css_class("active");
             wrap1.set_visible(false);
-            mutate_widget(&lay_c, wid, &ctx_c, "Widget follows wallpaper accent", |t| {
-                t.style.accent_override = None;
-            });
+            mutate_widget(
+                &lay_c,
+                wid,
+                &ctx_c,
+                "Widget follows wallpaper accent",
+                |t| {
+                    t.style.accent_override = None;
+                },
+            );
         });
     }
     {
@@ -2643,11 +2657,7 @@ fn populate_widget_inspector(
     {
         let lay_c = layout.clone();
         let ctx_c = ctx.clone();
-        let cur_acc = w
-            .style
-            .accent_override
-            .as_deref()
-            .unwrap_or("#d97745");
+        let cur_acc = w.style.accent_override.as_deref().unwrap_or("#d97745");
         accent_picker_wrap.append(&color_row(
             "Custom Accent Color",
             "Accent tone for headers, highlights, and meters in this widget",
@@ -2681,7 +2691,11 @@ fn build_display_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -> G
     let mode_refs: Vec<&str> = hs.available_modes.iter().map(String::as_str).collect();
     let mode_list = StringList::new(&mode_refs);
     let mode_dd = DropDown::new(Some(mode_list), gtk::Expression::NONE);
-    if let Some(pos) = hs.available_modes.iter().position(|m| m == &hs.monitor_mode) {
+    if let Some(pos) = hs
+        .available_modes
+        .iter()
+        .position(|m| m == &hs.monitor_mode)
+    {
         mode_dd.set_selected(pos as u32);
     }
     let hypr_m = hypr_st.clone();
@@ -2825,7 +2839,10 @@ fn build_input_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -> Gtk
     ));
     g1.append(&row_sep());
 
-    let fm_row = setting_row("Window Focus", "Click-to-focus keeps stacked windows predictable");
+    let fm_row = setting_row(
+        "Window Focus",
+        "Click-to-focus keeps stacked windows predictable",
+    );
     let fm_tray = GtkBox::new(Orientation::Horizontal, 2);
     fm_tray.add_css_class("seg-tray");
     let b_click = Button::with_label("Click");
@@ -3067,12 +3084,8 @@ fn launch_touchscreen_calibration(ctx: &AppCtx) {
     area.set_vexpand(true);
     win.set_child(Some(&area));
 
-    let targets: Rc<[(f64, f64); 4]> = Rc::new([
-        (0.12, 0.12),
-        (0.88, 0.12),
-        (0.88, 0.88),
-        (0.12, 0.88),
-    ]);
+    let targets: Rc<[(f64, f64); 4]> =
+        Rc::new([(0.12, 0.12), (0.88, 0.12), (0.88, 0.88), (0.12, 0.88)]);
     let step: Rc<RefCell<usize>> = Rc::new(RefCell::new(0));
     let deltas: Rc<RefCell<Vec<(f64, f64)>>> = Rc::new(RefCell::new(Vec::new()));
 
@@ -3194,7 +3207,9 @@ fn build_keyboard_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -> 
     page.append(&section_title("Layout & Repeat"));
     let g1 = group_box();
 
-    let layouts = ["us", "gb", "de", "fr", "es", "it", "pt", "pk", "in", "jp", "ru"];
+    let layouts = [
+        "us", "gb", "de", "fr", "es", "it", "pt", "pk", "in", "jp", "ru",
+    ];
     let lay_row = setting_row("Keyboard Layout", "Active XKB layout in Hyprland");
     let lay_list = StringList::new(&layouts);
     let lay_dd = DropDown::new(Some(lay_list), gtk::Expression::NONE);
@@ -3539,7 +3554,10 @@ fn build_network_page(ctx: &AppCtx) -> GtkBox {
     page.append(&section_title("Join Hidden Network"));
     let g_hidden = group_box();
 
-    let hidden_ssid_row = setting_row("Network Name (SSID)", "Exact name of the hidden Wi-Fi network");
+    let hidden_ssid_row = setting_row(
+        "Network Name (SSID)",
+        "Exact name of the hidden Wi-Fi network",
+    );
     let hidden_ssid_entry = Entry::new();
     hidden_ssid_entry.set_placeholder_text(Some("Enter SSID"));
     hidden_ssid_entry.add_css_class("text-entry");
@@ -3556,7 +3574,10 @@ fn build_network_page(ctx: &AppCtx) -> GtkBox {
     g_hidden.append(&hidden_pw_row);
     g_hidden.append(&row_sep());
 
-    let hidden_btn_row = setting_row("Connect", "Join and save this hidden network in NetworkManager");
+    let hidden_btn_row = setting_row(
+        "Connect",
+        "Join and save this hidden network in NetworkManager",
+    );
     let join_hidden_btn = Button::with_label("Join Network");
     join_hidden_btn.add_css_class("action-btn");
     join_hidden_btn.add_css_class("primary");
@@ -3641,7 +3662,11 @@ fn build_network_page(ctx: &AppCtx) -> GtkBox {
         for dev in paired {
             g2.append(&row_sep());
             let r = setting_row(&dev.name, &dev.mac);
-            let btn = Button::with_label(if dev.connected { "Disconnect" } else { "Connect" });
+            let btn = Button::with_label(if dev.connected {
+                "Disconnect"
+            } else {
+                "Connect"
+            });
             btn.add_css_class("action-btn");
             if dev.connected {
                 btn.add_css_class("primary");
@@ -3961,7 +3986,10 @@ fn build_power_page(ctx: &AppCtx) -> GtkBox {
 
     if let Some(health) = bat.health_pct {
         g1.append(&row_sep());
-        let hr = setting_row("Battery Capacity Health", "Full charge vs factory design capacity");
+        let hr = setting_row(
+            "Battery Capacity Health",
+            "Full charge vs factory design capacity",
+        );
         let hv = Label::new(Some(&format!("{health}%")));
         hv.add_css_class("value-readout");
         hr.append(&hv);
@@ -4062,7 +4090,10 @@ fn build_datetime_page(ctx: &AppCtx) -> GtkBox {
     g1.append(&r_tz);
     g1.append(&row_sep());
 
-    let r_ntp = setting_row("Automatic Network Time (NTP)", "Synchronize clock with internet servers");
+    let r_ntp = setting_row(
+        "Automatic Network Time (NTP)",
+        "Synchronize clock with internet servers",
+    );
     let v_ntp = Label::new(Some(if ti.ntp_active { "Active" } else { "Inactive" }));
     v_ntp.add_css_class("value-readout");
     r_ntp.append(&v_ntp);
@@ -4078,7 +4109,10 @@ fn build_datetime_page(ctx: &AppCtx) -> GtkBox {
         g1.append(&row_sep());
     }
 
-    let fmt_row = setting_row("Clock Format", "Switch Notch clock between 12-hour and 24-hour");
+    let fmt_row = setting_row(
+        "Clock Format",
+        "Switch Notch clock between 12-hour and 24-hour",
+    );
     let fmt_tray = GtkBox::new(Orientation::Horizontal, 2);
     fmt_tray.add_css_class("seg-tray");
     let is_24 = ctx.cfg.borrow().notch.clock_style == "pro24";
@@ -4130,7 +4164,14 @@ fn build_default_apps_page(ctx: &AppCtx) -> GtkBox {
 
     // Terminal (hyprland.lua `local terminal`)
     let cur_term = hypr::get_hypr_program("terminal", "kitty");
-    let terms = ["kitty", "alacritty", "foot", "wezterm", "ghostty", "konsole"];
+    let terms = [
+        "kitty",
+        "alacritty",
+        "foot",
+        "wezterm",
+        "ghostty",
+        "konsole",
+    ];
     let term_row = setting_row("Terminal Emulator", "Launched by Super + Q");
     let term_list = StringList::new(&terms);
     let term_dd = DropDown::new(Some(term_list), gtk::Expression::NONE);
@@ -4310,10 +4351,8 @@ fn build_default_apps_page(ctx: &AppCtx) -> GtkBox {
                                     if !hypr::is_package_installed(&pkg_c) {
                                         cache_c.borrow_mut().retain(|a| a.pkg != pkg_c);
                                         row_c.set_visible(false);
-                                        count_c.set_text(&format!(
-                                            "{} apps",
-                                            cache_c.borrow().len()
-                                        ));
+                                        count_c
+                                            .set_text(&format!("{} apps", cache_c.borrow().len()));
                                         ctx_c.set_status(&format!("Uninstalled {pkg_c}"));
                                         glib::ControlFlow::Break
                                     } else if t >= 65 {
@@ -4550,11 +4589,9 @@ fn build_shortcuts_page(ctx: &AppCtx) -> GtkBox {
     {
         let kb_c = kb_cfg.clone();
         let ctx_c = ctx.clone();
-        sync_btn.connect_clicked(move |_| {
-            match hypr::sync_rivet_keybinds(&kb_c.borrow()) {
-                Ok(msg) => ctx_c.set_status(&msg),
-                Err(err) => ctx_c.set_status(&err),
-            }
+        sync_btn.connect_clicked(move |_| match hypr::sync_rivet_keybinds(&kb_c.borrow()) {
+            Ok(msg) => ctx_c.set_status(&msg),
+            Err(err) => ctx_c.set_status(&err),
         });
     }
 
@@ -5245,7 +5282,9 @@ fn find_rivet_logo() -> Option<PathBuf> {
         candidates.push(h.join(".local/share/icons/hicolor/256x256/apps/rivet.png"));
         candidates.push(h.join("DOTS/assets/logo.png"));
     }
-    candidates.push(PathBuf::from("/usr/share/icons/hicolor/256x256/apps/rivet.png"));
+    candidates.push(PathBuf::from(
+        "/usr/share/icons/hicolor/256x256/apps/rivet.png",
+    ));
     candidates.into_iter().find(|p| p.is_file())
 }
 

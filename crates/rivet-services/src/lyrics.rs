@@ -137,11 +137,7 @@ fn lyrics_cache_path(title: &str, artist: &str) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/tmp"))
         .join("rivet")
         .join("lyrics");
-    let slug = format!(
-        "{}__{}",
-        sanitize_slug(artist),
-        sanitize_slug(title)
-    );
+    let slug = format!("{}__{}", sanitize_slug(artist), sanitize_slug(title));
     base.join(format!("{slug}.lrc"))
 }
 
@@ -158,7 +154,11 @@ fn sanitize_slug(s: &str) -> String {
 }
 
 /// Loads synced `.lrc` lyrics from disk cache or fetches them non-blockingly from LRCLIB.
-pub async fn fetch_synced_lyrics(title: &str, artist: &str, duration_ms: u64) -> Option<SyncedLyrics> {
+pub async fn fetch_synced_lyrics(
+    title: &str,
+    artist: &str,
+    duration_ms: u64,
+) -> Option<SyncedLyrics> {
     let title = title.trim();
     if title.is_empty() {
         return None;

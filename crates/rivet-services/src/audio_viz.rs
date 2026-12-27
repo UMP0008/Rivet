@@ -70,7 +70,9 @@ pub fn analyze_pcm_bands(samples: &[i16]) -> [f64; VIZ_BANDS] {
         }
         let power = (s_prev2 * s_prev2 + s_prev * s_prev - coeff * s_prev * s_prev2).max(0.0);
         let mag = power.sqrt() / norm;
-        let shaped = (mag * 14.0 * BAND_GAINS[band_idx]).powf(0.48).clamp(0.0, 1.0);
+        let shaped = (mag * 14.0 * BAND_GAINS[band_idx])
+            .powf(0.48)
+            .clamp(0.0, 1.0);
         out[band_idx] = shaped;
     }
     out

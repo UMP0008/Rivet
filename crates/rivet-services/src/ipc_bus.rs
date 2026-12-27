@@ -49,10 +49,7 @@ impl IpcServer {
         if !ft.is_socket() && !ft.is_symlink() {
             return Err(io::Error::new(
                 io::ErrorKind::AddrInUse,
-                format!(
-                    "refusing to unlink non-socket path at {}",
-                    path.display()
-                ),
+                format!("refusing to unlink non-socket path at {}", path.display()),
             ));
         }
 
@@ -77,11 +74,17 @@ impl IpcServer {
             Ok(Err(err)) => Err(err),
             Ok(Ok(other)) => Err(io::Error::new(
                 io::ErrorKind::AddrInUse,
-                format!("unexpected IPC probe response at {}: {other:?}", path.display()),
+                format!(
+                    "unexpected IPC probe response at {}: {other:?}",
+                    path.display()
+                ),
             )),
             Err(_) => Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                format!("existing IPC socket at {} timed out on probe", path.display()),
+                format!(
+                    "existing IPC socket at {} timed out on probe",
+                    path.display()
+                ),
             )),
         }
     }
@@ -171,7 +174,8 @@ where
 pub async fn send_request(path: &Path, req: &IpcRequest) -> io::Result<IpcResponse> {
     let stream = UnixStream::connect(path).await?;
     let (reader, mut writer) = stream.into_split();
-    let encoded = encode_line(req).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    let encoded =
+        encode_line(req).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
     writer.write_all(encoded.as_bytes()).await?;
     writer.flush().await?;
 
@@ -185,8 +189,7 @@ pub async fn send_request(path: &Path, req: &IpcRequest) -> io::Result<IpcRespon
         ));
     }
 
-    decode_line::<IpcResponse>(&line)
-        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+    decode_line::<IpcResponse>(&line).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
 }
 
 fn current_uid() -> u32 {

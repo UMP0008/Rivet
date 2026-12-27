@@ -87,14 +87,25 @@ impl Default for SystemControlSnapshot {
 pub enum SystemControlCommand {
     Refresh,
     ToggleWifi(bool),
-    ScanWifi { rescan: bool },
-    ConnectWifi { ssid: String, password: Option<String> },
+    ScanWifi {
+        rescan: bool,
+    },
+    ConnectWifi {
+        ssid: String,
+        password: Option<String>,
+    },
     DisconnectWifi(String),
     ToggleBluetooth(bool),
     ScanBluetooth,
-    ToggleBtDevice { mac: String, connect: bool },
+    ToggleBtDevice {
+        mac: String,
+        connect: bool,
+    },
     ScanAudioStreams,
-    SetAppStreamVolume { id: u32, percent: u8 },
+    SetAppStreamVolume {
+        id: u32,
+        percent: u8,
+    },
     ToggleAppStreamMute(u32),
     ToggleNightLight(bool, u16),
     SetNightLightTemp(u16),
@@ -421,7 +432,10 @@ async fn connect_wifi_network(ssid: &str, password: Option<&str>) -> String {
                     if err.is_empty() {
                         format!("Failed to connect to {ssid}")
                     } else {
-                        err.lines().next().unwrap_or("Connection failed").to_string()
+                        err.lines()
+                            .next()
+                            .unwrap_or("Connection failed")
+                            .to_string()
                     }
                 }
                 Err(_) => "nmcli unavailable".into(),
@@ -451,7 +465,10 @@ async fn connect_wifi_network(ssid: &str, password: Option<&str>) -> String {
             } else if err.is_empty() {
                 format!("Could not connect to {ssid}")
             } else {
-                err.lines().next().unwrap_or("Connection failed").to_string()
+                err.lines()
+                    .next()
+                    .unwrap_or("Connection failed")
+                    .to_string()
             }
         }
         Err(_) => "nmcli unavailable".into(),
@@ -468,7 +485,14 @@ async fn scan_wifi_networks(rescan: bool) -> Vec<WifiNetworkInfo> {
     }
     let saved = list_saved_wifi_ssids().await;
     let Ok(out) = Command::new("nmcli")
-        .args(["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list"])
+        .args([
+            "-t",
+            "-f",
+            "IN-USE,SSID,SIGNAL,SECURITY",
+            "dev",
+            "wifi",
+            "list",
+        ])
         .kill_on_drop(true)
         .output()
         .await
@@ -653,7 +677,10 @@ async fn query_wifi_state(conn: Option<&Connection>) -> (bool, Option<String>) {
         return (false, None);
     };
 
-    let enabled = nm.get_property::<bool>("WirelessEnabled").await.unwrap_or(false);
+    let enabled = nm
+        .get_property::<bool>("WirelessEnabled")
+        .await
+        .unwrap_or(false);
     if !enabled {
         return (false, None);
     }
@@ -728,7 +755,10 @@ async fn query_bluetooth_state(conn: Option<&Connection>) -> (bool, Option<Strin
     else {
         return (false, None);
     };
-    let Ok(objects) = om.call::<_, _, ManagedObjects>("GetManagedObjects", &()).await else {
+    let Ok(objects) = om
+        .call::<_, _, ManagedObjects>("GetManagedObjects", &())
+        .await
+    else {
         return (false, None);
     };
 

@@ -638,7 +638,11 @@ impl SystemControlsSurface {
                                         OsdKind::Bluetooth,
                                         if next { 100 } else { 0 },
                                         !next,
-                                        if next { "Bluetooth On" } else { "Bluetooth Off" },
+                                        if next {
+                                            "Bluetooth On"
+                                        } else {
+                                            "Bluetooth Off"
+                                        },
                                     );
                                 }
                                 ControlTileId::NightLight => {
@@ -732,7 +736,11 @@ impl SystemControlsSurface {
                                         OsdKind::Caffeine,
                                         if next { 100 } else { 0 },
                                         !next,
-                                        if next { "Keep Awake On" } else { "Keep Awake Off" },
+                                        if next {
+                                            "Keep Awake On"
+                                        } else {
+                                            "Keep Awake Off"
+                                        },
                                     );
                                 }
                                 ControlTileId::DoNotDisturb => {
@@ -929,7 +937,11 @@ impl SystemControlsSurface {
                                     !connect,
                                     format!(
                                         "{} · {}",
-                                        if connect { "Connecting" } else { "Disconnecting" },
+                                        if connect {
+                                            "Connecting"
+                                        } else {
+                                            "Disconnecting"
+                                        },
                                         dev.name
                                     ),
                                 );
@@ -950,8 +962,7 @@ impl SystemControlsSurface {
                                 .find(|(t, _)| *t == HitTarget::AppStreamBar(id))
                                 .copied()
                             {
-                                let pct = (((x - rect.x) / rect.w.max(1.0)).clamp(0.0, 1.0)
-                                    * 100.0)
+                                let pct = (((x - rect.x) / rect.w.max(1.0)).clamp(0.0, 1.0) * 100.0)
                                     .round() as u8;
                                 if let Some(st) =
                                     rt.model.audio_streams.iter_mut().find(|s| s.id == id)
@@ -992,7 +1003,8 @@ impl SystemControlsSurface {
                 let mut rt = h.runtime.borrow_mut();
                 if rt.model.edit_mode {
                     if let Some(HitTarget::ResizeWidget(id)) = rt.hits.at(start_x, start_y) {
-                        if let Some((_, r)) = rt.hits.widget_rects.iter().find(|(w, _)| w.id == id) {
+                        if let Some((_, r)) = rt.hits.widget_rects.iter().find(|(w, _)| w.id == id)
+                        {
                             let orig_panel_h = rt.contour.spec().target_h;
                             rt.active_drag = Some(ActiveDrag::ResizeWidget {
                                 id,
@@ -1105,7 +1117,8 @@ impl SystemControlsSurface {
                             let new_h = (orig_h + adjusted_off_y).max(CELL_H * 0.6);
                             let cw = ((new_w + GRID_GAP) / (CELL_W + GRID_GAP))
                                 .round()
-                                .clamp(1.0, GRID_COLS as f64) as u8;
+                                .clamp(1.0, GRID_COLS as f64)
+                                as u8;
                             let rh = ((new_h + GRID_GAP) / (CELL_H + GRID_GAP))
                                 .round()
                                 .clamp(1.0, 3.0) as u8;
@@ -1195,7 +1208,10 @@ impl SystemControlsSurface {
     }
 
     pub fn set_battery(&self, percent: u8, charging: bool) {
-        self.runtime.borrow_mut().model.set_battery(percent, charging);
+        self.runtime
+            .borrow_mut()
+            .model
+            .set_battery(percent, charging);
         if self.is_open() {
             self.area.queue_draw();
         }
@@ -1377,7 +1393,8 @@ impl SystemControlsSurface {
                 } else {
                     let sub_dt = dt * 0.25;
                     for _ in 0..4 {
-                        let accel = 380.0 * (target_h - rt.anim_panel_h) - 33.5 * rt.anim_panel_h_vel;
+                        let accel =
+                            380.0 * (target_h - rt.anim_panel_h) - 33.5 * rt.anim_panel_h_vel;
                         rt.anim_panel_h_vel += accel * sub_dt;
                         rt.anim_panel_h += rt.anim_panel_h_vel * sub_dt;
                     }
@@ -1390,8 +1407,8 @@ impl SystemControlsSurface {
                 let cur_h = rt.anim_panel_h;
                 rt.contour.set_target_size(PANEL_W, cur_h);
 
-                let height_moving = (rt.anim_panel_h - target_h).abs() > 0.4
-                    || rt.anim_panel_h_vel.abs() > 1.5;
+                let height_moving =
+                    (rt.anim_panel_h - target_h).abs() > 0.4 || rt.anim_panel_h_vel.abs() > 1.5;
                 let drawer_moving = (rt.drawer_t - drawer_target).abs() > 0.004;
                 if !height_moving {
                     rt.anim_panel_h = target_h;
@@ -1529,11 +1546,7 @@ fn resolve_solid_wallpaper_accent(rgb: (f64, f64, f64)) -> ((f64, f64, f64), boo
     } else {
         (s * 1.35).clamp(0.54, 0.84)
     };
-    let target_l = if s < 0.08 {
-        0.86
-    } else {
-        l.clamp(0.46, 0.62)
-    };
+    let target_l = if s < 0.08 { 0.86 } else { l.clamp(0.46, 0.62) };
 
     let (fr, fg, fb) = hsl_to_rgb(h, target_s, target_l);
     let final_luma = 0.2126 * fr + 0.7152 * fg + 0.0722 * fb;
@@ -1687,7 +1700,12 @@ fn draw_system_controls(
         ];
         for (idx, (act, label)) in actions.iter().enumerate() {
             let bx = inner_x + idx as f64 * (action_w + btn_gap);
-            let rect = RectF { x: bx, y: cur_y + 1.0, w: action_w, h: 34.0 };
+            let rect = RectF {
+                x: bx,
+                y: cur_y + 1.0,
+                w: action_w,
+                h: 34.0,
+            };
             hits.targets.push((HitTarget::PowerAction(*act), rect));
             let hov = pointer_xy.is_some_and(|(mx, my)| rect.contains(mx, my));
             let armed = model.confirm_power == Some(*act);
@@ -1741,7 +1759,12 @@ fn draw_system_controls(
         );
     } else {
         let bat_w = 148.0;
-        let bat_rect = RectF { x: inner_x, y: cur_y + 1.0, w: bat_w, h: 34.0 };
+        let bat_rect = RectF {
+            x: inner_x,
+            y: cur_y + 1.0,
+            w: bat_w,
+            h: 34.0,
+        };
         rounded_rect_path(cr, bat_rect.x, bat_rect.y, bat_rect.w, bat_rect.h, 17.0);
         cr.set_source_rgba(card_bg.0, card_bg.1, card_bg.2, alpha);
         let _ = cr.fill();
@@ -1794,7 +1817,14 @@ fn draw_system_controls(
 
         let set_hov = pointer_xy.is_some_and(|(mx, my)| settings_rect.contains(mx, my));
         let sbg = if set_hov { item_hover } else { card_bg };
-        rounded_rect_path(cr, settings_rect.x, settings_rect.y, settings_rect.w, settings_rect.h, 17.0);
+        rounded_rect_path(
+            cr,
+            settings_rect.x,
+            settings_rect.y,
+            settings_rect.w,
+            settings_rect.h,
+            17.0,
+        );
         cr.set_source_rgba(sbg.0, sbg.1, sbg.2, alpha);
         let _ = cr.fill();
         draw_settings_icon(
@@ -1847,30 +1877,12 @@ fn draw_system_controls(
 
             if w.id.is_slider() {
                 draw_adaptive_slider_widget(
-                    cr,
-                    rect,
-                    w,
-                    model,
-                    accent,
-                    dark_ink,
-                    card_bg,
-                    item_hover,
-                    alpha,
-                    pointer_xy,
+                    cr, rect, w, model, accent, dark_ink, card_bg, item_hover, alpha, pointer_xy,
                     hits,
                 );
             } else {
                 draw_adaptive_tile_widget(
-                    cr,
-                    rect,
-                    w,
-                    model,
-                    accent,
-                    dark_ink,
-                    card_bg,
-                    item_hover,
-                    alpha,
-                    pointer_xy,
+                    cr, rect, w, model, accent, dark_ink, card_bg, item_hover, alpha, pointer_xy,
                     hits,
                 );
             }
@@ -2196,9 +2208,19 @@ fn draw_system_controls(
                         let m_hov = pointer_xy.is_some_and(|(mx, my)| mute_r.contains(mx, my));
                         rounded_rect_path(cr, mute_r.x, mute_r.y, mute_r.w, mute_r.h, 8.0);
                         if st.muted {
-                            cr.set_source_rgba(0.95, 0.30, 0.28, (if m_hov { 0.32 } else { 0.20 }) * alpha);
+                            cr.set_source_rgba(
+                                0.95,
+                                0.30,
+                                0.28,
+                                (if m_hov { 0.32 } else { 0.20 }) * alpha,
+                            );
                         } else {
-                            cr.set_source_rgba(1.0, 1.0, 1.0, (if m_hov { 0.14 } else { 0.07 }) * alpha);
+                            cr.set_source_rgba(
+                                1.0,
+                                1.0,
+                                1.0,
+                                (if m_hov { 0.14 } else { 0.07 }) * alpha,
+                            );
                         }
                         let _ = cr.fill();
                         draw_pango_text(
@@ -2310,7 +2332,12 @@ fn draw_system_controls(
                 let col = idx % 4;
                 let cx = inner_x + 10.0 + col as f64 * (chip_w + chip_gap);
                 let cy = cur_y + 28.0 + row as f64 * 32.0;
-                let rect = RectF { x: cx, y: cy, w: chip_w, h: 26.0 };
+                let rect = RectF {
+                    x: cx,
+                    y: cy,
+                    w: chip_w,
+                    h: 26.0,
+                };
                 hits.targets.push((HitTarget::AddWidget(tile_id), rect));
                 let hov = pointer_xy.is_some_and(|(mx, my)| rect.contains(mx, my));
                 rounded_rect_path(cr, rect.x, rect.y, rect.w, rect.h, 13.0);
@@ -2591,7 +2618,12 @@ fn draw_adaptive_slider_widget(
                 if is_vol {
                     hits.targets.push((
                         HitTarget::VolumeMute,
-                        RectF { x: rect.x, y: rect.y, w: icon_w, h: rect.h },
+                        RectF {
+                            x: rect.x,
+                            y: rect.y,
+                            w: icon_w,
+                            h: rect.h,
+                        },
                     ));
                 }
                 let t = if is_vol {
@@ -2785,7 +2817,12 @@ fn draw_edit_widget_chrome(
     let ry = rect.y + 7.0;
     hits.targets.push((
         HitTarget::RemoveWidget(widget.id),
-        RectF { x: rx - 10.0, y: ry - 10.0, w: 20.0, h: 20.0 },
+        RectF {
+            x: rx - 10.0,
+            y: ry - 10.0,
+            w: 20.0,
+            h: 20.0,
+        },
     ));
     cr.arc(rx, ry, 7.5, 0.0, 2.0 * PI);
     cr.set_source_rgba(0.95, 0.28, 0.25, alpha);
@@ -2804,7 +2841,8 @@ fn draw_edit_widget_chrome(
         w: 22.0,
         h: 22.0,
     };
-    hits.targets.push((HitTarget::ResizeWidget(widget.id), grip_rect));
+    hits.targets
+        .push((HitTarget::ResizeWidget(widget.id), grip_rect));
     let grip_hov = pointer_xy.is_some_and(|(mx, my)| grip_rect.contains(mx, my));
     let gx = rect.x + rect.w - 6.0;
     let gy = rect.y + rect.h - 6.0;

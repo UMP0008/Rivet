@@ -10,11 +10,7 @@ pub struct ClipboardEntry {
 
 impl ClipboardEntry {
     pub fn preview(&self, max_chars: usize) -> String {
-        let single_line: String = self
-            .text
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let single_line: String = self.text.split_whitespace().collect::<Vec<_>>().join(" ");
         let mut chars = single_line.chars();
         let truncated: String = chars.by_ref().take(max_chars).collect();
         if chars.next().is_some() {

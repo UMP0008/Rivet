@@ -45,8 +45,14 @@ pub struct WorkspaceInfo {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CompositorEvent {
-    WorkspaceChanged { id: i32, name: String },
-    FocusedMonitorChanged { name: String, workspace_name: String },
+    WorkspaceChanged {
+        id: i32,
+        name: String,
+    },
+    FocusedMonitorChanged {
+        name: String,
+        workspace_name: String,
+    },
     WindowsChanged,
 }
 
@@ -80,28 +86,13 @@ pub fn parse_hyprland_event_line(line: &str) -> Option<CompositorEvent> {
                 workspace_name: ws.trim().to_string(),
             })
         }
-        "openwindow"
-        | "closewindow"
-        | "activewindow"
-        | "activewindowv2"
-        | "windowtitle"
-        | "windowtitlev2"
-        | "movewindow"
-        | "movewindowv2"
-        | "createworkspace"
-        | "createworkspacev2"
-        | "destroyworkspace"
-        | "destroyworkspacev2"
-        | "moveworkspace"
-        | "moveworkspacev2"
-        | "fullscreen"
-        | "changefloatingmode"
-        | "minimized"
-        | "pin"
-        | "urgent"
-        | "togglegroup"
-        | "moveintogroup"
-        | "moveoutofgroup" => Some(CompositorEvent::WindowsChanged),
+        "openwindow" | "closewindow" | "activewindow" | "activewindowv2" | "windowtitle"
+        | "windowtitlev2" | "movewindow" | "movewindowv2" | "createworkspace"
+        | "createworkspacev2" | "destroyworkspace" | "destroyworkspacev2" | "moveworkspace"
+        | "moveworkspacev2" | "fullscreen" | "changefloatingmode" | "minimized" | "pin"
+        | "urgent" | "togglegroup" | "moveintogroup" | "moveoutofgroup" => {
+            Some(CompositorEvent::WindowsChanged)
+        }
         _ => None,
     }
 }
@@ -219,10 +210,8 @@ impl HyprlandBackend {
     /// front-to-back by Hyprland's `focusHistoryID` so hover hit-testing picks the
     /// topmost window.
     pub async fn query_active_workspace_window_rects(&self) -> Vec<WindowRect> {
-        let (active_ws, mut clients) = tokio::join!(
-            self.query_active_workspace_id(),
-            self.query_raw_clients(),
-        );
+        let (active_ws, mut clients) =
+            tokio::join!(self.query_active_workspace_id(), self.query_raw_clients(),);
         clients.retain(|c| c.workspace.id == active_ws && c.size[0] > 0 && c.size[1] > 0);
         clients.sort_by_key(|c| c.focus_history_id);
         clients
@@ -252,9 +241,7 @@ impl HyprlandBackend {
         }
         let cmd = format!(r#"dispatch hl.dsp.focus({{ window = "address:{address}" }})"#);
         let _ = self.send_cmd(&cmd).await;
-        let _ = self
-            .send_cmd("dispatch hl.dsp.window.bring_to_top()")
-            .await;
+        let _ = self.send_cmd("dispatch hl.dsp.window.bring_to_top()").await;
     }
 
     /// Moves a window cleanly to `special:minimized` without switching the active workspace.

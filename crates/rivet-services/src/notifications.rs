@@ -320,8 +320,9 @@ pub async fn spawn_notification_server(
         .request_name_with_flags("org.freedesktop.Notifications", flags)
         .await
     {
-        Ok(zbus::fdo::RequestNameReply::PrimaryOwner | zbus::fdo::RequestNameReply::AlreadyOwner) =>
-        {
+        Ok(
+            zbus::fdo::RequestNameReply::PrimaryOwner | zbus::fdo::RequestNameReply::AlreadyOwner,
+        ) => {
             // Keep D-Bus connection alive and emit ActionInvoked / NotificationClosed signals.
             tokio::spawn(async move {
                 let iface_ref = conn
@@ -336,10 +337,12 @@ pub async fn spawn_notification_server(
                     let emitter = iface.signal_emitter();
                     match reply {
                         NotificationReply::ActionInvoked { id, action_key } => {
-                            let _ = NotificationsDbus::action_invoked(emitter, id, &action_key).await;
+                            let _ =
+                                NotificationsDbus::action_invoked(emitter, id, &action_key).await;
                         }
                         NotificationReply::Closed { id, reason } => {
-                            let _ = NotificationsDbus::notification_closed(emitter, id, reason).await;
+                            let _ =
+                                NotificationsDbus::notification_closed(emitter, id, reason).await;
                         }
                     }
                 }
@@ -409,8 +412,16 @@ fn spawn_notification_monitor(tx: mpsc::Sender<NotificationEvent>) {
                 HashMap<String, OwnedValue>,
                 i32,
             );
-            let Ok((app_name, replaces_id, app_icon, summary, body, actions, hints, expire_timeout)) =
-                msg.body().deserialize::<NotifyArgs>()
+            let Ok((
+                app_name,
+                replaces_id,
+                app_icon,
+                summary,
+                body,
+                actions,
+                hints,
+                expire_timeout,
+            )) = msg.body().deserialize::<NotifyArgs>()
             else {
                 continue;
             };
@@ -450,7 +461,9 @@ mod tests {
     #[test]
     fn sanitizes_html_markup_and_entities() {
         assert_eq!(
-            sanitize_notification_text("<b>Hello</b> &amp; <i>welcome</i><br/>to &quot;Rivet&quot;\n  now"),
+            sanitize_notification_text(
+                "<b>Hello</b> &amp; <i>welcome</i><br/>to &quot;Rivet&quot;\n  now"
+            ),
             "Hello & welcome to \"Rivet\" now"
         );
     }

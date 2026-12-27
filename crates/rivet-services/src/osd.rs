@@ -138,7 +138,9 @@ pub fn ratio_to_percent(cur: u64, max: u64) -> u8 {
     if max == 0 {
         return 0;
     }
-    ((cur as f64 / max as f64) * 100.0).round().clamp(0.0, 100.0) as u8
+    ((cur as f64 / max as f64) * 100.0)
+        .round()
+        .clamp(0.0, 100.0) as u8
 }
 
 /// Spawns reactive watchers for hardware/Fn-key actions:

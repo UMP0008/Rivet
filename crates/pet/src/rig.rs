@@ -103,7 +103,13 @@ impl Default for CharacterRig {
 
 impl CharacterRig {
     /// Clamps normalized look vector `(-1..1)` into pixel offsets for an eye socket.
-    pub fn eye_offset_px(socket: &EyeSocket, look_x: f64, look_y: f64, draw_w: f64, draw_h: f64) -> (f64, f64) {
+    pub fn eye_offset_px(
+        socket: &EyeSocket,
+        look_x: f64,
+        look_y: f64,
+        draw_w: f64,
+        draw_h: f64,
+    ) -> (f64, f64) {
         let lx = look_x.clamp(-1.0, 1.0);
         let ly = look_y.clamp(-1.0, 1.0);
         (lx * socket.max_dx * draw_w, ly * socket.max_dy * draw_h)

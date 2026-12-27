@@ -67,9 +67,8 @@ impl RivetPalette {
         let bg_elev_rgb = blend_rgb([r, g, b], [37, 38, 49], 0.11);
         let soft = blend_rgb([r, g, b], bg_surface_rgb, 0.26);
         // WCAG relative luminance check for readable foreground on accent
-        let lum = 0.2126 * (r as f64 / 255.0)
-            + 0.7152 * (g as f64 / 255.0)
-            + 0.0722 * (b as f64 / 255.0);
+        let lum =
+            0.2126 * (r as f64 / 255.0) + 0.7152 * (g as f64 / 255.0) + 0.0722 * (b as f64 / 255.0);
         let accent_fg = if lum > 0.52 { "#050507" } else { "#ffffff" };
 
         Self {
@@ -172,10 +171,20 @@ fn apply_gtk(config_dir: &Path, pal: &RivetPalette, font_family: &str) -> Result
 
     // Best-effort gsettings sync for portals & libadwaita apps
     let _ = Command::new("gsettings")
-        .args(["set", "org.gnome.desktop.interface", "color-scheme", "prefer-dark"])
+        .args([
+            "set",
+            "org.gnome.desktop.interface",
+            "color-scheme",
+            "prefer-dark",
+        ])
         .status();
     let _ = Command::new("gsettings")
-        .args(["set", "org.gnome.desktop.interface", "gtk-theme", "adw-gtk3-dark"])
+        .args([
+            "set",
+            "org.gnome.desktop.interface",
+            "gtk-theme",
+            "adw-gtk3-dark",
+        ])
         .status();
     Ok(())
 }
@@ -218,7 +227,11 @@ pub fn render_gtk_css(pal: &RivetPalette) -> String {
     )
 }
 
-fn apply_qt_and_kde(config_dir: &Path, pal: &RivetPalette, font_family: &str) -> Result<(), String> {
+fn apply_qt_and_kde(
+    config_dir: &Path,
+    pal: &RivetPalette,
+    font_family: &str,
+) -> Result<(), String> {
     let qt_scheme = render_qt_color_scheme(pal);
     let font = if font_family.trim().is_empty() {
         "Inter"
@@ -381,7 +394,9 @@ fn apply_terminals(config_dir: &Path, pal: &RivetPalette) -> Result<(), String> 
         atomic_write(&kitty_conf, &updated)?;
     }
     // Live-reload any open Kitty terminal instances
-    let _ = Command::new("pkill").args(["-USR1", "-x", "kitty"]).status();
+    let _ = Command::new("pkill")
+        .args(["-USR1", "-x", "kitty"])
+        .status();
 
     // 2. Foot (translucent glass + live accent)
     let foot_dir = config_dir.join("foot");
@@ -520,7 +535,8 @@ fn hex_to_u8(hex: &str, fallback: [u8; 3]) -> [u8; 3] {
 }
 
 fn blend_rgb(a: [u8; 3], b: [u8; 3], t: f64) -> [u8; 3] {
-    let mix = |x: u8, y: u8| ((x as f64 * t + y as f64 * (1.0 - t)).round()).clamp(0.0, 255.0) as u8;
+    let mix =
+        |x: u8, y: u8| ((x as f64 * t + y as f64 * (1.0 - t)).round()).clamp(0.0, 255.0) as u8;
     [mix(a[0], b[0]), mix(a[1], b[1]), mix(a[2], b[2])]
 }
 

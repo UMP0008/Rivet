@@ -91,8 +91,7 @@ impl DockModel {
     ) -> bool {
         let norm = normalize_class(class_key);
         let before = self.pinned.len();
-        self.pinned
-            .retain(|p| !classes_match(&p.class_key, &norm));
+        self.pinned.retain(|p| !classes_match(&p.class_key, &norm));
         if self.pinned.len() == before {
             return false;
         }
@@ -176,11 +175,9 @@ impl DockModel {
             if wins.is_empty() && pin.is_none() {
                 return None;
             }
-            let display_name = pin
-                .map(|p| p.display_name.clone())
-                .unwrap_or_else(|| {
-                    pretty_class_name(wins.first().map(|w| w.class.as_str()).unwrap_or(key))
-                });
+            let display_name = pin.map(|p| p.display_name.clone()).unwrap_or_else(|| {
+                pretty_class_name(wins.first().map(|w| w.class.as_str()).unwrap_or(key))
+            });
             let icon_hint = pin.map(|p| p.icon_hint.clone());
             let desktop_id = pin.and_then(|p| p.desktop_id.clone());
             let accent_rgb = resolve_accent(key, icon_hint.as_deref());

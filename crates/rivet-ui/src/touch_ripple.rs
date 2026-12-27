@@ -146,7 +146,11 @@ impl TouchRippleOverlay {
 
                 // Crisp expanding outer ripple ring (no central pointer dot)
                 let ring_alpha = if r.is_trail { 0.36 * fade } else { 0.78 * fade };
-                let ring_w = if r.is_trail { 1.25 } else { 2.0 * (1.0 - 0.35 * t) };
+                let ring_w = if r.is_trail {
+                    1.25
+                } else {
+                    2.0 * (1.0 - 0.35 * t)
+                };
                 cr.set_source_rgba(rr, rg, rb, ring_alpha);
                 cr.set_line_width(ring_w);
                 cr.arc(cx, cy, rad, 0.0, std::f64::consts::TAU);

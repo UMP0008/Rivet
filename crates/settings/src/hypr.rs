@@ -642,7 +642,14 @@ pub fn scan_wifi_networks(rescan: bool) -> Vec<WifiNetwork> {
     }
     let saved = list_saved_wifi_ssids();
     let Ok(out) = Command::new("nmcli")
-        .args(["-t", "-f", "ACTIVE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list"])
+        .args([
+            "-t",
+            "-f",
+            "ACTIVE,SSID,SIGNAL,SECURITY",
+            "dev",
+            "wifi",
+            "list",
+        ])
         .output()
     else {
         return Vec::new();
@@ -651,7 +658,8 @@ pub fn scan_wifi_networks(rescan: bool) -> Vec<WifiNetwork> {
         return Vec::new();
     }
 
-    let mut by_ssid: std::collections::HashMap<String, WifiNetwork> = std::collections::HashMap::new();
+    let mut by_ssid: std::collections::HashMap<String, WifiNetwork> =
+        std::collections::HashMap::new();
     for line in String::from_utf8_lossy(&out.stdout).lines() {
         let fields = split_nmcli_terse(line);
         if fields.len() < 4 {
@@ -845,13 +853,11 @@ pub struct BatteryDetails {
 pub fn read_battery_details() -> BatteryDetails {
     let base = Path::new("/sys/class/power_supply");
     let bat_dir = fs::read_dir(base).ok().and_then(|rd| {
-        rd.flatten()
-            .map(|e| e.path())
-            .find(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with("BAT"))
-            })
+        rd.flatten().map(|e| e.path()).find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("BAT"))
+        })
     });
 
     let Some(dir) = bat_dir else {
@@ -865,7 +871,11 @@ pub fn read_battery_details() -> BatteryDetails {
         };
     };
 
-    let read_str = |f: &str| fs::read_to_string(dir.join(f)).ok().map(|s| s.trim().to_string());
+    let read_str = |f: &str| {
+        fs::read_to_string(dir.join(f))
+            .ok()
+            .map(|s| s.trim().to_string())
+    };
     let read_f64 = |f: &str| read_str(f).and_then(|s| s.parse::<f64>().ok());
 
     let percent = read_str("capacity")
@@ -1066,13 +1076,11 @@ pub fn read_system_info() -> SystemInfo {
     let os_name = fs::read_to_string("/etc/os-release")
         .ok()
         .and_then(|s| {
-            s.lines()
-                .find(|l| l.starts_with("PRETTY_NAME="))
-                .map(|l| {
-                    l.trim_start_matches("PRETTY_NAME=")
-                        .trim_matches('"')
-                        .to_string()
-                })
+            s.lines().find(|l| l.starts_with("PRETTY_NAME=")).map(|l| {
+                l.trim_start_matches("PRETTY_NAME=")
+                    .trim_matches('"')
+                    .to_string()
+            })
         })
         .unwrap_or_else(|| "Arch Linux".to_string());
 
@@ -1280,7 +1288,9 @@ pub fn list_installed_gui_apps() -> Vec<InstalledAppPkg> {
                 if !in_entry {
                     continue;
                 }
-                if let Some(v) = t.strip_prefix("Name=") && name.is_none() {
+                if let Some(v) = t.strip_prefix("Name=")
+                    && name.is_none()
+                {
                     name = Some(v.trim().to_string());
                 } else if t.eq_ignore_ascii_case("NoDisplay=true")
                     || t.eq_ignore_ascii_case("Hidden=true")
@@ -1292,7 +1302,8 @@ pub fn list_installed_gui_apps() -> Vec<InstalledAppPkg> {
                     is_app = false;
                 }
             }
-            if !hidden && is_app
+            if !hidden
+                && is_app
                 && let Some(app_name) = name.filter(|n| !n.is_empty())
             {
                 desktop_files.push((path.to_string_lossy().into_owned(), app_name));

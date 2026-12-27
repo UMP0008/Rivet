@@ -7,7 +7,6 @@ use crate::model::{
     DesktopWidgetKind, DesktopWidgetsLayout, PlacedDesktopWidget, WidgetAlign, WidgetSize,
     WidgetStyle,
 };
-use rivet_core::config::parse_hex_rgb;
 use gtk::cairo;
 use gtk::gdk;
 use gtk::gdk::prelude::GdkCairoContextExt;
@@ -19,6 +18,7 @@ use gtk::{
     Application, ApplicationWindow, DrawingArea, EventControllerMotion, GestureClick, GestureDrag,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use rivet_core::config::parse_hex_rgb;
 use rivet_services::media::{MediaCommand, MediaPlaybackStatus, MediaSnapshot};
 use rivet_services::sysmon::SysResourceSampler;
 use rivet_services::weather::{WeatherKind, WeatherSnapshot};
@@ -172,10 +172,12 @@ impl DesktopWidgetsSurface {
             draw_widgets_canvas(cr, w as f64, h as f64, &mut rt, &mut hits, &mut rects);
             rt.hits = hits;
             if rects.len() != rt.input_rects.len()
-                || rects
-                    .iter()
-                    .zip(rt.input_rects.iter())
-                    .any(|(a, b)| (a.x - b.x).abs() > 1.0 || (a.y - b.y).abs() > 1.0 || (a.w - b.w).abs() > 1.0 || (a.h - b.h).abs() > 1.0)
+                || rects.iter().zip(rt.input_rects.iter()).any(|(a, b)| {
+                    (a.x - b.x).abs() > 1.0
+                        || (a.y - b.y).abs() > 1.0
+                        || (a.w - b.w).abs() > 1.0
+                        || (a.h - b.h).abs() > 1.0
+                })
             {
                 rt.input_rects = rects.clone();
                 apply_input_regions(&win_draw, &rects);
@@ -193,10 +195,9 @@ impl DesktopWidgetsSurface {
                 .hits
                 .iter()
                 .any(|(h, r)| matches!(h, WidgetHit::ResizeHandle(_)) && r.contains(x, y));
-            let over_btn = rt
-                .hits
-                .iter()
-                .any(|(h, r)| !matches!(h, WidgetHit::Body(_) | WidgetHit::ResizeHandle(_)) && r.contains(x, y));
+            let over_btn = rt.hits.iter().any(|(h, r)| {
+                !matches!(h, WidgetHit::Body(_) | WidgetHit::ResizeHandle(_)) && r.contains(x, y)
+            });
             if over_resize {
                 area_m.set_cursor_from_name(Some("nwse-resize"));
             } else if over_btn {
@@ -322,8 +323,10 @@ impl DesktopWidgetsSurface {
                 rt.drag_action = None;
                 return;
             }
-            if let Some((WidgetHit::Body(id), _)) =
-                rt.hits.iter().find(|(h, r)| matches!(h, WidgetHit::Body(_)) && r.contains(x, y))
+            if let Some((WidgetHit::Body(id), _)) = rt
+                .hits
+                .iter()
+                .find(|(h, r)| matches!(h, WidgetHit::Body(_)) && r.contains(x, y))
                 && let Some(w) = rt.layout.widgets.iter().find(|w| w.id == *id)
             {
                 rt.drag_action = Some(DragAction::Move {
@@ -882,7 +885,12 @@ fn draw_clock_widget(
         r.w - 40.0,
         &date_font,
         align,
-        (text_rgb.0 * 0.72, text_rgb.1 * 0.72, text_rgb.2 * 0.76, 0.92),
+        (
+            text_rgb.0 * 0.72,
+            text_rgb.1 * 0.72,
+            text_rgb.2 * 0.76,
+            0.92,
+        ),
     );
 }
 
@@ -925,7 +933,12 @@ fn draw_weather_widget(
             r.w - 82.0,
             &format!("{fam} Medium {:.1}", (9.0 * sc).clamp(7.5, 16.0)),
             pango::Alignment::Left,
-            (text_rgb.0 * 0.72, text_rgb.1 * 0.74, text_rgb.2 * 0.78, 0.90),
+            (
+                text_rgb.0 * 0.72,
+                text_rgb.1 * 0.74,
+                text_rgb.2 * 0.78,
+                0.90,
+            ),
         );
     } else {
         draw_text(
@@ -1005,9 +1018,24 @@ fn draw_media_widget(
         );
 
         let cy = r.y + r.h - 22.0;
-        let prev_r = RectF { x: tx, y: cy - 12.0, w: 26.0, h: 24.0 };
-        let play_r = RectF { x: tx + 32.0, y: cy - 12.0, w: 28.0, h: 24.0 };
-        let next_r = RectF { x: tx + 66.0, y: cy - 12.0, w: 26.0, h: 24.0 };
+        let prev_r = RectF {
+            x: tx,
+            y: cy - 12.0,
+            w: 26.0,
+            h: 24.0,
+        };
+        let play_r = RectF {
+            x: tx + 32.0,
+            y: cy - 12.0,
+            w: 28.0,
+            h: 24.0,
+        };
+        let next_r = RectF {
+            x: tx + 66.0,
+            y: cy - 12.0,
+            w: 26.0,
+            h: 24.0,
+        };
         hits.push((WidgetHit::MediaPrev, prev_r));
         hits.push((WidgetHit::MediaPlayPause, play_r));
         hits.push((WidgetHit::MediaNext, next_r));
@@ -1184,8 +1212,7 @@ fn draw_notes_widget(
     } else {
         st.custom_title.trim()
     };
-    let body = if st.custom_body.trim().is_empty()
-        || st.custom_body.starts_with("{time} · {temp}")
+    let body = if st.custom_body.trim().is_empty() || st.custom_body.starts_with("{time} · {temp}")
     {
         fallback_text
     } else {
@@ -1367,7 +1394,12 @@ fn draw_telemetry_widget(
         (accent.0, accent.1, accent.2, 0.95),
     );
     let (cpu, ram) = sys
-        .map(|s| (format!("{}%", s.cpu_percent), format!("{:.0}%", s.ram_percent)))
+        .map(|s| {
+            (
+                format!("{}%", s.cpu_percent),
+                format!("{:.0}%", s.ram_percent),
+            )
+        })
         .unwrap_or_else(|| ("—".into(), "—".into()));
     let bat = if charging {
         format!("{bat_pct}%+")
@@ -1460,7 +1492,11 @@ fn draw_weather_glyph(cr: &cairo::Context, cx: f64, cy: f64, r: f64, kind: Weath
 }
 
 fn calibrate_accent(rgb: (f64, f64, f64)) -> (f64, f64, f64) {
-    let (r, g, b) = (rgb.0.clamp(0.0, 1.0), rgb.1.clamp(0.0, 1.0), rgb.2.clamp(0.0, 1.0));
+    let (r, g, b) = (
+        rgb.0.clamp(0.0, 1.0),
+        rgb.1.clamp(0.0, 1.0),
+        rgb.2.clamp(0.0, 1.0),
+    );
     let max = r.max(g).max(b);
     let min = r.min(g).min(b);
     let delta = max - min;
@@ -1477,7 +1513,11 @@ fn calibrate_accent(rgb: (f64, f64, f64)) -> (f64, f64, f64) {
     } else {
         ((r - g) / delta + 4.0) / 6.0
     };
-    let q = if tl < 0.5 { tl * (1.0 + s) } else { tl + s - tl * s };
+    let q = if tl < 0.5 {
+        tl * (1.0 + s)
+    } else {
+        tl + s - tl * s
+    };
     let p = 2.0 * tl - q;
     let f = |mut t: f64| {
         if t < 0.0 {

@@ -80,7 +80,8 @@ unsafe extern "C" fn pam_conv_callback(
     let count = num_msg as usize;
 
     // PAM takes ownership of `resp` and frees it (and each `resp[i].resp`) with C `free()`.
-    let responses = unsafe { calloc(count, std::mem::size_of::<PamResponse>()) as *mut PamResponse };
+    let responses =
+        unsafe { calloc(count, std::mem::size_of::<PamResponse>()) as *mut PamResponse };
     if responses.is_null() {
         return PAM_CONV_ERR;
     }

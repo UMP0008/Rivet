@@ -167,7 +167,9 @@ impl ControlsModel {
     }
 
     fn is_tile_held(&self, id: ControlTileId) -> bool {
-        self.tile_holds.get(&id).is_some_and(|&t| Instant::now() < t)
+        self.tile_holds
+            .get(&id)
+            .is_some_and(|&t| Instant::now() < t)
     }
 
     pub fn apply_snapshot(&mut self, snap: SystemControlSnapshot) {
@@ -519,7 +521,11 @@ mod tests {
         assert_eq!(model.layout.widgets[0].row_span, 2);
 
         assert!(model.remove_widget(ControlTileId::Wallpapers));
-        assert!(model.available_widgets().contains(&ControlTileId::Wallpapers));
+        assert!(
+            model
+                .available_widgets()
+                .contains(&ControlTileId::Wallpapers)
+        );
         assert!(model.add_widget(ControlTileId::Caffeine));
         assert!(model.reorder_widget(ControlTileId::Bluetooth, ControlTileId::Wifi));
         assert_eq!(model.layout.widgets[0].id, ControlTileId::Bluetooth);

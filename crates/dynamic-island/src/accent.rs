@@ -224,12 +224,20 @@ fn load_fallback_theme_icon(name: &str, size: i32) -> Option<Pixbuf> {
     let home = std::env::var("HOME").ok();
     let mut paths = Vec::with_capacity(10);
     if let Some(ref h) = home {
-        paths.push(format!("{h}/.local/share/icons/hicolor/256x256/apps/{name}.png"));
-        paths.push(format!("{h}/.local/share/icons/WhiteSur/apps/scalable/{name}.svg"));
-        paths.push(format!("{h}/.local/share/icons/hicolor/scalable/apps/{name}.svg"));
+        paths.push(format!(
+            "{h}/.local/share/icons/hicolor/256x256/apps/{name}.png"
+        ));
+        paths.push(format!(
+            "{h}/.local/share/icons/WhiteSur/apps/scalable/{name}.svg"
+        ));
+        paths.push(format!(
+            "{h}/.local/share/icons/hicolor/scalable/apps/{name}.svg"
+        ));
     }
     paths.push(format!("/usr/share/icons/Papirus/64x64/apps/{name}.svg"));
-    paths.push(format!("/usr/share/icons/WhiteSur/apps/scalable/{name}.svg"));
+    paths.push(format!(
+        "/usr/share/icons/WhiteSur/apps/scalable/{name}.svg"
+    ));
     paths.push(format!("/usr/share/icons/hicolor/scalable/apps/{name}.svg"));
     paths.push(format!("/usr/share/icons/hicolor/128x128/apps/{name}.png"));
     paths.push(format!("/usr/share/icons/hicolor/64x64/apps/{name}.png"));
@@ -261,9 +269,9 @@ fn fallback_palette_rgb(name: &str) -> (f64, f64, f64) {
         (0.749, 0.353, 0.949), // Violet
         (0.251, 0.784, 0.878), // Cyan
     ];
-    let hash = name
-        .bytes()
-        .fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
+    let hash = name.bytes().fold(0usize, |acc, b| {
+        acc.wrapping_mul(31).wrapping_add(b as usize)
+    });
     PALETTE[hash % PALETTE.len()]
 }
 
@@ -274,10 +282,7 @@ mod tests {
     #[test]
     fn extracts_vibrant_app_color_and_ignores_black_white_background() {
         let pixels: [u8; 16] = [
-            0, 0, 0, 255,
-            255, 255, 255, 255,
-            255, 0, 0, 0,
-            0x1d, 0xb9, 0x54, 255,
+            0, 0, 0, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0x1d, 0xb9, 0x54, 255,
         ];
         let (r, g, b) = dominant_vibrant_rgb(&pixels, 4).expect("color extracted");
         assert!(g > r && g > b);

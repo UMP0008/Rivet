@@ -114,20 +114,8 @@ pub fn draw_pet(
         );
     } else {
         draw_procedural_fallback(
-            cr,
-            ox,
-            oy,
-            draw_w,
-            draw_h,
-            mood,
-            blink,
-            beat_bob,
-            body_sway,
-            head_tilt,
-            look_x,
-            look_y,
-            vibing,
-            bass,
+            cr, ox, oy, draw_w, draw_h, mood, blink, beat_bob, body_sway, head_tilt, look_x,
+            look_y, vibing, bass,
         );
     }
 
@@ -264,7 +252,16 @@ fn draw_layered_raster(
         let active_expr = select_expression_surface(assets, mood, blink, vibing, bass);
 
         if let Some(expr_surf) = active_expr {
-            blit_layer_rect(cr, expr_surf, ox, oy, draw_w, draw_h, &rig.face_overlay, 1.0);
+            blit_layer_rect(
+                cr,
+                expr_surf,
+                ox,
+                oy,
+                draw_w,
+                draw_h,
+                &rig.face_overlay,
+                1.0,
+            );
         } else {
             draw_tracked_eye(
                 cr,
@@ -357,7 +354,10 @@ fn select_expression_surface(
 ) -> Option<&ImageSurface> {
     match mood {
         PetMood::Happy => assets.expr_happy.as_ref(),
-        PetMood::Sleepy => assets.expr_sleepy.as_ref().or(assets.expr_blink_closed.as_ref()),
+        PetMood::Sleepy => assets
+            .expr_sleepy
+            .as_ref()
+            .or(assets.expr_blink_closed.as_ref()),
         PetMood::Angry => {
             if blink == BlinkPhase::Closed {
                 assets.expr_blink_closed.as_ref()
@@ -383,7 +383,10 @@ fn select_expression_surface(
             if blink == BlinkPhase::Closed {
                 assets.expr_blink_closed.as_ref()
             } else if blink == BlinkPhase::Half {
-                assets.expr_blink_half.as_ref().or(assets.expr_curious.as_ref())
+                assets
+                    .expr_blink_half
+                    .as_ref()
+                    .or(assets.expr_curious.as_ref())
             } else {
                 assets.expr_curious.as_ref()
             }
@@ -553,7 +556,14 @@ fn draw_procedural_fallback(
 
     // Dark streetwear oversized hoodie silhouette
     cr.set_source_rgb(0.09, 0.09, 0.12);
-    rounded_rect(cr, cx - 34.0, base_y - 68.0 + beat_bob * 0.25, 68.0, 62.0, 20.0);
+    rounded_rect(
+        cr,
+        cx - 34.0,
+        base_y - 68.0 + beat_bob * 0.25,
+        68.0,
+        62.0,
+        20.0,
+    );
     let _ = cr.fill();
 
     // Head
@@ -631,14 +641,7 @@ fn draw_heart(cr: &Context, cx: f64, cy: f64, size: f64, rgba: (f64, f64, f64, f
     cr.restore().ok();
 }
 
-fn draw_text(
-    cr: &Context,
-    text: &str,
-    x: f64,
-    y: f64,
-    size_px: f64,
-    rgba: (f64, f64, f64, f64),
-) {
+fn draw_text(cr: &Context, text: &str, x: f64, y: f64, size_px: f64, rgba: (f64, f64, f64, f64)) {
     let layout = pangocairo::functions::create_layout(cr);
     let mut desc = pango::FontDescription::from_string("Inter SemiBold");
     desc.set_absolute_size(size_px * pango::SCALE as f64);

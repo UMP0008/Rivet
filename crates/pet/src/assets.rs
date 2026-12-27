@@ -21,8 +21,7 @@ const EMBEDDED_EXPR_CURIOUS: &[u8] =
 const EMBEDDED_EXPR_SHY: &[u8] = include_bytes!("../../../assets/companion/rivet/expr_shy.png");
 const EMBEDDED_EXPR_SURPRISED: &[u8] =
     include_bytes!("../../../assets/companion/rivet/expr_surprised.png");
-const EMBEDDED_EXPR_ANGRY: &[u8] =
-    include_bytes!("../../../assets/companion/rivet/expr_angry.png");
+const EMBEDDED_EXPR_ANGRY: &[u8] = include_bytes!("../../../assets/companion/rivet/expr_angry.png");
 const EMBEDDED_EXPR_SLEEPY: &[u8] =
     include_bytes!("../../../assets/companion/rivet/expr_sleepy.png");
 const EMBEDDED_EXPR_VIBING: &[u8] =

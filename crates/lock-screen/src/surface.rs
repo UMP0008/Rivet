@@ -207,7 +207,8 @@ impl LockAnim {
         let want_aod = cfg.aod_enabled
             && !self.unlocking
             && model.auth_phase == AuthPhase::Ambient
-            && now.duration_since(self.last_activity).as_secs() >= cfg.aod_timeout_secs.clamp(5, 180);
+            && now.duration_since(self.last_activity).as_secs()
+                >= cfg.aod_timeout_secs.clamp(5, 180);
         let aod_target = if want_aod { 1.0 } else { 0.0 };
         let aod_dur = if want_aod { 0.85 } else { 0.28 };
         if (self.aod_t - aod_target).abs() > 0.005 {
@@ -643,46 +644,46 @@ impl LockScreenSurface {
                     }
                 }
                 match keyval {
-                gdk::Key::Return | gdk::Key::KP_Enter => {
-                    this_key.submit_or_reveal_password();
-                    glib::Propagation::Stop
-                }
-                gdk::Key::BackSpace => {
-                    {
-                        let mut rt = this_key.runtime.borrow_mut();
-                        rt.model.backspace();
-                        let len = rt.model.password.chars().count().min(20);
-                        rt.anim.sync_dot_count(len);
+                    gdk::Key::Return | gdk::Key::KP_Enter => {
+                        this_key.submit_or_reveal_password();
+                        glib::Propagation::Stop
                     }
-                    this_key.ensure_animating();
-                    glib::Propagation::Stop
-                }
-                gdk::Key::Escape => {
-                    {
-                        let mut rt = this_key.runtime.borrow_mut();
-                        rt.model.clear_password();
-                        rt.model.auth_phase = AuthPhase::Ambient;
-                        rt.anim.sync_dot_count(0);
-                    }
-                    this_key.ensure_animating();
-                    glib::Propagation::Stop
-                }
-                _ => {
-                    if let Some(ch) = keyval.to_unicode()
-                        && !ch.is_control()
-                    {
+                    gdk::Key::BackSpace => {
                         {
                             let mut rt = this_key.runtime.borrow_mut();
-                            rt.model.push_char(ch);
+                            rt.model.backspace();
                             let len = rt.model.password.chars().count().min(20);
                             rt.anim.sync_dot_count(len);
                         }
                         this_key.ensure_animating();
-                        return glib::Propagation::Stop;
+                        glib::Propagation::Stop
                     }
-                    glib::Propagation::Proceed
+                    gdk::Key::Escape => {
+                        {
+                            let mut rt = this_key.runtime.borrow_mut();
+                            rt.model.clear_password();
+                            rt.model.auth_phase = AuthPhase::Ambient;
+                            rt.anim.sync_dot_count(0);
+                        }
+                        this_key.ensure_animating();
+                        glib::Propagation::Stop
+                    }
+                    _ => {
+                        if let Some(ch) = keyval.to_unicode()
+                            && !ch.is_control()
+                        {
+                            {
+                                let mut rt = this_key.runtime.borrow_mut();
+                                rt.model.push_char(ch);
+                                let len = rt.model.password.chars().count().min(20);
+                                rt.anim.sync_dot_count(len);
+                            }
+                            this_key.ensure_animating();
+                            return glib::Propagation::Stop;
+                        }
+                        glib::Propagation::Proceed
+                    }
                 }
-            }
             });
             win.add_controller(key);
 
@@ -923,7 +924,12 @@ fn draw_lock_screen(
     // Smooth cubic-in-out ease for the continuous Lock Screen <-> AOD morph.
     let aod_ease = aod_raw * aod_raw * (3.0 - 2.0 * aod_raw);
     let ui_alpha = master_alpha * (1.0 - aod_ease * 1.35).clamp(0.0, 1.0);
-    let glide_y = (1.0 - open_ease) * 24.0 - if anim.unlocking { anim.unlock_t * 28.0 } else { 0.0 };
+    let glide_y = (1.0 - open_ease) * 24.0
+        - if anim.unlocking {
+            anim.unlock_t * 28.0
+        } else {
+            0.0
+        };
 
     let (ar, ag, ab) = model.accent_rgb;
 
@@ -1175,7 +1181,12 @@ fn draw_lock_screen(
     rounded_rect_path(cr, rail_x, rail_y, rail_w, rail_h, 1.0);
     match model.auth_phase {
         AuthPhase::Error => cr.set_source_rgba(1.0, 0.30, 0.26, 0.92 * master_alpha),
-        _ => cr.set_source_rgba(1.0, 1.0, 1.0, (0.24 + 0.12 * auth_t.min(1.0)) * master_alpha),
+        _ => cr.set_source_rgba(
+            1.0,
+            1.0,
+            1.0,
+            (0.24 + 0.12 * auth_t.min(1.0)) * master_alpha,
+        ),
     }
     let _ = cr.fill();
 
@@ -1294,10 +1305,7 @@ fn draw_lock_screen(
         master_alpha * (1.0 - aod_ease)
     };
     if clock_vis > 0.01 {
-        let min_num = now_dt
-            .as_ref()
-            .map(|dt| dt.minute() as f64)
-            .unwrap_or(0.0);
+        let min_num = now_dt.as_ref().map(|dt| dt.minute() as f64).unwrap_or(0.0);
         let burn_x = (min_num * 0.5).sin() * 6.0;
         let burn_y = (min_num * 0.35).cos() * 6.0;
         let shift_x = burn_x * aod_ease;
@@ -1362,7 +1370,8 @@ fn draw_lock_screen(
         }
         cr.restore().ok();
 
-        if is_primary && aod_ease > 0.25
+        if is_primary
+            && aod_ease > 0.25
             && let Some(pct) = model.battery_percent
         {
             let bat_a = ((aod_ease - 0.25) / 0.75).clamp(0.0, 1.0) * clock_vis;
@@ -1507,7 +1516,9 @@ fn draw_brand_mark(cr: &cairo::Context, logo: Option<&Pixbuf>, alpha: f64) {
 fn load_rivet_logo_pixbuf(size: i32) -> Option<Pixbuf> {
     let mut candidates = Vec::new();
     if let Ok(home) = std::env::var("HOME") {
-        candidates.push(format!("{home}/.local/share/icons/hicolor/256x256/apps/rivet.png"));
+        candidates.push(format!(
+            "{home}/.local/share/icons/hicolor/256x256/apps/rivet.png"
+        ));
     }
     candidates.push("/usr/share/icons/hicolor/256x256/apps/rivet.png".to_string());
     candidates.push("assets/rivet-logo.png".to_string());
@@ -1641,15 +1652,36 @@ fn draw_media_card(
     );
 
     let cy = y + h * 0.5 - 1.0;
-    let prev_r = RectF { x: x + w - 110.0, y: cy - 16.0, w: 30.0, h: 32.0 };
-    let play_r = RectF { x: x + w - 76.0, y: cy - 18.0, w: 36.0, h: 36.0 };
-    let next_r = RectF { x: x + w - 36.0, y: cy - 16.0, w: 30.0, h: 32.0 };
+    let prev_r = RectF {
+        x: x + w - 110.0,
+        y: cy - 16.0,
+        w: 30.0,
+        h: 32.0,
+    };
+    let play_r = RectF {
+        x: x + w - 76.0,
+        y: cy - 18.0,
+        w: 36.0,
+        h: 36.0,
+    };
+    let next_r = RectF {
+        x: x + w - 36.0,
+        y: cy - 16.0,
+        w: 30.0,
+        h: 32.0,
+    };
     hits.push((LockHit::MediaPrev, prev_r));
     hits.push((LockHit::MediaPlayPause, play_r));
     hits.push((LockHit::MediaNext, next_r));
 
     cr.set_source_rgba(1.0, 1.0, 1.0, 0.10 * alpha);
-    cr.arc(play_r.x + play_r.w * 0.5, cy, 16.0, 0.0, std::f64::consts::TAU);
+    cr.arc(
+        play_r.x + play_r.w * 0.5,
+        cy,
+        16.0,
+        0.0,
+        std::f64::consts::TAU,
+    );
     let _ = cr.fill();
 
     let pcx = prev_r.x + prev_r.w * 0.5;

@@ -106,7 +106,15 @@ impl OnScreenKeyboard {
                     btn.set_width_request(240);
                 } else if matches!(
                     key,
-                    "Shift" | "Enter" | "Bksp" | "Hide" | "Exit Tab" | "Esc" | "Tab" | "Left" | "Right"
+                    "Shift"
+                        | "Enter"
+                        | "Bksp"
+                        | "Hide"
+                        | "Exit Tab"
+                        | "Esc"
+                        | "Tab"
+                        | "Left"
+                        | "Right"
                 ) {
                     btn.add_css_class("mod");
                 }

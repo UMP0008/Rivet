@@ -243,7 +243,10 @@ impl FinderRuntime {
             for app in matches {
                 if let Some(idx) = self.apps.iter().position(|a| a.id == app.id) {
                     let is_fav = self.state.is_favourite(&app.id);
-                    self.entries.push(VisibleEntry { app_idx: idx, is_fav });
+                    self.entries.push(VisibleEntry {
+                        app_idx: idx,
+                        is_fav,
+                    });
                 }
             }
             self.selected = 0;
@@ -409,7 +412,9 @@ impl AppFinderSurface {
             .build();
         search.set_activates_default(false);
         search.add_css_class("finder-search");
-        search.update_property(&[gtk::accessible::Property::Label("Search installed applications")]);
+        search.update_property(&[gtk::accessible::Property::Label(
+            "Search installed applications",
+        )]);
         search_wrap.append(&search);
 
         let enter_hint = Label::new(Some("↵"));
@@ -521,7 +526,11 @@ impl AppFinderSurface {
                 let cursor_changed = {
                     let mut rt = rt_m.borrow_mut();
                     rt.pointer_xy = Some((x, y));
-                    let hit = rt.hit_rects.iter().find(|(_, r)| r.contains(x, y)).map(|(i, _)| *i);
+                    let hit = rt
+                        .hit_rects
+                        .iter()
+                        .find(|(_, r)| r.contains(x, y))
+                        .map(|(i, _)| *i);
                     if let Some(idx) = hit {
                         rt.selected = idx;
                     }
@@ -917,7 +926,14 @@ fn draw_palette_results(cr: &cairo::Context, w: f64, h: f64, rt: &mut FinderRunt
         }
         let _ = cr.fill();
 
-        rounded_rect_path(cr, rect.x + 0.5, rect.y + 0.5, rect.w - 1.0, rect.h - 1.0, 19.5);
+        rounded_rect_path(
+            cr,
+            rect.x + 0.5,
+            rect.y + 0.5,
+            rect.w - 1.0,
+            rect.h - 1.0,
+            19.5,
+        );
         cr.set_source_rgba(ar, ag, ab, if selected { 0.52 } else { 0.16 });
         cr.set_line_width(1.2);
         let _ = cr.stroke();
@@ -1003,7 +1019,14 @@ fn draw_palette_results(cr: &cairo::Context, w: f64, h: f64, rt: &mut FinderRunt
         }
         let _ = cr.fill();
         if selected {
-            rounded_rect_path(cr, rect.x + 0.5, rect.y + 0.5, rect.w - 1.0, rect.h - 1.0, 14.5);
+            rounded_rect_path(
+                cr,
+                rect.x + 0.5,
+                rect.y + 0.5,
+                rect.w - 1.0,
+                rect.h - 1.0,
+                14.5,
+            );
             cr.set_source_rgba(ar, ag, ab, 0.45);
             cr.set_line_width(1.1);
             let _ = cr.stroke();
@@ -1086,7 +1109,14 @@ fn draw_search_results(cr: &cairo::Context, w: f64, h: f64, rt: &mut FinderRunti
         }
         let _ = cr.fill();
 
-        rounded_rect_path(cr, rect.x + 0.5, rect.y + 0.5, rect.w - 1.0, rect.h - 1.0, 19.5);
+        rounded_rect_path(
+            cr,
+            rect.x + 0.5,
+            rect.y + 0.5,
+            rect.w - 1.0,
+            rect.h - 1.0,
+            19.5,
+        );
         if selected {
             cr.set_source_rgba(ar, ag, ab, 0.52);
             cr.set_line_width(1.25);
@@ -1181,7 +1211,14 @@ fn draw_search_results(cr: &cairo::Context, w: f64, h: f64, rt: &mut FinderRunti
         }
         let _ = cr.fill();
         if selected {
-            rounded_rect_path(cr, rect.x + 0.5, rect.y + 0.5, rect.w - 1.0, rect.h - 1.0, 14.5);
+            rounded_rect_path(
+                cr,
+                rect.x + 0.5,
+                rect.y + 0.5,
+                rect.w - 1.0,
+                rect.h - 1.0,
+                14.5,
+            );
             cr.set_source_rgba(ar, ag, ab, 0.45);
             cr.set_line_width(1.1);
             let _ = cr.stroke();
@@ -1305,7 +1342,13 @@ fn draw_spatial_grid(cr: &cairo::Context, w: f64, h: f64, rt: &mut FinderRuntime
 
             if entry.is_fav {
                 cr.set_source_rgba(0.92, 0.58, 0.34, 0.90);
-                cr.arc(tx + tile_w - 10.0, ty + 10.0, 2.4, 0.0, std::f64::consts::TAU);
+                cr.arc(
+                    tx + tile_w - 10.0,
+                    ty + 10.0,
+                    2.4,
+                    0.0,
+                    std::f64::consts::TAU,
+                );
                 let _ = cr.fill();
             }
 

@@ -354,9 +354,9 @@ impl PetOverlay {
                     } else {
                         let now = Instant::now();
                         r.last_interaction = now;
-                        let is_double_click = r
-                            .last_click_at
-                            .is_some_and(|prev| now.duration_since(prev) <= Duration::from_millis(420));
+                        let is_double_click = r.last_click_at.is_some_and(|prev| {
+                            now.duration_since(prev) <= Duration::from_millis(420)
+                        });
                         if is_double_click {
                             r.last_click_at = None;
                             open_chat = !r.chat_open;
@@ -523,9 +523,7 @@ impl PetOverlay {
                         && let Some((cx, cy)) = query_hypr_cursor(sock)
                     {
                         let (prev_x, prev_y) = last_cursor.get();
-                        if !prev_x.is_finite()
-                            || (cx - prev_x).abs() + (cy - prev_y).abs() > 1.5
-                        {
+                        if !prev_x.is_finite() || (cx - prev_x).abs() + (cy - prev_y).abs() > 1.5 {
                             last_cursor.set((cx, cy));
                             cursor_active_ticks.set(18);
                         }
@@ -559,8 +557,12 @@ impl PetOverlay {
                                     Ok(reply) => {
                                         r.chat_history.push("user", user_msg);
                                         r.chat_history.push("assistant", reply.text.clone());
-                                        r.ai_mood = Some((reply.mood, now + Duration::from_secs(8)));
-                                        r.speech = Some((reply.text.clone(), now + Duration::from_secs(8)));
+                                        r.ai_mood =
+                                            Some((reply.mood, now + Duration::from_secs(8)));
+                                        r.speech = Some((
+                                            reply.text.clone(),
+                                            now + Duration::from_secs(8),
+                                        ));
 
                                         // Execute all desktop commands requested by the agent
                                         for cmd in &reply.commands {
@@ -576,7 +578,8 @@ impl PetOverlay {
                                         });
                                     }
                                     Err(err) => {
-                                        r.ai_mood = Some((PetMood::Curious, now + Duration::from_secs(5)));
+                                        r.ai_mood =
+                                            Some((PetMood::Curious, now + Duration::from_secs(5)));
                                         r.speech = Some((err, now + Duration::from_secs(6)));
                                     }
                                 }
@@ -757,7 +760,10 @@ fn send_ai_prompt(rt: Rc<RefCell<Runtime>>, user_message: String) {
         r.ai_rx = Some(rx);
         r.last_interaction = Instant::now();
         r.ai_mood = Some((PetMood::Curious, Instant::now() + Duration::from_secs(12)));
-        r.speech = Some(("Thinking...".into(), Instant::now() + Duration::from_secs(15)));
+        r.speech = Some((
+            "Thinking...".into(),
+            Instant::now() + Duration::from_secs(15),
+        ));
         r.canvas.queue_draw();
         r.chat_history.turns.clone()
     };

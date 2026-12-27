@@ -259,7 +259,10 @@ async fn pick_best_player(conn: &zbus::Connection) -> Option<MediaSnapshot> {
         if snap.duration_ms > 0 {
             score += 5;
         }
-        if best.as_ref().is_none_or(|(best_score, _)| score > *best_score) {
+        if best
+            .as_ref()
+            .is_none_or(|(best_score, _)| score > *best_score)
+        {
             best = Some((score, snap));
         }
     }
@@ -298,7 +301,11 @@ async fn read_player_snapshot(conn: &zbus::Connection, bus_name: &str) -> Option
         None => None,
     };
     let duration_us = extract_u64(&meta, "mpris:length").unwrap_or(0);
-    let pos_us = proxy.get_property::<i64>("Position").await.unwrap_or(0).max(0) as u64;
+    let pos_us = proxy
+        .get_property::<i64>("Position")
+        .await
+        .unwrap_or(0)
+        .max(0) as u64;
 
     Some(MediaSnapshot {
         bus_name: bus_name.to_string(),

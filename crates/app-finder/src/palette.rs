@@ -115,9 +115,7 @@ pub fn build_palette_items(query: &str, clipboard: &[ClipboardEntry]) -> Vec<Pal
             .unwrap_or(&lower);
         let items: Vec<PaletteItem> = clipboard
             .iter()
-            .filter(|e| {
-                filter.is_empty() || e.text.to_ascii_lowercase().contains(filter)
-            })
+            .filter(|e| filter.is_empty() || e.text.to_ascii_lowercase().contains(filter))
             .take(6)
             .enumerate()
             .map(|(i, e)| PaletteItem::Clipboard {
@@ -179,7 +177,10 @@ fn build_rivet_commands(input: &str) -> Vec<PaletteItem> {
     let mut out = Vec::new();
 
     // Dynamic timer command: `> timer 25m Pomodoro`
-    if let Some(rest) = input.strip_prefix("timer").or_else(|| input.strip_prefix("Timer")) {
+    if let Some(rest) = input
+        .strip_prefix("timer")
+        .or_else(|| input.strip_prefix("Timer"))
+    {
         let args_str = rest.trim();
         if args_str.eq_ignore_ascii_case("cancel") || args_str.eq_ignore_ascii_case("stop") {
             out.push(PaletteItem::RivetCommand {
@@ -507,9 +508,13 @@ mod tests {
         assert_eq!(cb.len(), 1);
 
         let web = build_palette_items("? rust wayland", &clips);
-        assert!(matches!(&web[0], PaletteItem::WebSearch { url, .. } if url.contains("rust+wayland")));
+        assert!(
+            matches!(&web[0], PaletteItem::WebSearch { url, .. } if url.contains("rust+wayland"))
+        );
 
         let cmd = build_palette_items("> timer 15m Tea", &clips);
-        assert!(matches!(&cmd[0], PaletteItem::RivetCommand { args, .. } if args == &["timer", "15m", "Tea"]));
+        assert!(
+            matches!(&cmd[0], PaletteItem::RivetCommand { args, .. } if args == &["timer", "15m", "Tea"])
+        );
     }
 }

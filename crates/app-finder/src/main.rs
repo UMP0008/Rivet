@@ -1,10 +1,10 @@
+use gtk::Application;
+use gtk::glib;
+use gtk::prelude::*;
 use rivet_app_finder::AppFinderSurface;
 use rivet_core::config::RivetConfig;
 use rivet_ui::fluid_surface::BackdropCatcher;
 use rivet_ui::tokens::install_base_css;
-use gtk::glib;
-use gtk::prelude::*;
-use gtk::Application;
 use std::cell::RefCell;
 use std::rc::Rc;
 

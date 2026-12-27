@@ -1,6 +1,6 @@
-use rivet_core::fluid::AnchorOrigin;
-use gtk::gdk;
 use gtk::Application;
+use gtk::gdk;
+use rivet_core::fluid::AnchorOrigin;
 use std::rc::Rc;
 
 #[cfg(feature = "layer-shell")]

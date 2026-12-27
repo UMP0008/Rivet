@@ -36,7 +36,10 @@ pub fn spawn_connectivity_watcher(tx: mpsc::Sender<ConnectivityEvent>) {
                 .interface("org.freedesktop.DBus.Properties")
                 .ok()
                 .and_then(|b| b.member("PropertiesChanged").ok())
-                .and_then(|b| b.arg(0, "org.freedesktop.NetworkManager.Device.Wireless").ok())
+                .and_then(|b| {
+                    b.arg(0, "org.freedesktop.NetworkManager.Device.Wireless")
+                        .ok()
+                })
                 .map(|b| b.build()),
             zbus::MatchRule::builder()
                 .msg_type(zbus::message::Type::Signal)

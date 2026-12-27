@@ -117,7 +117,11 @@ impl DockPhysics {
         let (target_w, target_h, add_btn_cx, targets) = compute_targets(model, view_w);
         let target_alpha = if active { 1.0 } else { 0.0 };
         let (tr, tg, tb) = model.active_accent();
-        let target_picker = if active && model.picker_open { 1.0 } else { 0.0 };
+        let target_picker = if active && model.picker_open {
+            1.0
+        } else {
+            0.0
+        };
         let target_preview = if active && !model.picker_open && model.hovered_class.is_some() {
             1.0
         } else {
@@ -128,10 +132,12 @@ impl DockPhysics {
         self.icon_anims
             .retain(|k, _| model.slots.iter().any(|s| &s.class_key == k));
         for &(ref key, tx, tsize, _) in &targets {
-            self.icon_anims.entry(key.clone()).or_insert_with(|| IconAnim {
-                cx: Spring::new(tx),
-                size: Spring::new(tsize),
-            });
+            self.icon_anims
+                .entry(key.clone())
+                .or_insert_with(|| IconAnim {
+                    cx: Spring::new(tx),
+                    size: Spring::new(tsize),
+                });
         }
 
         if anim == AnimationMode::Off {

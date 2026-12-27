@@ -122,9 +122,7 @@ impl OverviewModel {
 
     /// Returns `true` if any window on the active workspace is currently floating.
     pub fn active_workspace_has_floating(&self) -> bool {
-        self.active_workspace_windows()
-            .iter()
-            .any(|w| w.floating)
+        self.active_workspace_windows().iter().any(|w| w.floating)
     }
 
     /// Computes the next positive empty workspace ID for the `+` pill.
@@ -192,8 +190,16 @@ mod tests {
         model.update_state(
             2,
             vec![
-                WorkspaceInfo { id: 1, name: "1".into(), window_count: 1 },
-                WorkspaceInfo { id: 2, name: "2".into(), window_count: 2 },
+                WorkspaceInfo {
+                    id: 1,
+                    name: "1".into(),
+                    window_count: 1,
+                },
+                WorkspaceInfo {
+                    id: 2,
+                    name: "2".into(),
+                    window_count: 2,
+                },
             ],
             vec![
                 win("0x1", 1, 2, false),
@@ -216,8 +222,16 @@ mod tests {
         model.update_state(
             1,
             vec![
-                WorkspaceInfo { id: 1, name: "1".into(), window_count: 1 },
-                WorkspaceInfo { id: 3, name: "3".into(), window_count: 1 },
+                WorkspaceInfo {
+                    id: 1,
+                    name: "1".into(),
+                    window_count: 1,
+                },
+                WorkspaceInfo {
+                    id: 3,
+                    name: "3".into(),
+                    window_count: 1,
+                },
             ],
             vec![],
         );

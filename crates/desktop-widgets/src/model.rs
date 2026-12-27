@@ -287,8 +287,7 @@ impl DesktopWidgetsLayout {
         self.next_id = id + 1;
         let (w, h) = kind.dimensions(WidgetSize::Medium);
         let offset = (self.widgets.len() as f64 * 28.0) % 240.0;
-        let x = ((mon_w * 0.5 - w * 0.5 + offset).clamp(24.0, (mon_w - w - 24.0).max(24.0))
-            / 12.0)
+        let x = ((mon_w * 0.5 - w * 0.5 + offset).clamp(24.0, (mon_w - w - 24.0).max(24.0)) / 12.0)
             .round()
             * 12.0;
         let y = ((mon_h * 0.25 + offset).clamp(64.0, (mon_h - h - 96.0).max(64.0)) / 12.0).round()

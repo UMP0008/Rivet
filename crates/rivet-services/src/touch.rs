@@ -189,7 +189,10 @@ impl TouchTracker {
             }
             ABS_MT_POSITION_X => {
                 let norm = normalize_axis(value, min_x, max_x);
-                let pos = self.last_slot_pos.entry(self.current_slot).or_insert((norm, 0.5));
+                let pos = self
+                    .last_slot_pos
+                    .entry(self.current_slot)
+                    .or_insert((norm, 0.5));
                 pos.0 = norm;
                 let ly = pos.1;
                 let entry = self.slots.entry(self.current_slot).or_insert(ActiveSlot {
@@ -209,7 +212,10 @@ impl TouchTracker {
             }
             ABS_MT_POSITION_Y => {
                 let norm = normalize_axis(value, min_y, max_y);
-                let pos = self.last_slot_pos.entry(self.current_slot).or_insert((0.5, norm));
+                let pos = self
+                    .last_slot_pos
+                    .entry(self.current_slot)
+                    .or_insert((0.5, norm));
                 pos.1 = norm;
                 let lx = pos.0;
                 let entry = self.slots.entry(self.current_slot).or_insert(ActiveSlot {
@@ -291,8 +297,7 @@ impl TouchTracker {
                         self.multi_finger_count = active_count;
                     }
                     Some((sx, sy)) => {
-                        if active_count > self.multi_finger_count
-                            && (cx - sx).hypot(cy - sy) < 0.05
+                        if active_count > self.multi_finger_count && (cx - sx).hypot(cy - sy) < 0.05
                         {
                             self.multi_finger_count = active_count;
                             self.multi_start_centroid = Some((cx, cy));
@@ -303,12 +308,9 @@ impl TouchTracker {
                                 InputKind::Touchpad => 0.20,
                                 InputKind::Touchscreen => 0.13,
                             };
-                            if let Some(g) = self.classify_multi_swipe(
-                                active_count,
-                                cx - sx,
-                                cy - sy,
-                                thresh,
-                            ) {
+                            if let Some(g) =
+                                self.classify_multi_swipe(active_count, cx - sx, cy - sy, thresh)
+                            {
                                 self.gesture_fired = true;
                                 self.last_gesture_at = Some(Instant::now());
                                 out.push(TouchSignal::Gesture(g));
@@ -442,7 +444,9 @@ fn discover_devices() -> Vec<DiscoveredDevice> {
     names.sort();
 
     for name in names {
-        let dev_name_path = Path::new("/sys/class/input").join(&name).join("device/name");
+        let dev_name_path = Path::new("/sys/class/input")
+            .join(&name)
+            .join("device/name");
         let Ok(dev_name) = fs::read_to_string(&dev_name_path) else {
             continue;
         };
@@ -520,17 +524,14 @@ pub fn spawn_touch_monitor() -> mpsc::Receiver<TouchSignal> {
                         let offset = i * ev_size;
                         // Safety: `RawInputEvent` is `#[repr(C)]` plain integers and `offset + ev_size <= n`.
                         let ev = unsafe {
-                            std::ptr::read_unaligned(buf.as_ptr().add(offset).cast::<RawInputEvent>())
+                            std::ptr::read_unaligned(
+                                buf.as_ptr().add(offset).cast::<RawInputEvent>(),
+                            )
                         };
                         match (ev.type_, ev.code) {
                             (EV_ABS, code) => {
                                 tracker.handle_abs(
-                                    code,
-                                    ev.value,
-                                    dev.min_x,
-                                    dev.max_x,
-                                    dev.min_y,
-                                    dev.max_y,
+                                    code, ev.value, dev.min_x, dev.max_x, dev.min_y, dev.max_y,
                                 );
                             }
                             (EV_SYN, SYN_REPORT) => {
