@@ -194,8 +194,8 @@ pub fn render_gtk_css(pal: &RivetPalette) -> String {
     let [rr, rg, rb] = pal.bg_rail_rgb;
     let [sr, sg, sb] = pal.bg_surface_rgb;
     let op = pal.opacity;
-    let glass_op = (op - 0.12).clamp(0.58, 0.84);
-    let pop_op = (op + 0.04).clamp(0.72, 0.92);
+    let glass_op = (op - 0.14).clamp(0.56, 0.80);
+    let pop_op = (op + 0.02).clamp(0.74, 0.90);
     format!(
         "/* Generated automatically by Rivet System-Wide Apple Liquid Glass Theming */\n\
          @define-color accent_color {accent};\n\
@@ -207,7 +207,7 @@ pub fn render_gtk_css(pal: &RivetPalette) -> String {
          @define-color view_fg_color {fg_primary};\n\
          @define-color headerbar_bg_color rgba({rr}, {rg}, {rb}, {glass_op:.2});\n\
          @define-color headerbar_fg_color {fg_primary};\n\
-         @define-color headerbar_border_color rgba(255, 255, 255, 0.08);\n\
+         @define-color headerbar_border_color transparent;\n\
          @define-color headerbar_backdrop_color rgba({vr}, {vg}, {vb}, {glass_op:.2});\n\
          @define-color headerbar_shade_color transparent;\n\
          @define-color sidebar_bg_color rgba({rr}, {rg}, {rb}, {glass_op:.2});\n\
@@ -222,38 +222,29 @@ pub fn render_gtk_css(pal: &RivetPalette) -> String {
          @define-color dialog_bg_color rgba({sr}, {sg}, {sb}, {pop_op:.2});\n\
          @define-color dialog_fg_color {fg_primary};\n\
          @define-color shade_color rgba(0, 0, 0, 0.28);\n\n\
-         /* Apple Liquid Glass surfaces, specular hairlines, and pill controls */\n\
+         /* Calm macOS-inspired Liquid Glass: seamless chrome, floating popovers, zero icon boxes */\n\
          window, .background {{\n\
              background-color: rgba({vr}, {vg}, {vb}, {glass_op:.2});\n\
          }}\n\
-         headerbar, .top-bar {{\n\
-             background-color: rgba({rr}, {rg}, {rb}, {glass_op:.2});\n\
-             border-bottom: 1px solid rgba(255, 255, 255, 0.08);\n\
-             box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.12);\n\
+         headerbar {{\n\
+             background-color: transparent;\n\
+             border: none;\n\
+             box-shadow: none;\n\
          }}\n\
-         popover > contents, menu, .menu, dialog, .card, .boxed-list {{\n\
+         popover > contents, menu, .menu {{\n\
              background-color: rgba({sr}, {sg}, {sb}, {pop_op:.2});\n\
              border-radius: 16px;\n\
-             border: 1px solid rgba(255, 255, 255, 0.12);\n\
-             box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.16), 0 10px 28px rgba(0, 0, 0, 0.28);\n\
+             border: 1px solid rgba(255, 255, 255, 0.10);\n\
+             box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.14), 0 12px 32px rgba(0, 0, 0, 0.30);\n\
          }}\n\
-         entry, searchbar entry {{\n\
-             border-radius: 12px;\n\
-             background-color: rgba(255, 255, 255, 0.07);\n\
-             border: 1px solid rgba(255, 255, 255, 0.12);\n\
-             box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.10);\n\
+         .card, .boxed-list {{\n\
+             background-color: rgba(255, 255, 255, 0.05);\n\
+             border: 1px solid rgba(255, 255, 255, 0.07);\n\
+             box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.08);\n\
          }}\n\
-         entry:focus-within, entry:focus {{\n\
-             border-color: @accent_color;\n\
-         }}\n\
-         button:not(.flat):not(.suggested-action):not(.destructive-action) {{\n\
-             border-radius: 10px;\n\
-             background-color: rgba(255, 255, 255, 0.07);\n\
-             border: 1px solid rgba(255, 255, 255, 0.11);\n\
-             box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.14);\n\
-         }}\n\
-         button:not(.flat):not(.suggested-action):not(.destructive-action):hover {{\n\
-             background-color: rgba(255, 255, 255, 0.12);\n\
+         windowcontrols button {{\n\
+             border: none;\n\
+             box-shadow: none;\n\
          }}\n",
         accent = pal.accent,
         accent_fg = pal.accent_fg,
@@ -330,9 +321,9 @@ pub fn render_qt_qss(pal: &RivetPalette) -> String {
              color: rgba(255, 255, 255, 22);\n\
          }}\n\
          QLineEdit, QTextEdit, QPlainTextEdit, QSpinBox, QComboBox {{\n\
-             background-color: rgba(255, 255, 255, 18);\n\
+             background-color: rgba(255, 255, 255, 16);\n\
              color: {fg};\n\
-             border: 1px solid rgba(255, 255, 255, 34);\n\
+             border: none;\n\
              border-radius: 10px;\n\
              padding: 6px 10px;\n\
          }}\n\
@@ -340,18 +331,27 @@ pub fn render_qt_qss(pal: &RivetPalette) -> String {
              border: 1px solid {accent};\n\
          }}\n\
          QPushButton {{\n\
-             background-color: rgba(255, 255, 255, 18);\n\
+             background-color: rgba(255, 255, 255, 16);\n\
              color: {fg};\n\
-             border: 1px solid rgba(255, 255, 255, 34);\n\
+             border: none;\n\
              border-radius: 10px;\n\
              padding: 6px 14px;\n\
          }}\n\
          QPushButton:hover {{\n\
-             background-color: rgba(255, 255, 255, 32);\n\
+             background-color: rgba(255, 255, 255, 30);\n\
          }}\n\
          QPushButton:pressed {{\n\
              background-color: {accent};\n\
              color: {accent_fg};\n\
+         }}\n\
+         QToolButton {{\n\
+             background-color: transparent;\n\
+             border: none;\n\
+             border-radius: 8px;\n\
+             padding: 4px;\n\
+         }}\n\
+         QToolButton:hover {{\n\
+             background-color: rgba(255, 255, 255, 20);\n\
          }}\n\
          QScrollBar:vertical {{\n\
              background: transparent;\n\
