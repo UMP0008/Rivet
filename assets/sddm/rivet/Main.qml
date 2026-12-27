@@ -158,8 +158,9 @@ Rectangle {
         }
     }
 
-    // 3. Upper-Center Apple macOS Date & Translucent Clock
+    // 3. Upper-Center Apple macOS Date & Real GPU WWDC25 Clear 3D Liquid-Glass Clock
     Column {
+        id: clockColumn
         anchors.horizontalCenter: parent.horizontalCenter
         y: Math.round(parent.height * 0.095 + root.enterOffsetY)
         spacing: 2
@@ -176,22 +177,65 @@ Rectangle {
             style: Text.Normal
         }
 
-        // Clean Apple Translucent Clock Numerals (crisp shadow, zero jagged outline)
-        Text {
-            id: timeText
+        Item {
+            id: clockSlot
             anchors.horizontalCenter: parent.horizontalCenter
-            text: "00:00"
-            font.family: root.displayFont
-            font.pixelSize: 124
-            font.weight: Font.Bold
-            font.letterSpacing: -3.5
-            color: "#d4ffffff"
-            layer.enabled: true
-            layer.effect: MultiEffect {
-                shadowEnabled: true
-                shadowColor: "#40000000"
-                shadowBlur: 0.48
-                shadowVerticalOffset: 6
+            width: Math.max(timeText.implicitWidth, 64)
+            height: Math.max(timeText.implicitHeight, 64)
+
+            Item {
+                id: clockContainer
+                anchors.fill: parent
+                anchors.margins: -32
+
+                Item {
+                    id: clockMaskItem
+                    anchors.fill: parent
+
+                    Text {
+                        id: timeText
+                        anchors.centerIn: parent
+                        text: "00:00"
+                        font.family: root.displayFont
+                        font.pixelSize: 124
+                        font.weight: Font.Bold
+                        font.letterSpacing: -3.5
+                        color: "#ffffff"
+                    }
+                }
+
+                ShaderEffectSource {
+                    id: clockMaskSource
+                    anchors.fill: parent
+                    sourceItem: clockMaskItem
+                    hideSource: true
+                    live: true
+                    visible: false
+                }
+
+                ShaderEffectSource {
+                    id: clockBgSource
+                    property real bgPad: 48.0
+                    width: clockContainer.width + bgPad * 2
+                    height: clockContainer.height + bgPad * 2
+                    sourceItem: bgLayer
+                    sourceRect: Qt.rect(
+                        clockColumn.x + clockSlot.x + clockContainer.x - bgPad,
+                        clockColumn.y + clockSlot.y + clockContainer.y - bgPad,
+                        clockContainer.width + bgPad * 2,
+                        clockContainer.height + bgPad * 2
+                    )
+                    visible: false
+                }
+
+                ShaderEffect {
+                    anchors.fill: parent
+                    property variant maskTex: clockMaskSource
+                    property variant bgTex: clockBgSource
+                    property real bgPad: 48.0
+                    property vector2d boxSize: Qt.vector2d(width, height)
+                    fragmentShader: "clock_glass.frag.qsb"
+                }
             }
         }
     }
