@@ -1573,6 +1573,18 @@ fn draw_notch_and_stack(
         });
 
         cr.save().ok();
+        // Soft outer colored aura glow when standalone charging is active.
+        if state.active_slot_count() == 1
+            && let Some(ref charge) = state.charging
+        {
+            let (gr, gg, gb) = battery_color_tier(charge.percent).rgb();
+            for &(lw, a) in &[(18.0, 0.10), (9.0, 0.20), (3.5, 0.34)] {
+                notch_path(cr, notch_x, notch_w, notch_h);
+                cr.set_source_rgba(gr, gg, gb, a * frame.notch_alpha);
+                cr.set_line_width(lw);
+                let _ = cr.stroke();
+            }
+        }
         notch_path(cr, notch_x, notch_w, notch_h);
         cr.set_source_rgba(0.0, 0.0, 0.0, frame.notch_alpha);
         let _ = cr.fill();
@@ -3123,8 +3135,37 @@ fn draw_charging_content(
 ) {
     let (r, g, b) = battery_color_tier(percent).rgb();
     let fill_x = x + w * frame.charge_fill;
+    let alpha = frame.notch_alpha;
 
-    cr.set_source_rgba(r, g, b, frame.notch_alpha);
+    // Ambient interior colored glow radiating from the charging wave across the dark half.
+    let bloom_r = (w * 0.48).max(72.0);
+    let bloom = cairo::RadialGradient::new(
+        fill_x.clamp(x + 12.0, x + w - 12.0),
+        y + h * 0.5,
+        2.0,
+        fill_x.clamp(x + 12.0, x + w - 12.0),
+        y + h * 0.5,
+        bloom_r,
+    );
+    bloom.add_color_stop_rgba(0.0, r, g, b, 0.42 * alpha);
+    bloom.add_color_stop_rgba(0.55, r, g, b, 0.15 * alpha);
+    bloom.add_color_stop_rgba(1.0, r, g, b, 0.0);
+    let _ = cr.set_source(&bloom);
+    cr.rectangle(x, y, w, h);
+    let _ = cr.fill();
+
+    // Luminous liquid fill with bright gradient towards the wave crest.
+    let fill_grad = cairo::LinearGradient::new(x, y, fill_x.max(x + 8.0), y);
+    fill_grad.add_color_stop_rgba(0.0, r * 0.72, g * 0.72, b * 0.72, 0.88 * alpha);
+    fill_grad.add_color_stop_rgba(0.75, r, g, b, 0.94 * alpha);
+    fill_grad.add_color_stop_rgba(
+        1.0,
+        (r + 0.18).min(1.0),
+        (g + 0.18).min(1.0),
+        (b + 0.18).min(1.0),
+        0.98 * alpha,
+    );
+    let _ = cr.set_source(&fill_grad);
     cr.new_path();
     cr.move_to(x - 16.0, y);
     let steps = 20;
@@ -3143,7 +3184,7 @@ fn draw_charging_content(
     cr.close_path();
     let _ = cr.fill();
 
-    // Subtle luminous glow along the liquid wave crest.
+    // Multi-pass luminous glow along the liquid wave crest.
     if frame.charge_fill > 0.02 && frame.charge_fill < 0.99 {
         cr.new_path();
         for i in 0..=steps {
@@ -3157,36 +3198,54 @@ fn draw_charging_content(
                 cr.line_to(px, py);
             }
         }
-        cr.set_source_rgba(r, g, b, 0.30 * frame.notch_alpha);
-        cr.set_line_width(6.0);
+        cr.set_source_rgba(r, g, b, 0.28 * alpha);
+        cr.set_line_width(12.0);
+        let _ = cr.stroke_preserve();
+        cr.set_source_rgba(r, g, b, 0.48 * alpha);
+        cr.set_line_width(5.0);
         let _ = cr.stroke_preserve();
         cr.set_source_rgba(
-            (r + 0.35).min(1.0),
-            (g + 0.35).min(1.0),
-            (b + 0.35).min(1.0),
-            0.55 * frame.notch_alpha,
+            (r + 0.45).min(1.0),
+            (g + 0.45).min(1.0),
+            (b + 0.45).min(1.0),
+            0.85 * alpha,
         );
-        cr.set_line_width(1.8);
+        cr.set_line_width(1.6);
         let _ = cr.stroke();
     }
 
-    let pill_w = (w * 0.62).min(216.0);
-    let pill_h = 28.0;
-    let px = x + (w - pill_w) * 0.5;
-    let py = y + (h - pill_h) * 0.5;
-    pill_path(cr, px, py, pill_w, pill_h);
-    cr.set_source_rgba(0.0, 0.0, 0.0, 0.66 * frame.notch_alpha);
-    let _ = cr.fill();
+    // Crisp luminous inner rim highlight around the clipped notch edge.
+    notch_path(cr, x, w, h);
+    cr.set_source_rgba(
+        (r + 0.25).min(1.0),
+        (g + 0.25).min(1.0),
+        (b + 0.25).min(1.0),
+        0.42 * alpha,
+    );
+    cr.set_line_width(1.5);
+    let _ = cr.stroke();
 
+    // Direct clean label with subtle drop shadow (no inner black bar).
+    let cy = y + h * 0.5;
     draw_pango_label_centered_y(
         cr,
         message,
-        px + 10.0,
-        py + pill_h * 0.5,
-        (pill_w - 20.0).max(20.0),
-        "Inter SemiBold 9.5",
+        x + 12.0,
+        cy + 1.0,
+        (w - 24.0).max(20.0),
+        "Inter SemiBold 9.6",
         pango::Alignment::Center,
-        (0.98, 0.98, 0.99, frame.notch_alpha),
+        (0.0, 0.0, 0.0, 0.48 * alpha),
+    );
+    draw_pango_label_centered_y(
+        cr,
+        message,
+        x + 12.0,
+        cy,
+        (w - 24.0).max(20.0),
+        "Inter SemiBold 9.6",
+        pango::Alignment::Center,
+        (0.99, 0.99, 1.0, alpha),
     );
 }
 

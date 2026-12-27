@@ -843,9 +843,9 @@ fn target_notch_size(state: &IslandState) -> (f64, f64) {
 
     if state.charging.is_some() {
         return if state.is_expanded_detail() {
-            (364.0, 60.0)
+            (256.0, 48.0)
         } else {
-            (340.0, 52.0)
+            (236.0, 44.0)
         };
     }
 
