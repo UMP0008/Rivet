@@ -50,15 +50,27 @@ void main() {
     vec2 p = localPx - halfSize;
     float r = min(radius, min(halfSize.x, halfSize.y));
 
-    // Smooth cubic-feathered 3D drop shadow offset down-right (+2.5, +7.0)
-    float dAmb = sdRoundedBox(p - vec2(2.5, 7.0), halfSize, r);
-    float uSh = clamp(1.0 - max(dAmb + 4.0, 0.0) / 22.0, 0.0, 1.0);
-    float sh = (uSh * uSh * (3.0 - 2.0 * uSh)) * 0.16;
+    // Floating-just-over-surface 2-layer 3D glass shadow + subtle translucent bottom caustic pool
+    float dAmb = sdRoundedBox(p - vec2(3.5, 10.0), halfSize, r);
+    float dNear = sdRoundedBox(p - vec2(1.5, 4.0), halfSize, r);
+    float shAmb = smoothstep(22.0, -6.0, dAmb) * 0.19;
+    float shNear = smoothstep(7.5, -2.5, dNear) * 0.11;
+    float sh = clamp(shAmb + shNear, 0.0, 0.28);
+
+    float dCaustic = sdRoundedBox(p - vec2(1.0, 5.5), halfSize, r);
+    float causticZone = smoothstep(10.0, 0.5, abs(dCaustic + 1.5))
+                      * smoothstep(-2.0, 8.0, p.y - halfSize.y + 6.0);
+    float causticLift = causticZone * 0.085;
+
+    // Premultiplied caustic OVER shadow
+    float bgA = causticLift + sh * (1.0 - causticLift);
+    vec3 bgRGB = vec3(causticLift);
 
     float d = sdRoundedBox(p, halfSize, r);
-    float mask = clamp(0.5 - d, 0.0, 1.0);
+    // Silky 1.5px smoothstep border antialiasing
+    float mask = smoothstep(0.75, -0.75, d);
     if (mask <= 0.001) {
-        fragColor = vec4(0.0, 0.0, 0.0, sh * qt_Opacity);
+        fragColor = vec4(bgRGB * qt_Opacity, bgA * qt_Opacity);
         return;
     }
 
@@ -71,7 +83,7 @@ void main() {
     vec2 srcSize = boxSize + vec2(sourcePad * 2.0);
     vec2 basePx = localPx + vec2(sourcePad);
 
-    // 3-tap radial supersampled narrow-bevel high-throw refraction (WWDC25 optical meniscus)
+    // 3-tap radial supersampled narrow-bevel high-throw refraction
     vec3 col;
     if (t > 0.001) {
         col = vec3(0.0);
@@ -96,29 +108,35 @@ void main() {
     float ndl1 = max(dot(n, lightDir1), 0.0);
     float ndl2 = max(dot(n, lightDir2), 0.0);
 
-    // 1) Smooth 3D internal glass volume depth on bottom-right dome
+    // 1) Rich 3D internal glass volume depth on bottom-right dome
     float vt = clamp(1.0 - edgeDist / max(volWidth, 1.0), 0.0, 1.0);
     float vSlope = vt * vt * (3.0 - 2.0 * vt);
-    float innerBand = clamp((edgeDist - 0.9) / 2.2, 0.0, 1.0);
-    float innerShade = 1.0 - (0.15 * pow(ndl2, 1.3)) * vSlope * innerBand;
+    float innerBand = smoothstep(0.9, 3.0, edgeDist);
+    float innerShade = 1.0 - (0.025 + 0.175 * pow(ndl2, 1.25)) * vSlope * innerBand;
     col *= innerShade;
 
-    // 2) Anisotropic razor-thin 1.35px Fresnel rim + localized top-left corner specular kiss
+    // 2) Bell-shaped antialiased Fresnel rim (peaks at ~0.9px inside edge, zero AA stair-step)
+    //    + silky 3D curved top-left dome catchlight
     if (isError > 0.5) {
-        float errRim = smoothstep(1.6, 0.0, edgeDist) * 0.76;
+        float errRim = smoothstep(-0.35, 0.75, -d) * smoothstep(2.6, 0.75, -d) * 0.82;
         col = mix(col, vec3(1.0, 0.36, 0.32), errRim);
     } else {
-        float rimBand = smoothstep(1.35, 0.0, edgeDist);
-        float anisoRim = rimBand * (0.84 * pow(ndl1, 1.7) + 0.64 * pow(ndl2, 2.1));
-        float cornerKiss = pow(ndl1, 5.5) * pow(t, 2.2) * 0.28;
-        float darkRim = rimBand * max(0.0, 1.0 - 2.2 * (ndl1 + ndl2)) * 0.14;
+        float rimOuter = smoothstep(-0.35, 0.75, -d);
+        float rimInner = smoothstep(2.35, 0.75, -d);
+        float rimBand = rimOuter * rimInner;
+        float anisoRim = rimBand * (0.88 * pow(ndl1, 1.65) + 0.70 * pow(ndl2, 1.95));
+        float cornerKiss = pow(ndl1, 5.0) * pow(t, 2.2) * 0.24;
+        float domeCatch = pow(ndl1, 2.6) * smoothstep(6.8, 1.0, edgeDist) * smoothstep(0.0, 1.1, edgeDist) * 0.15;
+        float darkRim = rimBand * max(0.0, 1.0 - 2.2 * (ndl1 + ndl2)) * 0.15;
         col *= (1.0 - darkRim);
 
-        float specMix = min(0.88, anisoRim + cornerKiss);
+        float specMix = min(0.90, anisoRim + cornerKiss + domeCatch);
         col = mix(col, vec3(1.0), specMix);
     }
 
     col = clamp(col, 0.0, 1.0);
-    float outAlpha = (mask + sh * (1.0 - mask)) * qt_Opacity;
-    fragColor = vec4(col * (mask * qt_Opacity), outAlpha);
+    // Exact premultiplied Porter-Duff: glass OVER (caustic OVER shadow)
+    vec3 finalRGB = (col * mask + bgRGB * (1.0 - mask)) * qt_Opacity;
+    float finalA = (mask + bgA * (1.0 - mask)) * qt_Opacity;
+    fragColor = vec4(finalRGB, finalA);
 }

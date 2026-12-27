@@ -1694,7 +1694,7 @@ fn draw_liquid_glass_clock_text(
         return;
     }
 
-    let pad = 20_i32;
+    let pad = 30_i32;
     let pad_f = pad as f64;
     let sw = (ink_w + pad * 2) as usize;
     let sh = (ink_h + pad * 2) as usize;
@@ -1736,28 +1736,36 @@ fn draw_liquid_glass_clock_text(
     let d_out = exact_edt_2d(&outside, sw, sh);
     let mut sdf = vec![0.0; sw * sh];
     for i in 0..(sw * sh) {
-        let base = if inside[i] { -d_in[i] } else { d_out[i] };
-        sdf[i] = base + (0.5 - alpha_f[i]);
+        // Continuous subpixel SDF (eliminates 2px discontinuity at alpha = 0.5).
+        sdf[i] = if inside[i] {
+            -(d_in[i] - 1.0) - (alpha_f[i] - 0.5)
+        } else {
+            (d_out[i] - 1.0) + (0.5 - alpha_f[i])
+        };
     }
 
-    // Separable 1-pass [0.25, 0.5, 0.25] smoothing strictly for butter-smooth curved normals.
+    // Separable 2-pass [0.25, 0.5, 0.25] smoothing strictly for butter-smooth antialiased normals.
     let mut sdf_h = vec![0.0; sw * sh];
-    for py in 0..sh {
-        let off = py * sw;
-        for px in 0..sw {
-            let xl = px.saturating_sub(1);
-            let xr = (px + 1).min(sw - 1);
-            sdf_h[off + px] = 0.25 * sdf[off + xl] + 0.5 * sdf[off + px] + 0.25 * sdf[off + xr];
+    let mut sdf_smooth = sdf.clone();
+    for _ in 0..2 {
+        for py in 0..sh {
+            let off = py * sw;
+            for px in 0..sw {
+                let xl = px.saturating_sub(1);
+                let xr = (px + 1).min(sw - 1);
+                sdf_h[off + px] = 0.25 * sdf_smooth[off + xl]
+                    + 0.5 * sdf_smooth[off + px]
+                    + 0.25 * sdf_smooth[off + xr];
+            }
         }
-    }
-    let mut sdf_smooth = vec![0.0; sw * sh];
-    for py in 0..sh {
-        let yu = py.saturating_sub(1) * sw;
-        let yc = py * sw;
-        let yd = (py + 1).min(sh - 1) * sw;
-        for px in 0..sw {
-            sdf_smooth[yc + px] =
-                0.25 * sdf_h[yu + px] + 0.5 * sdf_h[yc + px] + 0.25 * sdf_h[yd + px];
+        for py in 0..sh {
+            let yu = py.saturating_sub(1) * sw;
+            let yc = py * sw;
+            let yd = (py + 1).min(sh - 1) * sw;
+            for px in 0..sw {
+                sdf_smooth[yc + px] =
+                    0.25 * sdf_h[yu + px] + 0.5 * sdf_h[yc + px] + 0.25 * sdf_h[yd + px];
+            }
         }
     }
 
@@ -1793,21 +1801,39 @@ fn draw_liquid_glass_clock_text(
                 let i = row_i + px;
                 let idx = row_o + px * 4;
 
-                // Soft feathered drop shadow offset (+2.5, +7.0)
-                let sh_a = if px >= 3 && py >= 7 {
-                    let d_sh = sdf[(py - 7) * sw + (px - 3)];
-                    let u_s = (1.0 - (d_sh + 2.0).max(0.0) / 18.0).clamp(0.0, 1.0);
-                    (u_s * u_s * (3.0 - 2.0 * u_s)) * 0.22
+                // Floating-just-over-surface 2-layer shadow + subtle bottom caustic light transmission
+                let sh_amb = if px >= 4 && py >= 10 {
+                    let d_amb = sdf[(py - 10) * sw + (px - 4)];
+                    smoothstep(20.0, -5.0, d_amb) * 0.20
                 } else {
                     0.0
                 };
+                let sh_near = if px >= 2 && py >= 4 {
+                    let d_near = sdf[(py - 4) * sw + (px - 2)];
+                    smoothstep(7.0, -2.0, d_near) * 0.12
+                } else {
+                    0.0
+                };
+                let sh_a = (sh_amb + sh_near).clamp(0.0, 0.30);
+
+                let caustic_lift = if px >= 1 && py >= 5 {
+                    let d_c = sdf[(py - 5) * sw + (px - 1)];
+                    if d_c > -1.0 {
+                        smoothstep(9.0, 0.5, (d_c - 1.5).abs()) * 0.06
+                    } else {
+                        0.0
+                    }
+                } else {
+                    0.0
+                };
+                let bg_a = caustic_lift + sh_a * (1.0 - caustic_lift);
 
                 let m = alpha_f[i];
                 if m <= 0.001 {
-                    data[idx] = 0;
-                    data[idx + 1] = 0;
-                    data[idx + 2] = 0;
-                    data[idx + 3] = (sh_a * 255.0 + 0.5) as u8;
+                    data[idx] = (caustic_lift * 255.0 + 0.5) as u8;
+                    data[idx + 1] = (caustic_lift * 255.0 + 0.5) as u8;
+                    data[idx + 2] = (caustic_lift * 255.0 + 0.5) as u8;
+                    data[idx + 3] = (bg_a * 255.0 + 0.5) as u8;
                     continue;
                 }
 
@@ -1824,7 +1850,8 @@ fn draw_liquid_glass_clock_text(
                 let lx = surf_x + px as f64 + 0.5;
                 let wx = screen_w * 0.5 + shift_x + (lx - screen_w * 0.5) * cur_scale;
 
-                let edge_dist = (-sdf[i]).max(0.0);
+                let d = sdf[i];
+                let edge_dist = (-d).max(0.0);
                 let t = (1.0 - edge_dist / bevel_px).clamp(0.0, 1.0);
 
                 // 3-tap radial supersampled refraction at exact screen coordinates (wx, wy);
@@ -1855,11 +1882,11 @@ fn draw_liquid_glass_clock_text(
                 let ndl1 = (nx * l1x + ny * l1y).max(0.0);
                 let ndl2 = (nx * l2x + ny * l2y).max(0.0);
 
-                // Bottom-right internal volume depth
+                // Rich 3D bottom-right internal volume depth
                 let vt = (1.0 - edge_dist / vol_w).clamp(0.0, 1.0);
                 let v_slope = vt * vt * (3.0 - 2.0 * vt);
-                let inner_band = ((edge_dist - 0.8) / 2.0).clamp(0.0, 1.0);
-                let inner_shade = 1.0 - (0.16 * ndl2.powf(1.3)) * v_slope * inner_band;
+                let inner_band = smoothstep(0.8, 2.8, edge_dist);
+                let inner_shade = 1.0 - (0.025 + 0.175 * ndl2.powf(1.25)) * v_slope * inner_band;
                 cr_v *= inner_shade;
                 cg_v *= inner_shade;
                 cb_v *= inner_shade;
@@ -1871,21 +1898,27 @@ fn draw_liquid_glass_clock_text(
                 cg_v += (1.0 - cg_v) * lift;
                 cb_v += (1.0 - cb_v) * lift;
 
-                // Anisotropic razor-thin 1.55px Fresnel rim + localized top-left corner kiss
-                let rs = ((1.55 - edge_dist) / 1.55).clamp(0.0, 1.0);
-                let rim_band = rs * rs * (3.0 - 2.0 * rs);
-                let aniso_rim = rim_band * (0.10 + 0.80 * ndl1.powf(1.6) + 0.58 * ndl2.powf(2.0));
-                let corner_kiss = ndl1.powf(4.5) * t.powf(2.0) * 0.24;
-                let spec_mix = (aniso_rim + corner_kiss).min(0.88);
+                // Bell-shaped antialiased Fresnel rim + 3D dome catchlight + corner kiss
+                let rim_band = smoothstep(-0.35, 0.75, -d) * smoothstep(2.45, 0.75, -d);
+                let aniso_rim = rim_band * (0.10 + 0.84 * ndl1.powf(1.6) + 0.64 * ndl2.powf(1.9));
+                let dome_catch = ndl1.powf(2.6)
+                    * smoothstep(6.2, 1.0, edge_dist)
+                    * smoothstep(0.0, 1.1, edge_dist)
+                    * 0.14;
+                let corner_kiss = ndl1.powf(4.5) * t.powf(2.0) * 0.22;
+                let spec_mix = (aniso_rim + corner_kiss + dome_catch).min(0.90);
                 cr_v = (cr_v + (1.0 - cr_v) * spec_mix).clamp(0.0, 1.0);
                 cg_v = (cg_v + (1.0 - cg_v) * spec_mix).clamp(0.0, 1.0);
                 cb_v = (cb_v + (1.0 - cb_v) * spec_mix).clamp(0.0, 1.0);
 
-                // Porter-Duff glass OVER shadow (premultiplied ARgb32)
-                let out_a = (m + sh_a * (1.0 - m)).clamp(0.0, 1.0);
-                data[idx] = (cb_v * m * 255.0 + 0.5) as u8;
-                data[idx + 1] = (cg_v * m * 255.0 + 0.5) as u8;
-                data[idx + 2] = (cr_v * m * 255.0 + 0.5) as u8;
+                // Exact premultiplied Porter-Duff: glass OVER (caustic OVER shadow)
+                let final_r = cr_v * m + caustic_lift * (1.0 - m);
+                let final_g = cg_v * m + caustic_lift * (1.0 - m);
+                let final_b = cb_v * m + caustic_lift * (1.0 - m);
+                let out_a = (m + bg_a * (1.0 - m)).clamp(0.0, 1.0);
+                data[idx] = (final_b * 255.0 + 0.5) as u8;
+                data[idx + 1] = (final_g * 255.0 + 0.5) as u8;
+                data[idx + 2] = (final_r * 255.0 + 0.5) as u8;
                 data[idx + 3] = (out_a * 255.0 + 0.5) as u8;
             }
         }
@@ -1905,10 +1938,15 @@ fn draw_liquid_glass_clock_text(
     });
 }
 
-/// Renders authentic Apple WWDC25 Clear Liquid Glass (v7):
-/// 3-tap radial supersampled narrow-bevel high-throw meniscus refraction, crystal-clear
-/// undistorted flat center, smooth cubic-feathered SDF drop shadow, bottom-right internal
-/// volume depth, and zero-floor anisotropic Fresnel rim with dark optical tangent crossings.
+#[inline]
+fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Renders authentic Apple WWDC25 Clear Liquid Glass (v8):
+/// silky 1.5px antialiased borders, bell-shaped Fresnel specular rim, floating-just-over-surface
+/// 2-layer 3D shadow with translucent bottom caustic pool, and 3-tap meniscus refraction.
 #[allow(clippy::too_many_arguments)]
 fn draw_liquid_glass_pill(
     cr: &cairo::Context,
@@ -1925,7 +1963,7 @@ fn draw_liquid_glass_pill(
         return;
     }
 
-    let sh_pad = 22_i32;
+    let sh_pad = 32_i32;
     let pad_f = sh_pad as f64;
     let iw = w.ceil() as i32;
     let ih = h.ceil() as i32;
@@ -1936,9 +1974,9 @@ fn draw_liquid_glass_pill(
         let half_w = w * 0.5;
         let half_h = h * 0.5;
         let rad = r.min(half_w).min(half_h);
-        let bevel_px = (h * 0.20).clamp(7.0, 13.0);
+        let bevel_px = (h * 0.205).clamp(7.0, 13.0);
         let max_throw = (h * 1.28).clamp(36.0, 96.0);
-        let vol_w = (h * 0.43).clamp(14.0, 32.0);
+        let vol_w = (h * 0.455).clamp(15.0, 34.0);
 
         let l1_len = (0.64_f64 * 0.64 + 0.77 * 0.77).sqrt();
         let l1x = -0.64 / l1_len;
@@ -1946,6 +1984,14 @@ fn draw_liquid_glass_pill(
         let l2_len = (0.60_f64 * 0.60 + 0.80 * 0.80).sqrt();
         let l2x = 0.60 / l2_len;
         let l2y = 0.80 / l2_len;
+
+        let sdf_box = |px_v: f64, py_v: f64| -> f64 {
+            let qx = px_v.abs() - half_w + rad;
+            let qy = py_v.abs() - half_h + rad;
+            let ox = qx.max(0.0);
+            let oy = qy.max(0.0);
+            qx.max(qy).min(0.0) + (ox * ox + oy * oy).sqrt() - rad
+        };
 
         let throw_at = |ed: f64| -> f64 {
             let ts = (1.0 - ed.max(0.0) / bevel_px).clamp(0.0, 1.0);
@@ -1969,35 +2015,34 @@ fn draw_liquid_glass_pill(
                     let fx = px as f64 + 0.5 - pad_f;
                     let p_x = fx - half_w;
 
-                    // Smooth cubic-feathered 3D drop shadow offset down-right (+2.5, +7.0)
-                    let sx_p = p_x - 2.5;
-                    let sy_p = p_y - 7.0;
-                    let qxs = sx_p.abs() - half_w + rad;
-                    let qys = sy_p.abs() - half_h + rad;
-                    let oxs = qxs.max(0.0);
-                    let oys = qys.max(0.0);
-                    let d_amb = qxs.max(qys).min(0.0) + (oxs * oxs + oys * oys).sqrt() - rad;
-                    let u_s = (1.0 - (d_amb + 4.0).max(0.0) / 22.0).clamp(0.0, 1.0);
-                    let sh = (u_s * u_s * (3.0 - 2.0 * u_s)) * 0.16;
+                    // Floating-just-over-surface 2-layer 3D shadow + translucent bottom caustic pool
+                    let d_amb = sdf_box(p_x - 3.5, p_y - 10.0);
+                    let d_near = sdf_box(p_x - 1.5, p_y - 4.0);
+                    let sh_amb = smoothstep(22.0, -6.0, d_amb) * 0.19;
+                    let sh_near = smoothstep(7.5, -2.5, d_near) * 0.11;
+                    let sh = (sh_amb + sh_near).clamp(0.0, 0.28);
 
-                    // Exact rounded-box SDF
-                    let qx = p_x.abs() - half_w + rad;
-                    let qy = p_y.abs() - half_h + rad;
-                    let out_x = qx.max(0.0);
-                    let out_y = qy.max(0.0);
-                    let d = qx.max(qy).min(0.0) + (out_x * out_x + out_y * out_y).sqrt() - rad;
+                    let d_caustic = sdf_box(p_x - 1.0, p_y - 5.5);
+                    let caustic_zone = smoothstep(10.0, 0.5, (d_caustic + 1.5).abs())
+                        * smoothstep(-2.0, 8.0, p_y - half_h + 6.0);
+                    let caustic_lift = caustic_zone * 0.085;
+                    let bg_a = caustic_lift + sh * (1.0 - caustic_lift);
 
-                    let mask = (0.5 - d).clamp(0.0, 1.0);
+                    // Exact rounded-box SDF & silky 1.5px smoothstep border antialiasing
+                    let d = sdf_box(p_x, p_y);
+                    let mask = smoothstep(0.75, -0.75, d);
                     let idx = row_off + (px as usize) * 4;
                     if mask <= 0.001 {
-                        data[idx] = 0;
-                        data[idx + 1] = 0;
-                        data[idx + 2] = 0;
-                        data[idx + 3] = (sh * alpha * 255.0 + 0.5) as u8;
+                        data[idx] = (caustic_lift * alpha * 255.0 + 0.5) as u8;
+                        data[idx + 1] = (caustic_lift * alpha * 255.0 + 0.5) as u8;
+                        data[idx + 2] = (caustic_lift * alpha * 255.0 + 0.5) as u8;
+                        data[idx + 3] = (bg_a * alpha * 255.0 + 0.5) as u8;
                         continue;
                     }
 
                     // C1-smooth analytical outward normal of rounded-box SDF
+                    let qx = p_x.abs() - half_w + rad;
+                    let qy = p_y.abs() - half_h + rad;
                     let sx = if p_x < 0.0 { -1.0 } else { 1.0 };
                     let sy = if p_y < 0.0 { -1.0 } else { 1.0 };
                     let (gx, gy) = if qx > 0.0 || qy > 0.0 {
@@ -2047,42 +2092,48 @@ fn draw_liquid_glass_pill(
                     let ndl1 = (nx * l1x + ny * l1y).max(0.0);
                     let ndl2 = (nx * l2x + ny * l2y).max(0.0);
 
-                    // 1) Smooth 3D internal glass volume depth on bottom-right dome
+                    // 1) Rich 3D internal glass volume depth on bottom-right dome
                     let vt = (1.0 - edge_dist / vol_w).clamp(0.0, 1.0);
                     let v_slope = vt * vt * (3.0 - 2.0 * vt);
-                    let inner_band = ((edge_dist - 0.9) / 2.2).clamp(0.0, 1.0);
-                    let inner_shade = 1.0 - (0.15 * ndl2.powf(1.3)) * v_slope * inner_band;
+                    let inner_band = smoothstep(0.9, 3.0, edge_dist);
+                    let inner_shade =
+                        1.0 - (0.025 + 0.175 * ndl2.powf(1.25)) * v_slope * inner_band;
                     cr_v *= inner_shade;
                     cg_v *= inner_shade;
                     cb_v *= inner_shade;
 
-                    // 2) Anisotropic razor-thin 1.35px Fresnel rim + localized top-left corner specular kiss
+                    // 2) Bell-shaped antialiased Fresnel rim + 3D curved top-left dome catchlight
                     let rim_mix = if is_error {
-                        let es = ((1.6 - edge_dist) / 1.6).clamp(0.0, 1.0);
-                        es * es * (3.0 - 2.0 * es) * 0.76
+                        smoothstep(-0.35, 0.75, -d) * smoothstep(2.6, 0.75, -d) * 0.82
                     } else {
-                        let es = ((1.35 - edge_dist) / 1.35).clamp(0.0, 1.0);
-                        let rim_band = es * es * (3.0 - 2.0 * es);
-                        let aniso_rim = rim_band * (0.84 * ndl1.powf(1.7) + 0.64 * ndl2.powf(2.1));
-                        let corner_kiss = ndl1.powf(5.5) * t.powf(2.2) * 0.28;
-                        let dark_rim = rim_band * (1.0 - 2.2 * (ndl1 + ndl2)).max(0.0) * 0.14;
+                        let rim_band = smoothstep(-0.35, 0.75, -d) * smoothstep(2.35, 0.75, -d);
+                        let aniso_rim =
+                            rim_band * (0.88 * ndl1.powf(1.65) + 0.70 * ndl2.powf(1.95));
+                        let corner_kiss = ndl1.powf(5.0) * t.powf(2.2) * 0.24;
+                        let dome_catch = ndl1.powf(2.6)
+                            * smoothstep(6.8, 1.0, edge_dist)
+                            * smoothstep(0.0, 1.1, edge_dist)
+                            * 0.15;
+                        let dark_rim = rim_band * (1.0 - 2.2 * (ndl1 + ndl2)).max(0.0) * 0.15;
                         let d_mul = 1.0 - dark_rim;
                         cr_v *= d_mul;
                         cg_v *= d_mul;
                         cb_v *= d_mul;
-                        (aniso_rim + corner_kiss).min(0.88)
+                        (aniso_rim + corner_kiss + dome_catch).min(0.90)
                     };
 
                     cr_v = (cr_v + (sr - cr_v) * rim_mix).clamp(0.0, 1.0);
                     cg_v = (cg_v + (sg - cg_v) * rim_mix).clamp(0.0, 1.0);
                     cb_v = (cb_v + (sb - cb_v) * rim_mix).clamp(0.0, 1.0);
 
-                    // Porter-Duff glass OVER shadow (premultiplied ARgb32)
-                    let glass_a = (mask * alpha).clamp(0.0, 1.0);
-                    let out_a = ((mask + sh * (1.0 - mask)) * alpha).clamp(0.0, 1.0);
-                    data[idx] = (cb_v * glass_a * 255.0 + 0.5) as u8;
-                    data[idx + 1] = (cg_v * glass_a * 255.0 + 0.5) as u8;
-                    data[idx + 2] = (cr_v * glass_a * 255.0 + 0.5) as u8;
+                    // Exact premultiplied Porter-Duff: glass OVER (caustic OVER shadow)
+                    let final_r = (cr_v * mask + caustic_lift * (1.0 - mask)) * alpha;
+                    let final_g = (cg_v * mask + caustic_lift * (1.0 - mask)) * alpha;
+                    let final_b = (cb_v * mask + caustic_lift * (1.0 - mask)) * alpha;
+                    let out_a = ((mask + bg_a * (1.0 - mask)) * alpha).clamp(0.0, 1.0);
+                    data[idx] = (final_b * 255.0 + 0.5) as u8;
+                    data[idx + 1] = (final_g * 255.0 + 0.5) as u8;
+                    data[idx + 2] = (final_r * 255.0 + 0.5) as u8;
                     data[idx + 3] = (out_a * 255.0 + 0.5) as u8;
                 }
             }

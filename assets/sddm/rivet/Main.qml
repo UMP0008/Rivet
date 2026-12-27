@@ -323,15 +323,15 @@ Rectangle {
 
             ShaderEffect {
                 anchors.fill: parent
-                anchors.margins: -22
+                anchors.margins: -32
                 property variant source: pillBgSource
                 property real sourcePad: 64.0
                 property vector2d boxSize: Qt.vector2d(pillContainer.width, pillContainer.height)
-                property real shadowPad: 22.0
+                property real shadowPad: 32.0
                 property real radius: pillContainer.height * 0.5
-                property real bevelWidth: 8.8
+                property real bevelWidth: 9.0
                 property real maxThrow: 56.0
-                property real volWidth: 19.0
+                property real volWidth: 20.0
                 property real isError: root.errorText.length > 0 ? 1.0 : 0.0
                 fragmentShader: "liquid_glass.frag.qsb"
             }
