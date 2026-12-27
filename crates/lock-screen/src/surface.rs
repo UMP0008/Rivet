@@ -1461,7 +1461,8 @@ fn draw_lock_screen(
         let shadow_a = 0.24 * (1.0 - aod_ease) * clock_vis;
 
         let date_font = format!("{clock_family} SemiBold 15.5");
-        let clock_font = format!("{clock_family} Bold {clock_pt}");
+        let clock_font = format!("{clock_family} Regular {clock_pt}");
+        let clock_round_stroke = (clock_pt * 0.125).clamp(7.5, 15.0);
 
         cr.save().ok();
         cr.translate(w * 0.5 + shift_x, cur_y);
@@ -1503,6 +1504,7 @@ fn draw_lock_screen(
                 26.0,
                 w,
                 &clock_font,
+                clock_round_stroke,
                 w,
                 shift_x,
                 cur_y,
@@ -1513,14 +1515,14 @@ fn draw_lock_screen(
             );
         }
         if aod_ease > 0.02 {
-            draw_pango_text(
+            draw_rounded_pango_text(
                 cr,
                 &time_str,
                 0.0,
                 26.0,
                 w,
                 &clock_font,
-                pango::Alignment::Center,
+                clock_round_stroke,
                 (cr_r, cr_g, cr_b, clock_a * aod_ease),
             );
         }
@@ -1629,9 +1631,58 @@ fn exact_edt_2d(mask: &[bool], w: usize, h: usize) -> Vec<f64> {
     out
 }
 
-/// Renders true Apple WWDC25 Clear 3D Liquid-Glass clock numerals using an exact 2D
-/// Euclidean Signed Distance Field per glyph pixel and 1:1 screen-space coordinates `(wx, wy)`
-/// so the background stays perfectly aligned and genuinely refracts along every curved bevel.
+fn configure_rounded_clock_layout(
+    cr: &cairo::Context,
+    text: &str,
+    max_w: f64,
+    font_desc: &str,
+    round_stroke: f64,
+) -> pango::Layout {
+    let layout = pangocairo::functions::create_layout(cr);
+    layout.set_font_description(Some(&pango::FontDescription::from_string(font_desc)));
+    let attrs = pango::AttrList::new();
+    attrs.insert(pango::AttrInt::new_letter_spacing(
+        (round_stroke * 1.05 * pango::SCALE as f64).round() as i32,
+    ));
+    layout.set_attributes(Some(&attrs));
+    layout.set_width((max_w * pango::SCALE as f64) as i32);
+    layout.set_alignment(pango::Alignment::Center);
+    layout.set_text(text);
+    layout
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_rounded_pango_text(
+    cr: &cairo::Context,
+    text: &str,
+    x: f64,
+    y: f64,
+    max_w: f64,
+    font_desc: &str,
+    round_stroke: f64,
+    color: (f64, f64, f64, f64),
+) {
+    if color.3 <= 0.005 || text.is_empty() {
+        return;
+    }
+    let layout = configure_rounded_clock_layout(cr, text, max_w, font_desc, round_stroke);
+    cr.save().ok();
+    cr.set_antialias(cairo::Antialias::Best);
+    cr.move_to(x, y);
+    pangocairo::functions::layout_path(cr, &layout);
+    cr.set_source_rgba(color.0, color.1, color.2, color.3);
+    let _ = cr.fill_preserve();
+    cr.set_line_join(cairo::LineJoin::Round);
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_width(round_stroke);
+    let _ = cr.stroke();
+    cr.restore().ok();
+}
+
+/// Renders true Apple WWDC25 Clear 3D Liquid-Glass clock numerals using native Cairo vector
+/// path rounding (crisp curves at any font size) plus an exact 2D Euclidean Signed Distance
+/// Field per glyph pixel and 1:1 screen-space coordinates `(wx, wy)` so the background stays
+/// perfectly aligned and genuinely refracts along every curved bevel.
 #[allow(clippy::too_many_arguments)]
 fn draw_liquid_glass_clock_text(
     cr: &cairo::Context,
@@ -1640,6 +1691,7 @@ fn draw_liquid_glass_clock_text(
     y: f64,
     max_w: f64,
     font_desc: &str,
+    round_stroke: f64,
     screen_w: f64,
     shift_x: f64,
     cur_y: f64,
@@ -1673,11 +1725,7 @@ fn draw_liquid_glass_clock_text(
         return;
     }
 
-    let layout = pangocairo::functions::create_layout(cr);
-    layout.set_font_description(Some(&pango::FontDescription::from_string(font_desc)));
-    layout.set_width((max_w * pango::SCALE as f64) as i32);
-    layout.set_alignment(pango::Alignment::Center);
-    layout.set_text(text);
+    let layout = configure_rounded_clock_layout(cr, text, max_w, font_desc, round_stroke);
 
     let (ink_rect, _) = layout.pixel_extents();
     let ink_w = ink_rect.width();
@@ -1686,7 +1734,7 @@ fn draw_liquid_glass_clock_text(
         return;
     }
 
-    let pad = 30_i32;
+    let pad = 36_i32;
     let pad_f = pad as f64;
     let sw = (ink_w + pad * 2) as usize;
     let sh = (ink_h + pad * 2) as usize;
@@ -1701,9 +1749,15 @@ fn draw_liquid_glass_clock_text(
         return;
     };
     if let Ok(cr_m) = cairo::Context::new(&mask_surf) {
+        cr_m.set_antialias(cairo::Antialias::Best);
         cr_m.move_to(pad_f - ink_rect.x() as f64, pad_f - ink_rect.y() as f64);
+        pangocairo::functions::layout_path(&cr_m, &layout);
         cr_m.set_source_rgba(1.0, 1.0, 1.0, 1.0);
-        pangocairo::functions::show_layout(&cr_m, &layout);
+        let _ = cr_m.fill_preserve();
+        cr_m.set_line_join(cairo::LineJoin::Round);
+        cr_m.set_line_cap(cairo::LineCap::Round);
+        cr_m.set_line_width(round_stroke);
+        let _ = cr_m.stroke();
     }
 
     let mask_stride = mask_surf.stride() as usize;
@@ -1734,41 +1788,6 @@ fn draw_liquid_glass_clock_text(
         } else {
             (d_out[i] - 1.0) + (0.5 - alpha_f[i])
         };
-    }
-
-    // Exact integer-radius morphological opening (convex corners) + subtle closing (concave
-    // notches) turns sharp 90° font corners into smooth liquid arcs with 0.00 px straight-edge
-    // drift on any font.
-    let r_round = (ink_h as f64 * 0.042).round().clamp(3.0, 5.0);
-    let in_eroded: Vec<bool> = sdf.iter().map(|&d| d <= -r_round).collect();
-    if in_eroded.iter().any(|&b| b) {
-        let not_eroded: Vec<bool> = in_eroded.iter().map(|&b| !b).collect();
-        let d_in_e = exact_edt_2d(&in_eroded, sw, sh);
-        let d_out_e = exact_edt_2d(&not_eroded, sw, sh);
-        for i in 0..(sw * sh) {
-            let sdf_e = if in_eroded[i] {
-                -(d_in_e[i] - 0.5)
-            } else {
-                d_out_e[i] - 0.5
-            };
-            sdf[i] = sdf_e - r_round;
-        }
-
-        let r_close = 2.0_f64;
-        let far_out: Vec<bool> = sdf.iter().map(|&d| d >= r_close).collect();
-        if far_out.iter().any(|&b| b) && far_out.iter().any(|&b| !b) {
-            let near_in: Vec<bool> = far_out.iter().map(|&b| !b).collect();
-            let d_far = exact_edt_2d(&far_out, sw, sh);
-            let d_near = exact_edt_2d(&near_in, sw, sh);
-            for i in 0..(sw * sh) {
-                let sdf_c = if far_out[i] {
-                    d_far[i] - 0.5
-                } else {
-                    -(d_near[i] - 0.5)
-                };
-                sdf[i] = sdf_c + r_close;
-            }
-        }
     }
 
     // Separable 2-pass [0.25, 0.5, 0.25] smoothing strictly for butter-smooth antialiased normals.
@@ -1816,20 +1835,6 @@ fn draw_liquid_glass_clock_text(
         (ts * ts * (0.22 + 0.78 * ts.powf(1.8))) * max_throw
     };
 
-    let sample_sdf = |fx: f64, fy: f64| -> f64 {
-        let x0 = (fx.floor() as isize).clamp(0, sw as isize - 1) as usize;
-        let y0 = (fy.floor() as isize).clamp(0, sh as isize - 1) as usize;
-        let x1 = (x0 + 1).min(sw - 1);
-        let y1 = (y0 + 1).min(sh - 1);
-        let tx = (fx - x0 as f64).clamp(0.0, 1.0);
-        let ty = (fy - y0 as f64).clamp(0.0, 1.0);
-        let v00 = sdf[y0 * sw + x0];
-        let v10 = sdf[y0 * sw + x1];
-        let v01 = sdf[y1 * sw + x0];
-        let v11 = sdf[y1 * sw + x1];
-        (v00 * (1.0 - tx) + v10 * tx) * (1.0 - ty) + (v01 * (1.0 - tx) + v11 * tx) * ty
-    };
-
     let out_stride = out_surf.stride() as usize;
     if let Ok(mut data) = out_surf.data() {
         for py in 0..sh {
@@ -1869,18 +1874,7 @@ fn draw_liquid_glass_clock_text(
                 };
                 let bg_a = caustic_lift + sh_a * (1.0 - caustic_lift);
 
-                let mut m = 0.0;
-                let mut rim_band_aa = 0.0;
-                for &(ox, oy) in &[
-                    (-0.125, -0.375),
-                    (0.375, -0.125),
-                    (-0.375, 0.125),
-                    (0.125, 0.375),
-                ] {
-                    let ds = sample_sdf(px as f64 + ox, py as f64 + oy);
-                    m += 0.25 * smoothstep(0.65, -0.65, ds);
-                    rim_band_aa += 0.25 * smoothstep(-0.2, 1.0, -ds) * smoothstep(3.0, 1.0, -ds);
-                }
+                let m = alpha_f[i];
                 if m <= 0.001 {
                     data[idx] = (caustic_lift * 255.0 + 0.5) as u8;
                     data[idx + 1] = (caustic_lift * 255.0 + 0.5) as u8;
@@ -1951,8 +1945,8 @@ fn draw_liquid_glass_clock_text(
                 cb_v += (1.0 - cb_v) * lift;
 
                 // Soft translucent v9 Fresnel rim + silky 3D dome catchlight (never a chalk wire)
-                let aniso_rim =
-                    rim_band_aa * (0.06 + 0.36 * ndl1.powf(1.6) + 0.24 * ndl2.powf(1.85));
+                let rim_band = smoothstep(-0.15, 0.9, -d) * smoothstep(2.8, 0.9, -d);
+                let aniso_rim = rim_band * (0.06 + 0.36 * ndl1.powf(1.6) + 0.24 * ndl2.powf(1.85));
                 let dome_catch = ndl1.powf(2.2)
                     * smoothstep(7.0, 1.2, edge_dist)
                     * smoothstep(0.0, 1.2, edge_dist)
