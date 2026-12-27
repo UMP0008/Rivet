@@ -1,4 +1,4 @@
-// Rivet Boot Splash — Pure AMOLED #000000 with Solid-White Branded Rivet Emblem & 60-FPS Eased White Loader.
+// Rivet Boot Splash — Pure AMOLED #000000 with Solid-White Branded Rivet Emblem & Fluid Liquid Metaball Loader.
 
 Window.SetBackgroundTopColor(0.0, 0.0, 0.0);
 Window.SetBackgroundBottomColor(0.0, 0.0, 0.0);
@@ -14,8 +14,8 @@ logo_sprite.SetY(Math.Int((screen_h - logo_img.GetHeight()) / 2) - 28);
 logo_sprite.SetOpacity(0.0);
 logo_sprite.SetZ(10);
 
-// Preload 60 razor-sharp supersampled solid-white variable-arc loader frames
-frame_count = 60;
+// Preload 90 razor-sharp 4x supersampled liquid metaball drop frames
+frame_count = 90;
 for (i = 0; i < frame_count; i++) {
     if (i < 10) {
         fname = "loader-0" + i + ".png";
@@ -27,7 +27,7 @@ for (i = 0; i < frame_count; i++) {
 
 loader_sprite = Sprite(loader_frames[0]);
 loader_x = Math.Int((screen_w - loader_frames[0].GetWidth()) / 2);
-loader_y = Math.Int((screen_h + logo_img.GetHeight()) / 2) + 22;
+loader_y = Math.Int((screen_h + logo_img.GetHeight()) / 2) + 26;
 loader_sprite.SetX(loader_x);
 loader_sprite.SetY(loader_y);
 loader_sprite.SetOpacity(0.0);
@@ -55,7 +55,7 @@ fun refresh_callback() {
         }
     }
 
-    // Play pre-rendered 60-frame solid-white eased arc animation cleanly with zero rotation wobble
+    // Play pre-rendered 90-frame fluid liquid metaball drop cycle cleanly
     idx = tick % frame_count;
     loader_sprite.SetImage(loader_frames[idx]);
 }
