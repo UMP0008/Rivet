@@ -64,25 +64,26 @@ void main() {
     for (int i = 0; i < 8; ++i) {
         float ang = float(i) * 0.78539816339;
         vec2 dir = vec2(cos(ang), sin(ang));
-        float aRim  = sampleMask(localPx + dir * 1.35, boxSize);
-        float aMid  = sampleMask(localPx + dir * 3.40, boxSize);
-        float aWide = sampleMask(localPx + dir * 7.20, boxSize);
+        float aRim  = sampleMask(localPx + dir * 1.60, boxSize);
+        float aMid  = sampleMask(localPx + dir * 3.80, boxSize);
+        float aWide = sampleMask(localPx + dir * 7.50, boxSize);
         covRim  += aRim  * 0.125;
         covMid  += aMid  * 0.125;
         covWide += aWide * 0.125;
-        float wOut = (1.0 - aRim) * 0.50 + (1.0 - aMid) * 0.35 + (1.0 - aWide) * 0.15;
+        float wOut = (1.0 - aRim) * 0.45 + (1.0 - aMid) * 0.35 + (1.0 - aWide) * 0.20;
         grad += dir * wOut;
     }
 
     vec2 n = grad / max(length(grad), 1e-4);
 
-    float bevelT = smoothstep(0.995, 0.48, 0.30 * covRim + 0.45 * covMid + 0.25 * covWide);
-    float rimEdge = smoothstep(0.99, 0.52, covRim) * smoothstep(0.05, 0.72, m);
+    float bevelT = smoothstep(0.995, 0.45, 0.30 * covRim + 0.45 * covMid + 0.25 * covWide);
+    // Soft wider rim roll-off (never a harsh 1px chalk outline)
+    float rimSoft = smoothstep(0.99, 0.46, covRim) * smoothstep(0.08, 0.82, m);
 
     // 3) True WWDC25 curved-edge optical refraction at exact 1:1 screen coordinates (zero bg shift)
     vec2 srcSize = boxSize + vec2(bgPad * 2.0);
     vec2 basePx = localPx + vec2(bgPad);
-    float rm = (bevelT * bevelT * (0.24 + 0.76 * pow(bevelT, 1.6))) * 32.0;
+    float rm = (bevelT * bevelT * (0.24 + 0.76 * pow(bevelT, 1.6))) * 30.0;
 
     vec2 uvR = clamp((basePx - n * rm * 0.975) / srcSize, vec2(0.001), vec2(0.999));
     vec2 uvG = clamp((basePx - n * rm * 1.000) / srcSize, vec2(0.001), vec2(0.999));
@@ -100,18 +101,18 @@ void main() {
 
     // 4) Rich 3D bottom-right internal glass volume depth
     float volT = smoothstep(0.995, 0.45, covWide);
-    float innerShade = 1.0 - (0.03 + 0.18 * pow(ndl2, 1.25)) * volT * (1.0 - rimEdge * 0.8);
+    float innerShade = 1.0 - (0.03 + 0.16 * pow(ndl2, 1.25)) * volT * (1.0 - rimSoft * 0.7);
     col *= innerShade;
 
     // 5) Subtle adaptive crystal reflection (transparent dark crystal on dark bg, crystal-clear on light)
     float bgLum = dot(col, vec3(0.299, 0.587, 0.114));
-    float lift = 0.02 + 0.13 * pow(1.0 - bgLum, 2.0);
+    float lift = 0.02 + 0.12 * pow(1.0 - bgLum, 2.0);
     col = mix(col, vec3(1.0), lift);
 
-    // 6) Silky 3D top-left dome catchlight + anisotropic Fresnel crystal rim
-    float domeCatch = pow(ndl1, 2.4) * smoothstep(0.98, 0.55, covMid) * (1.0 - rimEdge * 0.5) * 0.16;
-    float anisoRim = rimEdge * (0.14 + 0.80 * pow(ndl1, 1.55) + 0.62 * pow(ndl2, 1.85));
-    float specMix = min(0.90, anisoRim + domeCatch);
+    // 6) Silky 3D top-left dome catchlight + soft translucent Fresnel crystal rim
+    float domeCatch = pow(ndl1, 2.2) * smoothstep(0.99, 0.50, covMid) * 0.15;
+    float anisoRim = rimSoft * (0.06 + 0.36 * pow(ndl1, 1.6) + 0.24 * pow(ndl2, 1.85));
+    float specMix = min(0.44, anisoRim + domeCatch);
     col = mix(col, vec3(1.0), specMix);
 
     col = clamp(col, 0.0, 1.0);

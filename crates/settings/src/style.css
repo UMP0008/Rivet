@@ -1,18 +1,19 @@
-/* Rivet Settings — Borderless Tonal OLED Design System
- * Zero borders, zero neon glows, pure surface luminance hierarchy,
- * dynamically tinted by @rivet_accent (wallpaper-derived or user-chosen).
+/* Rivet Settings — Apple Liquid Glass Design System
+ * Translucent tinted glass surfaces with subtle specular hairlines,
+ * paired with Hyprland 3-pass blur and dynamically tinted by @rivet_accent.
  */
 
 window.rivet-settings {
-    background-color: #000000;
+    background-color: rgba(14, 15, 22, 0.72);
     color: #f4f4f7;
     font-family: "Inter", sans-serif;
 }
 
 /* ── Left Navigation Rail ──────────────────────────────────────────────── */
 .settings-sidebar {
-    background-color: #07070a;
+    background-color: rgba(20, 22, 32, 0.52);
     border: none;
+    border-right: 1px solid rgba(255, 255, 255, 0.08);
     padding: 22px 14px 18px 14px;
 }
 
@@ -70,7 +71,7 @@ window.rivet-settings {
 
 /* ── Main Content Canvas ───────────────────────────────────────────────── */
 .settings-content-outer {
-    background-color: #000000;
+    background-color: transparent;
     padding: 30px 36px 40px 36px;
 }
 
@@ -96,19 +97,19 @@ window.rivet-settings {
     margin-left: 4px;
 }
 
-/* ── Borderless Tonal Surface Groups ───────────────────────────────────── */
+/* ── Translucent Liquid Glass Surface Groups ───────────────────────────── */
 .settings-group {
-    background-color: #101015;
-    border: none;
-    box-shadow: none;
+    background-color: rgba(255, 255, 255, 0.055);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.14), 0 8px 24px rgba(0, 0, 0, 0.22);
     border-radius: 18px;
     padding: 8px 20px;
 }
 
 .wallpaper-hero {
-    background-color: #101015;
-    border: none;
-    box-shadow: none;
+    background-color: rgba(255, 255, 255, 0.055);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.14), 0 8px 24px rgba(0, 0, 0, 0.22);
     border-radius: 20px;
     padding: 18px 22px;
     margin-bottom: 6px;
@@ -149,10 +150,11 @@ window.rivet-settings {
     margin: 0;
 }
 
-/* ── Segmented Control Trays (Zero Borders) ────────────────────────────── */
+/* ── Translucent Liquid Glass Segmented Control Trays ──────────────────── */
 .seg-tray {
-    background-color: #181820;
-    border: none;
+    background-color: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.09);
     border-radius: 11px;
     padding: 3px;
 }
@@ -180,11 +182,11 @@ window.rivet-settings {
     font-weight: 600;
 }
 
-/* ── Clean Action Buttons (Zero Borders) ───────────────────────────────── */
+/* ── Translucent Liquid Glass Action Buttons ───────────────────────────── */
 .action-btn {
-    background-color: #1b1b24;
-    border: none;
-    box-shadow: none;
+    background-color: rgba(255, 255, 255, 0.075);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.14);
     border-radius: 10px;
     padding: 8px 15px;
     color: #f2f2f7;
@@ -194,11 +196,12 @@ window.rivet-settings {
 }
 
 .action-btn:hover {
-    background-color: #252532;
+    background-color: rgba(255, 255, 255, 0.13);
 }
 
 .action-btn.primary {
     background-color: @rivet_accent;
+    border-color: rgba(255, 255, 255, 0.18);
     color: @rivet_accent_ink;
     font-weight: 600;
 }
@@ -216,11 +219,11 @@ window.rivet-settings {
     background-color: rgba(229, 83, 83, 0.24);
 }
 
-/* ── Inputs, Swatches & Dropdowns (Zero Borders) ───────────────────────── */
+/* ── Inputs, Swatches & Dropdowns ──────────────────────────────────────── */
 .hex-entry {
-    background-color: #181820;
-    border: none;
-    box-shadow: none;
+    background-color: rgba(255, 255, 255, 0.065);
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.09);
     border-radius: 9px;
     color: #f2f2f7;
     font-family: "JetBrains Mono", monospace;
@@ -230,13 +233,14 @@ window.rivet-settings {
 }
 
 .hex-entry:focus {
-    background-color: #20202b;
+    background-color: rgba(255, 255, 255, 0.10);
+    border-color: @rivet_accent;
 }
 
 .text-entry {
-    background-color: #181820;
-    border: none;
-    box-shadow: none;
+    background-color: rgba(255, 255, 255, 0.065);
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.09);
     border-radius: 10px;
     color: #f2f2f7;
     font-size: 13px;
@@ -245,7 +249,8 @@ window.rivet-settings {
 }
 
 .text-entry:focus {
-    background-color: #20202b;
+    background-color: rgba(255, 255, 255, 0.10);
+    border-color: @rivet_accent;
 }
 
 .swatch-btn {
@@ -325,9 +330,9 @@ switch slider {
 }
 
 dropdown button {
-    background-color: #181820;
-    border: none;
-    box-shadow: none;
+    background-color: rgba(255, 255, 255, 0.07);
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.12);
     border-radius: 10px;
     color: #f2f2f7;
     padding: 6px 12px;
@@ -335,7 +340,7 @@ dropdown button {
 }
 
 dropdown button:hover {
-    background-color: #22222d;
+    background-color: rgba(255, 255, 255, 0.12);
 }
 
 colorbutton button {

@@ -66,13 +66,34 @@ void main() {
     float bgA = causticLift + sh * (1.0 - causticLift);
     vec3 bgRGB = vec3(causticLift);
 
+    // True 4x RGSS supersampling for silky capsule coverage & soft Fresnel rim (zero stair-stepping)
     float d = sdRoundedBox(p, halfSize, r);
-    // Silky 1.5px smoothstep border antialiasing
-    float mask = smoothstep(0.75, -0.75, d);
+    float mask = 0.0;
+    float rimBandAA = 0.0;
+    vec2 rgss0 = vec2(-0.125, -0.375);
+    vec2 rgss1 = vec2( 0.375, -0.125);
+    vec2 rgss2 = vec2(-0.375,  0.125);
+    vec2 rgss3 = vec2( 0.125,  0.375);
+
+    float d0 = sdRoundedBox(p + rgss0, halfSize, r);
+    float d1 = sdRoundedBox(p + rgss1, halfSize, r);
+    float d2 = sdRoundedBox(p + rgss2, halfSize, r);
+    float d3 = sdRoundedBox(p + rgss3, halfSize, r);
+
+    mask += 0.25 * smoothstep(0.65, -0.65, d0);
+    mask += 0.25 * smoothstep(0.65, -0.65, d1);
+    mask += 0.25 * smoothstep(0.65, -0.65, d2);
+    mask += 0.25 * smoothstep(0.65, -0.65, d3);
+
     if (mask <= 0.001) {
         fragColor = vec4(bgRGB * qt_Opacity, bgA * qt_Opacity);
         return;
     }
+
+    rimBandAA += 0.25 * smoothstep(-0.2, 1.0, -d0) * smoothstep(2.9, 1.0, -d0);
+    rimBandAA += 0.25 * smoothstep(-0.2, 1.0, -d1) * smoothstep(2.9, 1.0, -d1);
+    rimBandAA += 0.25 * smoothstep(-0.2, 1.0, -d2) * smoothstep(2.9, 1.0, -d2);
+    rimBandAA += 0.25 * smoothstep(-0.2, 1.0, -d3) * smoothstep(2.9, 1.0, -d3);
 
     float edgeDist = max(-d, 0.0);
     vec2 n = sdRoundedBoxNormal(p, halfSize, r);
@@ -111,26 +132,18 @@ void main() {
     // 1) Rich 3D internal glass volume depth on bottom-right dome
     float vt = clamp(1.0 - edgeDist / max(volWidth, 1.0), 0.0, 1.0);
     float vSlope = vt * vt * (3.0 - 2.0 * vt);
-    float innerBand = smoothstep(0.9, 3.0, edgeDist);
-    float innerShade = 1.0 - (0.025 + 0.175 * pow(ndl2, 1.25)) * vSlope * innerBand;
+    float innerBand = smoothstep(0.9, 3.2, edgeDist);
+    float innerShade = 1.0 - (0.025 + 0.16 * pow(ndl2, 1.25)) * vSlope * innerBand;
     col *= innerShade;
 
-    // 2) Bell-shaped antialiased Fresnel rim (peaks at ~0.9px inside edge, zero AA stair-step)
-    //    + silky 3D curved top-left dome catchlight
+    // 2) Silky, soft translucent Apple glass rim (zero harsh white wire, zero dark muddy rim)
     if (isError > 0.5) {
-        float errRim = smoothstep(-0.35, 0.75, -d) * smoothstep(2.6, 0.75, -d) * 0.82;
-        col = mix(col, vec3(1.0, 0.36, 0.32), errRim);
+        col = mix(col, vec3(1.0, 0.36, 0.32), rimBandAA * 0.68);
     } else {
-        float rimOuter = smoothstep(-0.35, 0.75, -d);
-        float rimInner = smoothstep(2.35, 0.75, -d);
-        float rimBand = rimOuter * rimInner;
-        float anisoRim = rimBand * (0.88 * pow(ndl1, 1.65) + 0.70 * pow(ndl2, 1.95));
-        float cornerKiss = pow(ndl1, 5.0) * pow(t, 2.2) * 0.24;
-        float domeCatch = pow(ndl1, 2.6) * smoothstep(6.8, 1.0, edgeDist) * smoothstep(0.0, 1.1, edgeDist) * 0.15;
-        float darkRim = rimBand * max(0.0, 1.0 - 2.2 * (ndl1 + ndl2)) * 0.15;
-        col *= (1.0 - darkRim);
-
-        float specMix = min(0.90, anisoRim + cornerKiss + domeCatch);
+        float anisoRim = rimBandAA * (0.48 * pow(ndl1, 1.65) + 0.36 * pow(ndl2, 1.95));
+        float cornerKiss = pow(ndl1, 5.0) * pow(t, 2.2) * 0.14;
+        float domeCatch = pow(ndl1, 2.6) * smoothstep(7.5, 1.2, edgeDist) * smoothstep(0.0, 1.4, edgeDist) * 0.13;
+        float specMix = min(0.56, anisoRim + cornerKiss + domeCatch);
         col = mix(col, vec3(1.0), specMix);
     }
 

@@ -1893,20 +1893,19 @@ fn draw_liquid_glass_clock_text(
 
                 // Adaptive clear-glass reflection: crystal-clear on bright wallpapers, legible on dark.
                 let bg_lum = 0.299 * cr_v + 0.587 * cg_v + 0.114 * cb_v;
-                let lift = 0.02 + 0.18 * (1.0 - bg_lum).powi(2);
+                let lift = 0.02 + 0.12 * (1.0 - bg_lum).powi(2);
                 cr_v += (1.0 - cr_v) * lift;
                 cg_v += (1.0 - cg_v) * lift;
                 cb_v += (1.0 - cb_v) * lift;
 
-                // Bell-shaped antialiased Fresnel rim + 3D dome catchlight + corner kiss
-                let rim_band = smoothstep(-0.35, 0.75, -d) * smoothstep(2.45, 0.75, -d);
-                let aniso_rim = rim_band * (0.10 + 0.84 * ndl1.powf(1.6) + 0.64 * ndl2.powf(1.9));
-                let dome_catch = ndl1.powf(2.6)
-                    * smoothstep(6.2, 1.0, edge_dist)
-                    * smoothstep(0.0, 1.1, edge_dist)
+                // Soft translucent v9 Fresnel rim + silky 3D dome catchlight (never a chalk wire)
+                let rim_band = smoothstep(-0.2, 1.0, -d) * smoothstep(3.0, 1.0, -d);
+                let aniso_rim = rim_band * (0.06 + 0.36 * ndl1.powf(1.6) + 0.24 * ndl2.powf(1.85));
+                let dome_catch = ndl1.powf(2.2)
+                    * smoothstep(7.0, 1.2, edge_dist)
+                    * smoothstep(0.0, 1.2, edge_dist)
                     * 0.14;
-                let corner_kiss = ndl1.powf(4.5) * t.powf(2.0) * 0.22;
-                let spec_mix = (aniso_rim + corner_kiss + dome_catch).min(0.90);
+                let spec_mix = (aniso_rim + dome_catch).min(0.44);
                 cr_v = (cr_v + (1.0 - cr_v) * spec_mix).clamp(0.0, 1.0);
                 cg_v = (cg_v + (1.0 - cg_v) * spec_mix).clamp(0.0, 1.0);
                 cb_v = (cb_v + (1.0 - cb_v) * spec_mix).clamp(0.0, 1.0);
@@ -2028,9 +2027,21 @@ fn draw_liquid_glass_pill(
                     let caustic_lift = caustic_zone * 0.085;
                     let bg_a = caustic_lift + sh * (1.0 - caustic_lift);
 
-                    // Exact rounded-box SDF & silky 1.5px smoothstep border antialiasing
+                    // Exact rounded-box SDF with true 4x RGSS MSAA for silky borders
                     let d = sdf_box(p_x, p_y);
-                    let mask = smoothstep(0.75, -0.75, d);
+                    let mut mask = 0.0;
+                    let mut rim_band_aa = 0.0;
+                    for &(ox, oy) in &[
+                        (-0.125, -0.375),
+                        (0.375, -0.125),
+                        (-0.375, 0.125),
+                        (0.125, 0.375),
+                    ] {
+                        let ds = sdf_box(p_x + ox, p_y + oy);
+                        mask += 0.25 * smoothstep(0.65, -0.65, ds);
+                        rim_band_aa +=
+                            0.25 * smoothstep(-0.2, 1.0, -ds) * smoothstep(2.9, 1.0, -ds);
+                    }
                     let idx = row_off + (px as usize) * 4;
                     if mask <= 0.001 {
                         data[idx] = (caustic_lift * alpha * 255.0 + 0.5) as u8;
@@ -2095,31 +2106,24 @@ fn draw_liquid_glass_pill(
                     // 1) Rich 3D internal glass volume depth on bottom-right dome
                     let vt = (1.0 - edge_dist / vol_w).clamp(0.0, 1.0);
                     let v_slope = vt * vt * (3.0 - 2.0 * vt);
-                    let inner_band = smoothstep(0.9, 3.0, edge_dist);
-                    let inner_shade =
-                        1.0 - (0.025 + 0.175 * ndl2.powf(1.25)) * v_slope * inner_band;
+                    let inner_band = smoothstep(0.9, 3.2, edge_dist);
+                    let inner_shade = 1.0 - (0.025 + 0.16 * ndl2.powf(1.25)) * v_slope * inner_band;
                     cr_v *= inner_shade;
                     cg_v *= inner_shade;
                     cb_v *= inner_shade;
 
-                    // 2) Bell-shaped antialiased Fresnel rim + 3D curved top-left dome catchlight
+                    // 2) Silky, soft translucent Apple glass rim (zero harsh wire, zero dark rim)
                     let rim_mix = if is_error {
-                        smoothstep(-0.35, 0.75, -d) * smoothstep(2.6, 0.75, -d) * 0.82
+                        rim_band_aa * 0.68
                     } else {
-                        let rim_band = smoothstep(-0.35, 0.75, -d) * smoothstep(2.35, 0.75, -d);
                         let aniso_rim =
-                            rim_band * (0.88 * ndl1.powf(1.65) + 0.70 * ndl2.powf(1.95));
-                        let corner_kiss = ndl1.powf(5.0) * t.powf(2.2) * 0.24;
+                            rim_band_aa * (0.48 * ndl1.powf(1.65) + 0.36 * ndl2.powf(1.95));
+                        let corner_kiss = ndl1.powf(5.0) * t.powf(2.2) * 0.14;
                         let dome_catch = ndl1.powf(2.6)
-                            * smoothstep(6.8, 1.0, edge_dist)
-                            * smoothstep(0.0, 1.1, edge_dist)
-                            * 0.15;
-                        let dark_rim = rim_band * (1.0 - 2.2 * (ndl1 + ndl2)).max(0.0) * 0.15;
-                        let d_mul = 1.0 - dark_rim;
-                        cr_v *= d_mul;
-                        cg_v *= d_mul;
-                        cb_v *= d_mul;
-                        (aniso_rim + corner_kiss + dome_catch).min(0.90)
+                            * smoothstep(7.5, 1.2, edge_dist)
+                            * smoothstep(0.0, 1.4, edge_dist)
+                            * 0.13;
+                        (aniso_rim + corner_kiss + dome_catch).min(0.56)
                     };
 
                     cr_v = (cr_v + (sr - cr_v) * rim_mix).clamp(0.0, 1.0);

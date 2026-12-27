@@ -194,33 +194,67 @@ pub fn render_gtk_css(pal: &RivetPalette) -> String {
     let [rr, rg, rb] = pal.bg_rail_rgb;
     let [sr, sg, sb] = pal.bg_surface_rgb;
     let op = pal.opacity;
-    let pop_op = (op + 0.08).min(0.98);
+    let glass_op = (op - 0.12).clamp(0.58, 0.84);
+    let pop_op = (op + 0.04).clamp(0.72, 0.92);
     format!(
-        "/* Generated automatically by Rivet System-Wide Theming */\n\
+        "/* Generated automatically by Rivet System-Wide Apple Liquid Glass Theming */\n\
          @define-color accent_color {accent};\n\
          @define-color accent_bg_color {accent};\n\
          @define-color accent_fg_color {accent_fg};\n\
          @define-color window_bg_color rgba({vr}, {vg}, {vb}, {op:.2});\n\
          @define-color window_fg_color {fg_primary};\n\
-         @define-color view_bg_color rgba({vr}, {vg}, {vb}, {op:.2});\n\
+         @define-color view_bg_color rgba({vr}, {vg}, {vb}, {glass_op:.2});\n\
          @define-color view_fg_color {fg_primary};\n\
-         @define-color headerbar_bg_color rgba({rr}, {rg}, {rb}, {op:.2});\n\
+         @define-color headerbar_bg_color rgba({rr}, {rg}, {rb}, {glass_op:.2});\n\
          @define-color headerbar_fg_color {fg_primary};\n\
-         @define-color headerbar_border_color transparent;\n\
-         @define-color headerbar_backdrop_color rgba({vr}, {vg}, {vb}, {op:.2});\n\
+         @define-color headerbar_border_color rgba(255, 255, 255, 0.08);\n\
+         @define-color headerbar_backdrop_color rgba({vr}, {vg}, {vb}, {glass_op:.2});\n\
          @define-color headerbar_shade_color transparent;\n\
-         @define-color sidebar_bg_color rgba({rr}, {rg}, {rb}, {op:.2});\n\
+         @define-color sidebar_bg_color rgba({rr}, {rg}, {rb}, {glass_op:.2});\n\
          @define-color sidebar_fg_color {fg_primary};\n\
-         @define-color sidebar_backdrop_color rgba({vr}, {vg}, {vb}, {op:.2});\n\
+         @define-color sidebar_backdrop_color rgba({vr}, {vg}, {vb}, {glass_op:.2});\n\
          @define-color sidebar_shade_color transparent;\n\
-         @define-color card_bg_color rgba({sr}, {sg}, {sb}, {pop_op:.2});\n\
+         @define-color card_bg_color rgba({sr}, {sg}, {sb}, {glass_op:.2});\n\
          @define-color card_fg_color {fg_primary};\n\
          @define-color card_shade_color transparent;\n\
          @define-color popover_bg_color rgba({sr}, {sg}, {sb}, {pop_op:.2});\n\
          @define-color popover_fg_color {fg_primary};\n\
          @define-color dialog_bg_color rgba({sr}, {sg}, {sb}, {pop_op:.2});\n\
          @define-color dialog_fg_color {fg_primary};\n\
-         @define-color shade_color rgba(0, 0, 0, 0.28);\n",
+         @define-color shade_color rgba(0, 0, 0, 0.28);\n\n\
+         /* Apple Liquid Glass surfaces, specular hairlines, and pill controls */\n\
+         window, .background {{\n\
+             background-color: rgba({vr}, {vg}, {vb}, {glass_op:.2});\n\
+         }}\n\
+         headerbar, .top-bar {{\n\
+             background-color: rgba({rr}, {rg}, {rb}, {glass_op:.2});\n\
+             border-bottom: 1px solid rgba(255, 255, 255, 0.08);\n\
+             box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.12);\n\
+         }}\n\
+         popover > contents, menu, .menu, dialog, .card, .boxed-list {{\n\
+             background-color: rgba({sr}, {sg}, {sb}, {pop_op:.2});\n\
+             border-radius: 16px;\n\
+             border: 1px solid rgba(255, 255, 255, 0.12);\n\
+             box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.16), 0 10px 28px rgba(0, 0, 0, 0.28);\n\
+         }}\n\
+         entry, searchbar entry {{\n\
+             border-radius: 12px;\n\
+             background-color: rgba(255, 255, 255, 0.07);\n\
+             border: 1px solid rgba(255, 255, 255, 0.12);\n\
+             box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.10);\n\
+         }}\n\
+         entry:focus-within, entry:focus {{\n\
+             border-color: @accent_color;\n\
+         }}\n\
+         button:not(.flat):not(.suggested-action):not(.destructive-action) {{\n\
+             border-radius: 10px;\n\
+             background-color: rgba(255, 255, 255, 0.07);\n\
+             border: 1px solid rgba(255, 255, 255, 0.11);\n\
+             box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.14);\n\
+         }}\n\
+         button:not(.flat):not(.suggested-action):not(.destructive-action):hover {{\n\
+             background-color: rgba(255, 255, 255, 0.12);\n\
+         }}\n",
         accent = pal.accent,
         accent_fg = pal.accent_fg,
         fg_primary = pal.fg_primary,
@@ -233,6 +267,7 @@ fn apply_qt_and_kde(
     font_family: &str,
 ) -> Result<(), String> {
     let qt_scheme = render_qt_color_scheme(pal);
+    let qt_qss = render_qt_qss(pal);
     let font = if font_family.trim().is_empty() {
         "Inter"
     } else {
@@ -242,7 +277,9 @@ fn apply_qt_and_kde(
     for qt_dir_name in ["qt5ct", "qt6ct"] {
         let base = config_dir.join(qt_dir_name);
         let scheme_path = base.join("colors").join("rivet-amoled.conf");
+        let qss_path = base.join("qss").join("rivet-liquid-glass.qss");
         atomic_write(&scheme_path, &qt_scheme)?;
+        atomic_write(&qss_path, &qt_qss)?;
         let conf = format!(
             "# Generated automatically by Rivet System-Wide Theming\n\
              [Appearance]\n\
@@ -251,9 +288,12 @@ fn apply_qt_and_kde(
              custom_palette=true\n\
              color_scheme_path={}\n\
              standard_dialogs=default\n\n\
+             [Interface]\n\
+             stylesheets={}\n\n\
              [Fonts]\n\
              general=\"{font},10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1\"\n",
-            scheme_path.display()
+            scheme_path.display(),
+            qss_path.display(),
         );
         atomic_write(&base.join(format!("{qt_dir_name}.conf")), &conf)?;
     }
@@ -261,6 +301,75 @@ fn apply_qt_and_kde(
     let kde = render_kdeglobals(pal);
     atomic_write(&config_dir.join("kdeglobals"), &kde)?;
     Ok(())
+}
+
+pub fn render_qt_qss(pal: &RivetPalette) -> String {
+    let [vr, vg, vb] = pal.bg_void_rgb;
+    let [sr, sg, sb] = pal.bg_surface_rgb;
+    let bg_a = ((pal.opacity - 0.10).clamp(0.58, 0.86) * 255.0).round() as u8;
+    let surf_a = ((pal.opacity - 0.04).clamp(0.68, 0.92) * 255.0).round() as u8;
+    format!(
+        "/* Generated automatically by Rivet Apple Liquid Glass Theming */\n\
+         QMainWindow, QDialog {{\n\
+             background-color: rgba({vr}, {vg}, {vb}, {bg_a});\n\
+             color: {fg};\n\
+         }}\n\
+         QMenu, QToolTip {{\n\
+             background-color: rgba({sr}, {sg}, {sb}, {surf_a});\n\
+             color: {fg};\n\
+             border: 1px solid rgba(255, 255, 255, 34);\n\
+             border-radius: 12px;\n\
+             padding: 4px;\n\
+         }}\n\
+         QMenu::item:selected {{\n\
+             background-color: {accent};\n\
+             color: {accent_fg};\n\
+             border-radius: 8px;\n\
+         }}\n\
+         QFrame[frameShape=\"4\"], QFrame[frameShape=\"5\"] {{\n\
+             color: rgba(255, 255, 255, 22);\n\
+         }}\n\
+         QLineEdit, QTextEdit, QPlainTextEdit, QSpinBox, QComboBox {{\n\
+             background-color: rgba(255, 255, 255, 18);\n\
+             color: {fg};\n\
+             border: 1px solid rgba(255, 255, 255, 34);\n\
+             border-radius: 10px;\n\
+             padding: 6px 10px;\n\
+         }}\n\
+         QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:focus {{\n\
+             border: 1px solid {accent};\n\
+         }}\n\
+         QPushButton {{\n\
+             background-color: rgba(255, 255, 255, 18);\n\
+             color: {fg};\n\
+             border: 1px solid rgba(255, 255, 255, 34);\n\
+             border-radius: 10px;\n\
+             padding: 6px 14px;\n\
+         }}\n\
+         QPushButton:hover {{\n\
+             background-color: rgba(255, 255, 255, 32);\n\
+         }}\n\
+         QPushButton:pressed {{\n\
+             background-color: {accent};\n\
+             color: {accent_fg};\n\
+         }}\n\
+         QScrollBar:vertical {{\n\
+             background: transparent;\n\
+             width: 8px;\n\
+             margin: 2px;\n\
+         }}\n\
+         QScrollBar::handle:vertical {{\n\
+             background: rgba(255, 255, 255, 48);\n\
+             border-radius: 4px;\n\
+             min-height: 24px;\n\
+         }}\n\
+         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{\n\
+             height: 0px;\n\
+         }}\n",
+        fg = pal.fg_primary,
+        accent = pal.accent,
+        accent_fg = pal.accent_fg,
+    )
 }
 
 pub fn render_qt_color_scheme(pal: &RivetPalette) -> String {
@@ -489,7 +598,9 @@ fn apply_hyprland_colors(config_dir: &Path, pal: &RivetPalette) -> Result<(), St
          $rivet_fg = rgb({fg})\n\
          $rivet_accent = rgb({acc})\n\
          $rivet_accent_hover = rgb({acc_h})\n\
-         $rivet_opacity = {op:.2}\n",
+         $rivet_opacity = {op:.2}\n\
+         $rivet_glass_border_active = rgba(ffffff44) rgba(ffffff10) rgba(ffffff0a) rgba(ffffff2a) 45deg\n\
+         $rivet_glass_border_inactive = rgba(ffffff18) rgba(ffffff06) 45deg\n",
         bg = strip_hash(&pal.bg_void),
         surf = strip_hash(&pal.bg_surface),
         fg = strip_hash(&pal.fg_primary),
