@@ -1022,47 +1022,117 @@ fn draw_lock_screen(
     let inner_x = sheet_x + pad_x;
     let inner_w = sheet_w - pad_x * 2.0;
 
-    // 2. Floating Frosted-Glass Monolith (Primary monitor only, fades cleanly into AOD)
+    // 2. Floating 3D Liquid-Glass Monolith (Primary monitor only, fades cleanly into AOD)
     if is_primary && ui_alpha > 0.01 {
-        // Soft ambient drop shadow behind the floating glass sheet
-        cr.save().ok();
-        rounded_rect_path(cr, sheet_x, sheet_y + 10.0, sheet_w, sheet_h, sheet_r);
-        cr.set_source_rgba(0.0, 0.0, 0.0, 0.34 * ui_alpha);
-        let _ = cr.fill();
-        cr.restore().ok();
+        // Multi-layered 3D depth shadows (wide ambient lift + medium + tight contact)
+        for &(dy, spread, a) in &[(18.0, 10.0, 0.14), (10.0, 4.0, 0.18), (4.0, 1.0, 0.22)] {
+            cr.save().ok();
+            rounded_rect_path(
+                cr,
+                sheet_x - spread * 0.5,
+                sheet_y + dy,
+                sheet_w + spread,
+                sheet_h + spread * 0.4,
+                sheet_r + spread * 0.35,
+            );
+            cr.set_source_rgba(0.0, 0.0, 0.0, a * ui_alpha);
+            let _ = cr.fill();
+            cr.restore().ok();
+        }
 
-        // Real optical frosted-glass blur clipped to the rounded sheet
+        // Real optical frosted-glass blur with subtle 1.05x curved-glass refraction zoom
         cr.save().ok();
         rounded_rect_path(cr, sheet_x, sheet_y, sheet_w, sheet_h, sheet_r);
         cr.clip();
         if let Some(blur) = cached_blur {
+            let cx = sheet_x + sheet_w * 0.5;
+            let cy = sheet_y + sheet_h * 0.5;
+            cr.save().ok();
+            cr.translate(cx, cy);
+            cr.scale(1.055, 1.035);
+            cr.translate(-cx, -cy);
             let _ = cr.set_source_surface(blur, 0.0, 0.0);
+            cr.source().set_filter(cairo::Filter::Bilinear);
             let _ = cr.paint_with_alpha(ui_alpha);
+            cr.restore().ok();
         }
-        // Smoked translucent glass tint
-        cr.set_source_rgba(0.035, 0.038, 0.050, 0.50 * ui_alpha);
+
+        // Ultra-clear crystal dark tint (lets rich wallpaper colors refract through)
+        let body_tint =
+            cairo::LinearGradient::new(sheet_x, sheet_y, sheet_x + sheet_w, sheet_y + sheet_h);
+        body_tint.add_color_stop_rgba(0.0, 0.08, 0.09, 0.12, 0.30 * ui_alpha);
+        body_tint.add_color_stop_rgba(0.55, 0.04, 0.05, 0.07, 0.38 * ui_alpha);
+        body_tint.add_color_stop_rgba(1.0, 0.03, 0.04, 0.06, 0.44 * ui_alpha);
+        let _ = cr.set_source(&body_tint);
         cr.rectangle(sheet_x, sheet_y, sheet_w, sheet_h);
         let _ = cr.fill();
-        // Whisper-soft top glass specular sheen
-        let sheen = cairo::LinearGradient::new(sheet_x, sheet_y, sheet_x, sheet_y + sheet_h * 0.45);
-        sheen.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.07 * ui_alpha);
-        sheen.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.0);
-        let _ = cr.set_source(&sheen);
-        cr.rectangle(sheet_x, sheet_y, sheet_w, sheet_h * 0.45);
-        let _ = cr.fill();
-        cr.restore().ok();
 
-        // Precision 1px frosted glass rim
+        // Diagonal 3D liquid specular sheen across upper-left curved surface
+        let sheen = cairo::LinearGradient::new(
+            sheet_x,
+            sheet_y,
+            sheet_x + sheet_w * 0.85,
+            sheet_y + sheet_h * 0.42,
+        );
+        sheen.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.20 * ui_alpha);
+        sheen.add_color_stop_rgba(0.28, 1.0, 1.0, 1.0, 0.06 * ui_alpha);
+        sheen.add_color_stop_rgba(0.65, 1.0, 1.0, 1.0, 0.0);
+        let _ = cr.set_source(&sheen);
+        cr.rectangle(sheet_x, sheet_y, sheet_w, sheet_h * 0.55);
+        let _ = cr.fill();
+
+        // Bottom-right internal caustic light bounce (gives convex glass depth)
+        let caustic = cairo::RadialGradient::new(
+            sheet_x + sheet_w * 0.88,
+            sheet_y + sheet_h * 0.94,
+            10.0,
+            sheet_x + sheet_w * 0.88,
+            sheet_y + sheet_h * 0.94,
+            sheet_w * 0.78,
+        );
+        caustic.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.11 * ui_alpha);
+        caustic.add_color_stop_rgba(0.5, tr, tg, tb, 0.04 * ui_alpha);
+        caustic.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.0);
+        let _ = cr.set_source(&caustic);
+        cr.rectangle(sheet_x, sheet_y + sheet_h * 0.5, sheet_w, sheet_h * 0.5);
+        let _ = cr.fill();
+
+        // Inner recessed glass thickness highlight (2px inside rim)
         rounded_rect_path(
             cr,
-            sheet_x + 0.5,
-            sheet_y + 0.5,
-            sheet_w - 1.0,
-            sheet_h - 1.0,
-            sheet_r - 0.5,
+            sheet_x + 2.0,
+            sheet_y + 2.0,
+            sheet_w - 4.0,
+            sheet_h - 4.0,
+            sheet_r - 2.0,
         );
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.14 * ui_alpha);
-        cr.set_line_width(1.0);
+        let inner_bevel =
+            cairo::LinearGradient::new(sheet_x, sheet_y, sheet_x + sheet_w, sheet_y + sheet_h);
+        inner_bevel.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.22 * ui_alpha);
+        inner_bevel.add_color_stop_rgba(0.45, 1.0, 1.0, 1.0, 0.02 * ui_alpha);
+        inner_bevel.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.10 * ui_alpha);
+        let _ = cr.set_source(&inner_bevel);
+        cr.set_line_width(1.5);
+        let _ = cr.stroke();
+        cr.restore().ok();
+
+        // Outer 3D directional specular crystal rim (bright top-left catch + subtle bottom-right)
+        rounded_rect_path(
+            cr,
+            sheet_x + 0.6,
+            sheet_y + 0.6,
+            sheet_w - 1.2,
+            sheet_h - 1.2,
+            sheet_r - 0.6,
+        );
+        let rim =
+            cairo::LinearGradient::new(sheet_x, sheet_y, sheet_x + sheet_w, sheet_y + sheet_h);
+        rim.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.56 * ui_alpha);
+        rim.add_color_stop_rgba(0.32, 1.0, 1.0, 1.0, 0.16 * ui_alpha);
+        rim.add_color_stop_rgba(0.68, 1.0, 1.0, 1.0, 0.10 * ui_alpha);
+        rim.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.36 * ui_alpha);
+        let _ = cr.set_source(&rim);
+        cr.set_line_width(1.25);
         let _ = cr.stroke();
 
         // Quiet top-right status readout inside the glass sheet (battery / connectivity)
@@ -1227,34 +1297,43 @@ fn draw_lock_screen(
             ));
         }
 
-        // Tactile translucent glass input capsule (calm, native OS feel)
+        // Sculpted 3D liquid-glass password capsule (concave top highlight + specular rim)
+        cr.save().ok();
         rounded_rect_path(cr, pill_x, pill_y, inner_w, pill_h, pill_h * 0.5);
-        cr.set_source_rgba(
-            1.0,
-            1.0,
-            1.0,
-            (0.09 + 0.04 * anim.auth_t.min(1.0)) * ui_alpha,
-        );
+        let pill_fill = cairo::LinearGradient::new(pill_x, pill_y, pill_x, pill_y + pill_h);
+        let base_a = 0.11 + 0.04 * anim.auth_t.min(1.0);
+        pill_fill.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, (base_a + 0.06) * ui_alpha);
+        pill_fill.add_color_stop_rgba(0.45, 1.0, 1.0, 1.0, base_a * ui_alpha);
+        pill_fill.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, (base_a + 0.03) * ui_alpha);
+        let _ = cr.set_source(&pill_fill);
         let _ = cr.fill();
+        cr.restore().ok();
 
         rounded_rect_path(
             cr,
-            pill_x + 0.5,
-            pill_y + 0.5,
-            inner_w - 1.0,
-            pill_h - 1.0,
-            pill_h * 0.5 - 0.5,
+            pill_x + 0.6,
+            pill_y + 0.6,
+            inner_w - 1.2,
+            pill_h - 1.2,
+            pill_h * 0.5 - 0.6,
         );
         match model.auth_phase {
-            AuthPhase::Error => cr.set_source_rgba(1.0, 0.34, 0.30, 0.85 * ui_alpha),
-            _ => cr.set_source_rgba(
-                1.0,
-                1.0,
-                1.0,
-                (0.12 + 0.14 * anim.auth_t.min(1.0)) * ui_alpha,
-            ),
+            AuthPhase::Error => cr.set_source_rgba(1.0, 0.34, 0.30, 0.90 * ui_alpha),
+            _ => {
+                let pr = cairo::LinearGradient::new(pill_x, pill_y, pill_x, pill_y + pill_h);
+                pr.add_color_stop_rgba(
+                    0.0,
+                    1.0,
+                    1.0,
+                    1.0,
+                    (0.36 + 0.14 * anim.auth_t.min(1.0)) * ui_alpha,
+                );
+                pr.add_color_stop_rgba(0.5, 1.0, 1.0, 1.0, 0.12 * ui_alpha);
+                pr.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.24 * ui_alpha);
+                let _ = cr.set_source(&pr);
+            }
         }
-        cr.set_line_width(1.0);
+        cr.set_line_width(1.1);
         let _ = cr.stroke();
 
         let cy = pill_y + pill_h * 0.5;

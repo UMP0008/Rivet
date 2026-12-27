@@ -68,7 +68,7 @@ Rectangle {
         }
     }
 
-    // 2. Floating Left Frosted-Glass Monolith (1:1 with Rivet Lock Screen)
+    // 2. Floating 3D Liquid-Glass Monolith (1:1 with Rivet Lock Screen)
     Item {
         id: glassContainer
         x: 24 + root.slideOffsetX
@@ -76,6 +76,24 @@ Rectangle {
         width: Math.min(364, Math.max(280, root.width - 48))
         height: Math.max(360, root.height - 48)
         opacity: root.enterOpacity
+
+        // Layered 3D floating shadows behind the crystal sheet
+        Rectangle {
+            x: -5
+            y: 16
+            width: parent.width + 10
+            height: parent.height + 4
+            radius: 32
+            color: "#22000000"
+        }
+        Rectangle {
+            x: -1
+            y: 7
+            width: parent.width + 2
+            height: parent.height + 1
+            radius: 29
+            color: "#30000000"
+        }
 
         // Rounded mask for real GPU backdrop blur
         Rectangle {
@@ -86,7 +104,7 @@ Rectangle {
             layer.enabled: true
         }
 
-        // Real frosted-glass blur of the exact wallpaper behind the sheet
+        // Real 3D liquid-glass refraction + GPU blur of the wallpaper behind the sheet
         Item {
             anchors.fill: parent
             layer.enabled: true
@@ -99,7 +117,13 @@ Rectangle {
                 id: blurSource
                 anchors.fill: parent
                 sourceItem: wallpaper
-                sourceRect: Qt.rect(glassContainer.x, glassContainer.y, glassContainer.width, glassContainer.height)
+                // Slight optical inset zoom (1.05x) for curved liquid-glass edge refraction
+                sourceRect: Qt.rect(
+                    glassContainer.x + glassContainer.width * 0.025,
+                    glassContainer.y + glassContainer.height * 0.015,
+                    glassContainer.width * 0.95,
+                    glassContainer.height * 0.97
+                )
                 visible: false
             }
 
@@ -108,36 +132,65 @@ Rectangle {
                 source: blurSource
                 blurEnabled: true
                 blur: 1.0
-                blurMax: 56
+                blurMax: 64
+                saturation: 0.28
+                brightness: 0.03
                 autoPaddingEnabled: false
             }
 
-            // Smoked dark glass tint
+            // Ultra-clear crystal dark gradient tint (lets rich wallpaper colors refract through)
             Rectangle {
                 anchors.fill: parent
-                color: "#80090a0d"
+                gradient: Gradient {
+                    GradientStop { position: 0.0; color: "#4a12141c" }
+                    GradientStop { position: 0.55; color: "#600a0c12" }
+                    GradientStop { position: 1.0; color: "#7207090e" }
+                }
             }
 
-            // Whisper-soft top glass specular sheen
+            // Diagonal 3D liquid specular sheen across upper curved glass face
             Rectangle {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: parent.top
-                height: parent.height * 0.45
+                height: parent.height * 0.48
                 gradient: Gradient {
-                    GradientStop { position: 0.0; color: "#12ffffff" }
+                    GradientStop { position: 0.0; color: "#30ffffff" }
+                    GradientStop { position: 0.30; color: "#10ffffff" }
                     GradientStop { position: 1.0; color: "#00ffffff" }
                 }
             }
+
+            // Bottom-right subtle internal caustic glow
+            Rectangle {
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                width: parent.width * 0.85
+                height: parent.height * 0.28
+                gradient: Gradient {
+                    GradientStop { position: 0.0; color: "#00ffffff" }
+                    GradientStop { position: 1.0; color: "#18ffffff" }
+                }
+            }
+
+            // Inner recessed thickness bevel (2px inside rim)
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: 2
+                radius: 26
+                color: "transparent"
+                border.width: 1
+                border.color: "#26ffffff"
+            }
         }
 
-        // Precision 1px frosted glass rim
+        // Outer 3D directional specular rim (crisp crystal edge)
         Rectangle {
             anchors.fill: parent
             radius: 28
             color: "transparent"
             border.width: 1
-            border.color: "#24ffffff"
+            border.color: "#52ffffff"
         }
 
         // Top: Quiet Date + Sculptural Calm Clock
@@ -242,19 +295,22 @@ Rectangle {
                 }
             }
 
-            // Tactile Frosted Password Capsule
+            // Sculpted 3D Liquid-Glass Password Capsule
             Rectangle {
                 id: passwordCapsule
                 width: parent.width
                 height: 44
                 radius: 22
-                color: passwordInput.activeFocus ? "#22ffffff" : "#17ffffff"
+                gradient: Gradient {
+                    GradientStop { position: 0.0; color: passwordInput.activeFocus ? "#30ffffff" : "#22ffffff" }
+                    GradientStop { position: 0.5; color: passwordInput.activeFocus ? "#1effffff" : "#15ffffff" }
+                    GradientStop { position: 1.0; color: passwordInput.activeFocus ? "#26ffffff" : "#1bffffff" }
+                }
                 border.width: 1
                 border.color: root.errorText.length > 0
-                    ? "#d9ff574f"
-                    : (passwordInput.activeFocus ? "#42ffffff" : "#22ffffff")
+                    ? "#e0ff574f"
+                    : (passwordInput.activeFocus ? "#66ffffff" : "#3cffffff")
 
-                Behavior on color { ColorAnimation { duration: 150 } }
                 Behavior on border.color { ColorAnimation { duration: 150 } }
 
                 SequentialAnimation {
