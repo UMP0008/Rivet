@@ -393,6 +393,14 @@ pub struct CollectedNotification {
     pub expires_at_ms: u64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IdleHubTab {
+    #[default]
+    Now,
+    Usage,
+    Alerts,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SudoPromptState {
     pub title: String,
@@ -419,8 +427,8 @@ pub struct IslandState {
     pub collected_notifications: Vec<CollectedNotification>,
     /// Persistent history of the last 25 notifications accessible from the expanded Idle Hub.
     pub notification_history: Vec<CollectedNotification>,
-    /// True when the expanded Idle Hub is showing the Notification History drawer.
-    pub history_view_open: bool,
+    /// Active tab in the expanded Calm Tabbed Idle Notch (`Now`, `Usage`, `Alerts`).
+    pub idle_tab: IdleHubTab,
     /// True when the user hovers the top-middle screen edge while idle to peek at
     /// activities, clock, workspace, battery, and notifications.
     pub peek_open: bool,
@@ -1280,7 +1288,7 @@ impl IslandState {
         self.collected_notifications.clear();
         self.timer = None;
         self.activities.clear();
-        self.history_view_open = false;
+        self.idle_tab = IdleHubTab::Now;
         self.peek_open = false;
         self.peek_expanded = false;
         self.pinned_expanded = false;
