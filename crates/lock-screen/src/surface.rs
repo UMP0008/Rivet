@@ -964,9 +964,9 @@ fn draw_lock_screen(
     let aod_raw = anim.aod_t.clamp(0.0, 1.0);
     let aod_ease = aod_raw * aod_raw * (3.0 - 2.0 * aod_raw);
     let ui_alpha = master_alpha * (1.0 - aod_ease * 1.35).clamp(0.0, 1.0);
-    let slide_x = (1.0 - open_ease) * -28.0
+    let glide_y = (1.0 - open_ease) * 18.0
         - if anim.unlocking {
-            anim.unlock_t * 28.0
+            anim.unlock_t * 22.0
         } else {
             0.0
         };
@@ -975,9 +975,9 @@ fn draw_lock_screen(
     let default_tr = (ar * 0.25 + 0.75).clamp(0.0, 1.0);
     let default_tg = (ag * 0.25 + 0.75).clamp(0.0, 1.0);
     let default_tb = (ab * 0.25 + 0.75).clamp(0.0, 1.0);
-    let (cr_r, cr_g, cr_b) = parse_hex_rgb(&cfg.clock_color, (0.98, 0.98, 1.0));
+    let (cr_r, cr_g, cr_b) = parse_hex_rgb(&cfg.clock_color, (1.0, 1.0, 1.0));
     let (tr, tg, tb) = parse_hex_rgb(&cfg.accent_color, (default_tr, default_tg, default_tb));
-    let (dr, dg, db) = parse_hex_rgb(&cfg.date_color, (0.92, 0.93, 0.96));
+    let (dr, dg, db) = parse_hex_rgb(&cfg.date_color, (1.0, 1.0, 1.0));
 
     let clock_family = if cfg.clock_font_family.trim().is_empty() {
         "Inter Display"
@@ -990,13 +990,35 @@ fn draw_lock_screen(
         cfg.font_family.trim()
     };
 
-    // 1. Crisp, untouched full-bleed wallpaper (78% of screen stays pure artwork!)
+    // 1. Pure, untouched full-bleed wallpaper (Apple macOS clarity)
     if let Some(bg) = cached_bg {
         let _ = cr.set_source_surface(bg, 0.0, 0.0);
         let _ = cr.paint();
     } else {
         cr.set_source_rgb(0.0, 0.0, 0.0);
         let _ = cr.paint();
+    }
+
+    // Whisper-light top & bottom edge breath only (keeps wallpaper completely vivid)
+    if ui_alpha > 0.01 {
+        let top_scrim = cairo::LinearGradient::new(0.0, 0.0, 0.0, h * 0.26);
+        top_scrim.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.24 * ui_alpha);
+        top_scrim.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.0);
+        let _ = cr.set_source(&top_scrim);
+        cr.rectangle(0.0, 0.0, w, h * 0.26);
+        let _ = cr.fill();
+
+        let bot_scrim = cairo::LinearGradient::new(0.0, h * 0.72, 0.0, h);
+        bot_scrim.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.0);
+        bot_scrim.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.36 * ui_alpha);
+        let _ = cr.set_source(&bot_scrim);
+        cr.rectangle(0.0, h * 0.72, w, h * 0.28);
+        let _ = cr.fill();
+    }
+
+    // 2. Quiet Top-Right macOS Menu-Bar Status (no boxes)
+    if ui_alpha > 0.01 {
+        draw_status_strip(cr, w - 24.0, 22.0, model, ui_family, ui_alpha);
     }
 
     let now_dt = glib::DateTime::now_local().ok();
@@ -1011,196 +1033,83 @@ fn draw_lock_screen(
         .map(|s| s.to_string())
         .unwrap_or_default();
 
-    // Floating Left Frosted-Glass Monolith geometry
-    let inset = 24.0;
-    let sheet_w = 364.0_f64.min((w - inset * 2.0).max(280.0));
-    let sheet_h = (h - inset * 2.0).max(320.0);
-    let sheet_x = inset + slide_x;
-    let sheet_y = inset;
-    let sheet_r = 28.0;
-    let pad_x = 30.0;
-    let inner_x = sheet_x + pad_x;
-    let inner_w = sheet_w - pad_x * 2.0;
+    let clock_pt = cfg.clock_size.clamp(72.0, 118.0).round();
+    let lock_date_y = (h * 0.095 + glide_y).round();
+    let lock_clock_y = lock_date_y + 28.0;
+    let clock_bottom_y = lock_clock_y + clock_pt * 1.48;
 
-    // 2. Floating 3D Liquid-Glass Monolith (Primary monitor only, fades cleanly into AOD)
+    // 3. Primary Monitor: Notifications, Optional Liquid-Glass Media, and Bottom-Center Apple Auth
     if is_primary && ui_alpha > 0.01 {
-        // Multi-layered 3D depth shadows (wide ambient lift + medium + tight contact)
-        for &(dy, spread, a) in &[(18.0, 10.0, 0.14), (10.0, 4.0, 0.18), (4.0, 1.0, 0.22)] {
-            cr.save().ok();
-            rounded_rect_path(
-                cr,
-                sheet_x - spread * 0.5,
-                sheet_y + dy,
-                sheet_w + spread,
-                sheet_h + spread * 0.4,
-                sheet_r + spread * 0.35,
-            );
-            cr.set_source_rgba(0.0, 0.0, 0.0, a * ui_alpha);
-            let _ = cr.fill();
-            cr.restore().ok();
-        }
-
-        // Real optical frosted-glass blur with subtle 1.05x curved-glass refraction zoom
-        cr.save().ok();
-        rounded_rect_path(cr, sheet_x, sheet_y, sheet_w, sheet_h, sheet_r);
-        cr.clip();
-        if let Some(blur) = cached_blur {
-            let cx = sheet_x + sheet_w * 0.5;
-            let cy = sheet_y + sheet_h * 0.5;
-            cr.save().ok();
-            cr.translate(cx, cy);
-            cr.scale(1.055, 1.035);
-            cr.translate(-cx, -cy);
-            let _ = cr.set_source_surface(blur, 0.0, 0.0);
-            cr.source().set_filter(cairo::Filter::Bilinear);
-            let _ = cr.paint_with_alpha(ui_alpha);
-            cr.restore().ok();
-        }
-
-        // Ultra-clear crystal dark tint (lets rich wallpaper colors refract through)
-        let body_tint =
-            cairo::LinearGradient::new(sheet_x, sheet_y, sheet_x + sheet_w, sheet_y + sheet_h);
-        body_tint.add_color_stop_rgba(0.0, 0.08, 0.09, 0.12, 0.30 * ui_alpha);
-        body_tint.add_color_stop_rgba(0.55, 0.04, 0.05, 0.07, 0.38 * ui_alpha);
-        body_tint.add_color_stop_rgba(1.0, 0.03, 0.04, 0.06, 0.44 * ui_alpha);
-        let _ = cr.set_source(&body_tint);
-        cr.rectangle(sheet_x, sheet_y, sheet_w, sheet_h);
-        let _ = cr.fill();
-
-        // Diagonal 3D liquid specular sheen across upper-left curved surface
-        let sheen = cairo::LinearGradient::new(
-            sheet_x,
-            sheet_y,
-            sheet_x + sheet_w * 0.85,
-            sheet_y + sheet_h * 0.42,
-        );
-        sheen.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.20 * ui_alpha);
-        sheen.add_color_stop_rgba(0.28, 1.0, 1.0, 1.0, 0.06 * ui_alpha);
-        sheen.add_color_stop_rgba(0.65, 1.0, 1.0, 1.0, 0.0);
-        let _ = cr.set_source(&sheen);
-        cr.rectangle(sheet_x, sheet_y, sheet_w, sheet_h * 0.55);
-        let _ = cr.fill();
-
-        // Bottom-right internal caustic light bounce (gives convex glass depth)
-        let caustic = cairo::RadialGradient::new(
-            sheet_x + sheet_w * 0.88,
-            sheet_y + sheet_h * 0.94,
-            10.0,
-            sheet_x + sheet_w * 0.88,
-            sheet_y + sheet_h * 0.94,
-            sheet_w * 0.78,
-        );
-        caustic.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.11 * ui_alpha);
-        caustic.add_color_stop_rgba(0.5, tr, tg, tb, 0.04 * ui_alpha);
-        caustic.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.0);
-        let _ = cr.set_source(&caustic);
-        cr.rectangle(sheet_x, sheet_y + sheet_h * 0.5, sheet_w, sheet_h * 0.5);
-        let _ = cr.fill();
-
-        // Inner recessed glass thickness highlight (2px inside rim)
-        rounded_rect_path(
-            cr,
-            sheet_x + 2.0,
-            sheet_y + 2.0,
-            sheet_w - 4.0,
-            sheet_h - 4.0,
-            sheet_r - 2.0,
-        );
-        let inner_bevel =
-            cairo::LinearGradient::new(sheet_x, sheet_y, sheet_x + sheet_w, sheet_y + sheet_h);
-        inner_bevel.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.22 * ui_alpha);
-        inner_bevel.add_color_stop_rgba(0.45, 1.0, 1.0, 1.0, 0.02 * ui_alpha);
-        inner_bevel.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.10 * ui_alpha);
-        let _ = cr.set_source(&inner_bevel);
-        cr.set_line_width(1.5);
-        let _ = cr.stroke();
-        cr.restore().ok();
-
-        // Outer 3D directional specular crystal rim (bright top-left catch + subtle bottom-right)
-        rounded_rect_path(
-            cr,
-            sheet_x + 0.6,
-            sheet_y + 0.6,
-            sheet_w - 1.2,
-            sheet_h - 1.2,
-            sheet_r - 0.6,
-        );
-        let rim =
-            cairo::LinearGradient::new(sheet_x, sheet_y, sheet_x + sheet_w, sheet_y + sheet_h);
-        rim.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.56 * ui_alpha);
-        rim.add_color_stop_rgba(0.32, 1.0, 1.0, 1.0, 0.16 * ui_alpha);
-        rim.add_color_stop_rgba(0.68, 1.0, 1.0, 1.0, 0.10 * ui_alpha);
-        rim.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.36 * ui_alpha);
-        let _ = cr.set_source(&rim);
-        cr.set_line_width(1.25);
-        let _ = cr.stroke();
-
-        // Quiet top-right status readout inside the glass sheet (battery / connectivity)
-        draw_status_strip(
-            cr,
-            sheet_x + sheet_w - pad_x,
-            sheet_y + 34.0,
-            model,
-            ui_family,
-            ui_alpha,
-        );
-
-        // Optional greeting + privacy-safe notification count below the clock area
-        let mut mid_y = sheet_y + 188.0;
-        if !cfg.greeting.trim().is_empty() {
-            let gf = format!("{ui_family} Regular 10.5");
-            draw_pango_text(
-                cr,
-                cfg.greeting.trim(),
-                inner_x,
-                mid_y,
-                inner_w,
-                &gf,
-                pango::Alignment::Left,
-                (1.0, 1.0, 1.0, 0.54 * ui_alpha),
-            );
-            mid_y += 28.0;
-        }
+        // Compact Liquid-Glass notification pill below clock (only if notifications exist)
+        let mut mid_y = clock_bottom_y + 10.0;
         if !model.notification_dots.is_empty() {
             let count = model.notification_dots.len();
-            let mut dx = inner_x + 4.0;
+            let pw = 148.0 + (count.min(4) as f64) * 10.0;
+            let ph = 28.0;
+            let px = ((w - pw) * 0.5).round();
+            draw_liquid_glass_pill(
+                cr,
+                px,
+                mid_y,
+                pw,
+                ph,
+                ph * 0.5,
+                cached_blur,
+                ui_alpha,
+                false,
+            );
+            let mut dx = px + 15.0;
             for &(nr, ng, nb) in model.notification_dots.iter().take(4) {
-                cr.set_source_rgba(nr, ng, nb, 0.90 * ui_alpha);
-                cr.arc(dx, mid_y + 7.5, 3.2, 0.0, std::f64::consts::TAU);
+                cr.set_source_rgba(nr, ng, nb, 0.96 * ui_alpha);
+                cr.arc(dx, mid_y + ph * 0.5, 3.5, 0.0, std::f64::consts::TAU);
                 let _ = cr.fill();
-                dx += 9.5;
+                dx += 10.0;
             }
             let label = if count == 1 {
-                "1 notification".to_string()
+                "1 Notification".to_string()
             } else {
-                format!("{count} notifications")
+                format!("{count} Notifications")
             };
-            let nf = format!("{ui_family} Medium 9.2");
+            let nf = format!("{ui_family} Medium 8.8");
             draw_pango_text(
                 cr,
                 &label,
-                dx + 5.0,
-                mid_y,
-                inner_w - (dx - inner_x) - 8.0,
+                dx + 4.0,
+                mid_y + 6.5,
+                pw - (dx - px) - 10.0,
                 &nf,
                 pango::Alignment::Left,
-                (1.0, 1.0, 1.0, 0.72 * ui_alpha),
+                (1.0, 1.0, 1.0, 0.92 * ui_alpha),
             );
-            mid_y += 32.0;
+            mid_y += ph + 16.0;
         }
 
-        // Media + Synced Lyrics neatly inside the glass sheet when music is playing
+        // Apple Liquid-Glass Media Card + Synced Lyrics (centered cleanly above bottom auth)
         if let Some(ref media) = model.media
             && cfg.show_media_player
             && model.has_active_media()
         {
-            let media_y = (mid_y + 24.0).min(sheet_y + sheet_h - 330.0);
+            let card_w = 388.0_f64.min(w - 48.0);
+            let card_h = 76.0;
+            let card_x = ((w - card_w) * 0.5).round();
+            let card_y = (mid_y + 14.0).min(h - 300.0);
+            draw_liquid_glass_pill(
+                cr,
+                card_x,
+                card_y,
+                card_w,
+                card_h,
+                22.0,
+                cached_blur,
+                ui_alpha,
+                false,
+            );
             draw_media_card(
                 cr,
-                inner_x,
-                media_y,
-                inner_w,
-                72.0,
+                card_x + 12.0,
+                card_y + 2.0,
+                card_w - 24.0,
+                card_h - 4.0,
                 media,
                 model,
                 art,
@@ -1211,170 +1120,214 @@ fn draw_lock_screen(
 
             let (prev_l, curr_l, next_l) = model.active_lyric_window();
             if cfg.show_lyrics && curr_l.is_some() {
-                let ly = media_y + 88.0;
-                let lyr_sub = format!("{ui_family} Regular 9.8");
-                let lyr_cur = format!("{ui_family} SemiBold 11.5");
+                let ly = card_y + card_h + 18.0;
+                let lyr_sub = format!("{ui_family} Medium 10.5");
+                let lyr_cur = format!("{ui_family} SemiBold 13");
                 if let Some(prev) = prev_l {
                     draw_pango_text(
                         cr,
                         prev,
-                        inner_x,
+                        w * 0.18,
                         ly,
-                        inner_w,
+                        w * 0.64,
                         &lyr_sub,
-                        pango::Alignment::Left,
-                        (1.0, 1.0, 1.0, 0.34 * ui_alpha),
+                        pango::Alignment::Center,
+                        (1.0, 1.0, 1.0, 0.42 * ui_alpha),
                     );
                 }
                 if let Some(curr) = curr_l {
                     draw_pango_text(
                         cr,
                         curr,
-                        inner_x,
-                        ly + 19.0,
-                        inner_w,
+                        w * 0.14,
+                        ly + 21.0,
+                        w * 0.72,
                         &lyr_cur,
-                        pango::Alignment::Left,
-                        (0.98, 0.98, 1.0, 0.92 * ui_alpha),
+                        pango::Alignment::Center,
+                        (1.0, 1.0, 1.0, 0.96 * ui_alpha),
                     );
                 }
                 if let Some(next) = next_l {
                     draw_pango_text(
                         cr,
                         next,
-                        inner_x,
-                        ly + 42.0,
-                        inner_w,
+                        w * 0.18,
+                        ly + 45.0,
+                        w * 0.64,
                         &lyr_sub,
-                        pango::Alignment::Left,
-                        (1.0, 1.0, 1.0, 0.34 * ui_alpha),
+                        pango::Alignment::Center,
+                        (1.0, 1.0, 1.0, 0.42 * ui_alpha),
                     );
                 }
             }
         }
 
-        // Bottom of frosted glass sheet: Avatar + Name + Tactile Frosted Password Capsule
-        let pill_h = 44.0;
-        let pill_y = sheet_y + sheet_h - 36.0 - pill_h;
+        // Bottom-Center Authentic macOS Auth Stack (Circular Avatar -> Name -> Compact Liquid-Glass Pill)
+        let bottom_y = h - 46.0 + glide_y * 0.5;
+        let pill_w = if !anim.dots.is_empty() || anim.auth_t > 0.3 {
+            218.0
+        } else {
+            196.0
+        };
+        let pill_h = 34.0;
         let shake_x = model.error_shake_offset_px(Instant::now());
-        let pill_x = inner_x + shake_x;
+        let pill_x = ((w - pill_w) * 0.5 + shake_x).round();
+        let pill_y = (bottom_y - pill_h - 18.0).round();
 
+        // Circular Avatar + Display Name centered directly above the pill
         if cfg.show_account_pill {
-            draw_account_pill(
+            let av_r = 22.0;
+            let acx = w * 0.5;
+            let acy = pill_y - 54.0;
+
+            // Subtle soft shadow behind avatar
+            cr.arc(acx, acy + 2.0, av_r, 0.0, std::f64::consts::TAU);
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.28 * ui_alpha);
+            let _ = cr.fill();
+
+            cr.save().ok();
+            cr.arc(acx, acy, av_r, 0.0, std::f64::consts::TAU);
+            cr.clip();
+            if let Some(pb) = avatar {
+                let pw = pb.width().max(1) as f64;
+                let ph = pb.height().max(1) as f64;
+                let scale = (av_r * 2.0 / pw).max(av_r * 2.0 / ph);
+                let dw = pw * scale;
+                let dh = ph * scale;
+                cr.translate(acx - dw * 0.5, acy - dh * 0.5);
+                cr.scale(scale, scale);
+                cr.set_source_pixbuf(pb, 0.0, 0.0);
+                let _ = cr.paint_with_alpha(ui_alpha);
+            } else {
+                cr.set_source_rgba(1.0, 1.0, 1.0, 0.22 * ui_alpha);
+                cr.rectangle(acx - av_r, acy - av_r, av_r * 2.0, av_r * 2.0);
+                let _ = cr.fill();
+                let initial: String = model
+                    .display_name
+                    .chars()
+                    .next()
+                    .map(|c| c.to_uppercase().to_string())
+                    .unwrap_or_else(|| "U".to_string());
+                draw_pango_text(
+                    cr,
+                    &initial,
+                    acx - av_r,
+                    acy - 11.0,
+                    av_r * 2.0,
+                    "Inter SemiBold 14",
+                    pango::Alignment::Center,
+                    (1.0, 1.0, 1.0, 0.96 * ui_alpha),
+                );
+            }
+            cr.restore().ok();
+
+            // Thin glass specular ring on avatar
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.36 * ui_alpha);
+            cr.set_line_width(1.0);
+            cr.arc(acx, acy, av_r + 0.5, 0.0, std::f64::consts::TAU);
+            let _ = cr.stroke();
+
+            // Display Name with soft drop shadow
+            let nf = format!("{ui_family} SemiBold 11.5");
+            draw_pango_text(
                 cr,
-                inner_x,
-                pill_y - 58.0,
-                inner_w,
-                44.0,
-                model,
-                avatar,
-                (tr, tg, tb),
-                ui_alpha,
+                &model.display_name,
+                w * 0.5 - 140.0,
+                pill_y - 25.0 + 1.0,
+                280.0,
+                &nf,
+                pango::Alignment::Center,
+                (0.0, 0.0, 0.0, 0.35 * ui_alpha),
+            );
+            draw_pango_text(
+                cr,
+                &model.display_name,
+                w * 0.5 - 140.0,
+                pill_y - 25.0,
+                280.0,
+                &nf,
+                pango::Alignment::Center,
+                (1.0, 1.0, 1.0, 0.96 * ui_alpha),
             );
         }
 
+        // Click hit targets for password pill & submit arrow
         hits.push((
             LockHit::UnlockPrompt,
             RectF {
-                x: pill_x,
-                y: pill_y,
-                w: inner_w,
-                h: pill_h,
+                x: pill_x - 8.0,
+                y: pill_y - 6.0,
+                w: pill_w + 16.0,
+                h: pill_h + 12.0,
             },
         ));
-        let btn_sz = 32.0;
-        let btn_x = pill_x + inner_w - btn_sz - 6.0;
+        let btn_sz = 24.0;
+        let btn_x = pill_x + pill_w - btn_sz - 5.0;
         let btn_y = pill_y + (pill_h - btn_sz) * 0.5;
         if !anim.dots.is_empty() && model.auth_phase != AuthPhase::Verifying {
             hits.push((
                 LockHit::SubmitPassword,
                 RectF {
-                    x: btn_x,
-                    y: btn_y,
-                    w: btn_sz,
-                    h: btn_sz,
+                    x: btn_x - 2.0,
+                    y: btn_y - 2.0,
+                    w: btn_sz + 4.0,
+                    h: btn_sz + 4.0,
                 },
             ));
         }
 
-        // Sculpted 3D liquid-glass password capsule (concave top highlight + specular rim)
-        cr.save().ok();
-        rounded_rect_path(cr, pill_x, pill_y, inner_w, pill_h, pill_h * 0.5);
-        let pill_fill = cairo::LinearGradient::new(pill_x, pill_y, pill_x, pill_y + pill_h);
-        let base_a = 0.11 + 0.04 * anim.auth_t.min(1.0);
-        pill_fill.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, (base_a + 0.06) * ui_alpha);
-        pill_fill.add_color_stop_rgba(0.45, 1.0, 1.0, 1.0, base_a * ui_alpha);
-        pill_fill.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, (base_a + 0.03) * ui_alpha);
-        let _ = cr.set_source(&pill_fill);
-        let _ = cr.fill();
-        cr.restore().ok();
-
-        rounded_rect_path(
+        // Apple Liquid-Glass Password Pill (real blurred wallpaper inside + specular rim)
+        draw_liquid_glass_pill(
             cr,
-            pill_x + 0.6,
-            pill_y + 0.6,
-            inner_w - 1.2,
-            pill_h - 1.2,
-            pill_h * 0.5 - 0.6,
+            pill_x,
+            pill_y,
+            pill_w,
+            pill_h,
+            pill_h * 0.5,
+            cached_blur,
+            ui_alpha,
+            model.auth_phase == AuthPhase::Error,
         );
-        match model.auth_phase {
-            AuthPhase::Error => cr.set_source_rgba(1.0, 0.34, 0.30, 0.90 * ui_alpha),
-            _ => {
-                let pr = cairo::LinearGradient::new(pill_x, pill_y, pill_x, pill_y + pill_h);
-                pr.add_color_stop_rgba(
-                    0.0,
-                    1.0,
-                    1.0,
-                    1.0,
-                    (0.36 + 0.14 * anim.auth_t.min(1.0)) * ui_alpha,
-                );
-                pr.add_color_stop_rgba(0.5, 1.0, 1.0, 1.0, 0.12 * ui_alpha);
-                pr.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.24 * ui_alpha);
-                let _ = cr.set_source(&pr);
-            }
-        }
-        cr.set_line_width(1.1);
-        let _ = cr.stroke();
 
         let cy = pill_y + pill_h * 0.5;
         if model.auth_phase == AuthPhase::Verifying {
-            let vf = format!("{ui_family} Medium 9.8");
+            let vf = format!("{ui_family} Medium 9.2");
             draw_pango_text(
                 cr,
                 "Unlocking…",
-                pill_x + 18.0,
-                cy - 8.0,
-                inner_w - 36.0,
+                pill_x,
+                cy - 7.5,
+                pill_w,
                 &vf,
-                pango::Alignment::Left,
-                (1.0, 1.0, 1.0, 0.72 * ui_alpha),
+                pango::Alignment::Center,
+                (1.0, 1.0, 1.0, 0.85 * ui_alpha),
             );
         } else if anim.dots.is_empty() {
-            let ph = format!("{ui_family} Regular 9.8");
+            let ph = format!("{ui_family} Medium 9.2");
             draw_pango_text(
                 cr,
-                "Enter password",
-                pill_x + 18.0,
-                cy - 8.0,
-                inner_w - 56.0,
+                "Enter Password",
+                pill_x + 14.0,
+                cy - 7.5,
+                pill_w - 28.0,
                 &ph,
                 pango::Alignment::Left,
-                (1.0, 1.0, 1.0, 0.44 * ui_alpha),
+                (1.0, 1.0, 1.0, 0.64 * ui_alpha),
             );
         } else {
-            let step = 12.0;
-            let max_dots = ((inner_w - 64.0) / step).floor().max(1.0) as usize;
+            let step = 10.5;
+            let max_dots = ((pill_w - 48.0) / step).floor().max(1.0) as usize;
             let start_idx = anim.dots.len().saturating_sub(max_dots);
             for (vis_i, dot) in anim.dots[start_idx..].iter().enumerate() {
                 let s = dot.scale.clamp(0.0, 1.15);
-                let a = s.clamp(0.0, 1.0) * 0.95 * ui_alpha;
-                let gx = pill_x + 20.0 + vis_i as f64 * step;
-                cr.arc(gx, cy, (3.4 * s).max(0.2), 0.0, std::f64::consts::TAU);
-                cr.set_source_rgba(0.98, 0.98, 1.0, a);
+                let a = s.clamp(0.0, 1.0) * 0.96 * ui_alpha;
+                let gx = pill_x + 16.0 + vis_i as f64 * step;
+                cr.arc(gx, cy, (3.0 * s).max(0.2), 0.0, std::f64::consts::TAU);
+                cr.set_source_rgba(1.0, 1.0, 1.0, a);
                 let _ = cr.fill();
             }
 
-            // Crisp white circular submit button inside the right edge of the capsule
+            // Crisp translucent circular arrow button inside right edge (macOS style)
             cr.arc(
                 btn_x + btn_sz * 0.5,
                 cy,
@@ -1382,37 +1335,54 @@ fn draw_lock_screen(
                 0.0,
                 std::f64::consts::TAU,
             );
-            cr.set_source_rgba(0.97, 0.97, 0.99, 0.94 * ui_alpha);
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.24 * ui_alpha);
             let _ = cr.fill();
-            let af = format!("{ui_family} Bold 11");
+            cr.arc(
+                btn_x + btn_sz * 0.5,
+                cy,
+                btn_sz * 0.5 - 0.5,
+                0.0,
+                std::f64::consts::TAU,
+            );
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.45 * ui_alpha);
+            cr.set_line_width(0.9);
+            let _ = cr.stroke();
+            let af = format!("{ui_family} Bold 9.5");
             draw_pango_text(
                 cr,
                 "→",
                 btn_x,
-                cy - 9.0,
+                cy - 7.8,
                 btn_sz,
                 &af,
                 pango::Alignment::Center,
-                (0.04, 0.04, 0.05, ui_alpha),
+                (1.0, 1.0, 1.0, 0.96 * ui_alpha),
             );
         }
 
-        if let Some(ref err) = model.error_message {
-            let ef = format!("{ui_family} Medium 8.8");
+        // Subtle caption or error below the pill
+        let caption = model.error_message.as_deref().unwrap_or("Enter Password");
+        if model.error_message.is_some() || !anim.dots.is_empty() {
+            let cf = format!("{ui_family} Medium 8.5");
+            let col = if model.error_message.is_some() {
+                (1.0, 0.46, 0.42, 0.96 * ui_alpha)
+            } else {
+                (1.0, 1.0, 1.0, 0.58 * ui_alpha)
+            };
             draw_pango_text(
                 cr,
-                err,
-                pill_x + 4.0,
-                pill_y + pill_h + 9.0,
-                inner_w - 8.0,
-                &ef,
-                pango::Alignment::Left,
-                (1.0, 0.44, 0.40, 0.95 * ui_alpha),
+                caption,
+                w * 0.5 - 150.0,
+                pill_y + pill_h + 10.0,
+                300.0,
+                &cf,
+                pango::Alignment::Center,
+                col,
             );
         }
     }
 
-    // 3. Pure-AMOLED Always-On Display (AOD) Blackout Veil + Continuous Morphing Clock
+    // 4. Pure-AMOLED Always-On Display (AOD) Blackout Veil + Continuous Morphing Apple Clock
     if aod_ease > 0.002 {
         cr.set_source_rgba(0.0, 0.0, 0.0, aod_ease);
         cr.rectangle(0.0, 0.0, w, h);
@@ -1429,48 +1399,68 @@ fn draw_lock_screen(
         let burn_x = (min_num * 0.5).sin() * 6.0;
         let burn_y = (min_num * 0.35).cos() * 6.0;
 
-        let lock_cx = inner_x;
-        let lock_cy = sheet_y + 30.0;
-        let clock_w = inner_w;
-        let aod_cx = w * 0.5 - clock_w * 0.5 + burn_x;
-        let aod_cy = h * 0.36 + burn_y;
-        let cur_x = lock_cx + (aod_cx - lock_cx) * aod_ease;
-        let cur_y = lock_cy + (aod_cy - lock_cy) * aod_ease;
-        let cur_scale = 1.0 + 0.14 * aod_ease;
-        let clock_a = (0.98 - 0.36 * aod_ease) * clock_vis;
-        let date_a = (0.58 - 0.18 * aod_ease) * clock_vis;
+        let aod_date_y = h * 0.34 + burn_y;
+        let cur_y = lock_date_y + (aod_date_y - lock_date_y) * aod_ease;
+        let cur_scale = 1.0 - 0.10 * aod_ease;
+        let shift_x = burn_x * aod_ease;
+        // Authentic Apple translucent liquid-glass clock opacity (softens gracefully into AOD)
+        let clock_a = (0.86 - 0.28 * aod_ease) * clock_vis;
+        let date_a = (0.88 - 0.38 * aod_ease) * clock_vis;
+        let shadow_a = 0.24 * (1.0 - aod_ease) * clock_vis;
 
-        let clock_font = format!("{clock_family} Light 62");
-        let date_font = format!("{ui_family} Medium 10.5");
+        let date_font = format!("{clock_family} SemiBold 15.5");
+        let clock_font = format!("{clock_family} Bold {clock_pt}");
 
         cr.save().ok();
-        cr.translate(cur_x + clock_w * 0.5 * aod_ease, cur_y);
+        cr.translate(w * 0.5 + shift_x, cur_y);
         cr.scale(cur_scale, cur_scale);
-        cr.translate(-clock_w * 0.5 * aod_ease, 0.0);
+        cr.translate(-w * 0.5, 0.0);
 
-        let align = if aod_ease > 0.5 {
-            pango::Alignment::Center
-        } else {
-            pango::Alignment::Left
-        };
+        // Date directly above clock (classic Apple macOS/iOS order)
+        if shadow_a > 0.01 {
+            draw_pango_text(
+                cr,
+                &date_full,
+                0.0,
+                1.5,
+                w,
+                &date_font,
+                pango::Alignment::Center,
+                (0.0, 0.0, 0.0, shadow_a),
+            );
+        }
         draw_pango_text(
             cr,
             &date_full,
             0.0,
             0.0,
-            clock_w,
+            w,
             &date_font,
-            align,
+            pango::Alignment::Center,
             (dr, dg, db, date_a),
         );
+
+        // Monumental translucent Apple clock numerals
+        if shadow_a > 0.01 {
+            draw_pango_text(
+                cr,
+                &time_str,
+                0.0,
+                30.0,
+                w,
+                &clock_font,
+                pango::Alignment::Center,
+                (0.0, 0.0, 0.0, shadow_a),
+            );
+        }
         draw_pango_text(
             cr,
             &time_str,
-            -2.0 * (1.0 - aod_ease),
-            20.0,
-            clock_w + 16.0,
+            0.0,
+            26.0,
+            w,
             &clock_font,
-            align,
+            pango::Alignment::Center,
             (cr_r, cr_g, cr_b, clock_a),
         );
 
@@ -1478,9 +1468,10 @@ fn draw_lock_screen(
             let dot_a = ((aod_ease - 0.25) / 0.75).clamp(0.0, 1.0) * clock_vis;
             let count = model.notification_dots.len().min(5);
             let dot_gap = 12.0;
-            let start_x = clock_w * 0.5 - (count as f64 - 1.0) * dot_gap * 0.5;
+            let start_x = w * 0.5 - (count as f64 - 1.0) * dot_gap * 0.5;
+            let dot_y = 26.0 + clock_pt * 1.48 + 14.0;
             for (i, &(r, g, b)) in model.notification_dots.iter().take(count).enumerate() {
-                cr.arc(start_x + i as f64 * dot_gap, 134.0, 3.4, 0.0, 2.0 * PI);
+                cr.arc(start_x + i as f64 * dot_gap, dot_y, 3.4, 0.0, 2.0 * PI);
                 cr.set_source_rgba(r, g, b, 0.72 * dot_a);
                 let _ = cr.fill();
             }
@@ -1512,75 +1503,66 @@ fn draw_lock_screen(
     }
 }
 
+/// Renders an authentic Apple Liquid-Glass pill/card with real blurred wallpaper refraction,
+/// luminous frosted sheen, and directional specular rim.
 #[allow(clippy::too_many_arguments)]
-fn draw_account_pill(
+fn draw_liquid_glass_pill(
     cr: &cairo::Context,
     x: f64,
     y: f64,
     w: f64,
     h: f64,
-    model: &LockScreenModel,
-    avatar: Option<&Pixbuf>,
-    accent: (f64, f64, f64),
+    r: f64,
+    cached_blur: Option<&cairo::ImageSurface>,
     alpha: f64,
+    is_error: bool,
 ) {
-    // Clean circular avatar + Display Name only (no user@host geek clutter).
-    let av_r = 20.0;
-    let acx = x + av_r;
-    let acy = y + h * 0.5;
+    // Soft ambient lift shadow
     cr.save().ok();
-    cr.arc(acx, acy, av_r, 0.0, std::f64::consts::TAU);
-    cr.clip();
-    if let Some(pb) = avatar {
-        let pw = pb.width().max(1) as f64;
-        let ph = pb.height().max(1) as f64;
-        let scale = (av_r * 2.0 / pw).max(av_r * 2.0 / ph);
-        let dw = pw * scale;
-        let dh = ph * scale;
-        cr.translate(acx - dw * 0.5, acy - dh * 0.5);
-        cr.scale(scale, scale);
-        cr.set_source_pixbuf(pb, 0.0, 0.0);
-        let _ = cr.paint_with_alpha(alpha);
-    } else {
-        cr.set_source_rgba(accent.0, accent.1, accent.2, 0.24 * alpha);
-        cr.rectangle(acx - av_r, acy - av_r, av_r * 2.0, av_r * 2.0);
-        let _ = cr.fill();
-        let initial: String = model
-            .display_name
-            .chars()
-            .next()
-            .map(|c| c.to_uppercase().to_string())
-            .unwrap_or_else(|| "U".to_string());
-        draw_pango_text(
-            cr,
-            &initial,
-            acx - av_r,
-            acy - 10.5,
-            av_r * 2.0,
-            "Inter SemiBold 13",
-            pango::Alignment::Center,
-            (0.98, 0.98, 1.0, 0.95 * alpha),
-        );
-    }
+    rounded_rect_path(cr, x, y + 4.0, w, h, r);
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.24 * alpha);
+    let _ = cr.fill();
     cr.restore().ok();
 
-    cr.set_source_rgba(1.0, 1.0, 1.0, 0.18 * alpha);
-    cr.set_line_width(1.0);
-    cr.arc(acx, acy, av_r + 0.5, 0.0, std::f64::consts::TAU);
-    let _ = cr.stroke();
+    // Real frosted backdrop blur with subtle optical refraction inside the pill
+    cr.save().ok();
+    rounded_rect_path(cr, x, y, w, h, r);
+    cr.clip();
+    if let Some(blur) = cached_blur {
+        let cx = x + w * 0.5;
+        let cy = y + h * 0.5;
+        cr.save().ok();
+        cr.translate(cx, cy);
+        cr.scale(1.06, 1.06);
+        cr.translate(-cx, -cy);
+        let _ = cr.set_source_surface(blur, 0.0, 0.0);
+        cr.source().set_filter(cairo::Filter::Bilinear);
+        let _ = cr.paint_with_alpha(alpha);
+        cr.restore().ok();
+    }
+    // Luminous Apple liquid-glass milk/crystal veil
+    let fill = cairo::LinearGradient::new(x, y, x, y + h);
+    fill.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.24 * alpha);
+    fill.add_color_stop_rgba(0.5, 0.92, 0.94, 0.98, 0.14 * alpha);
+    fill.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.18 * alpha);
+    let _ = cr.set_source(&fill);
+    cr.rectangle(x, y, w, h);
+    let _ = cr.fill();
+    cr.restore().ok();
 
-    let tx = x + av_r * 2.0 + 14.0;
-    let tw = (w - av_r * 2.0 - 14.0).max(80.0);
-    draw_pango_text(
-        cr,
-        &model.display_name,
-        tx,
-        acy - 10.0,
-        tw,
-        "Inter SemiBold 13.5",
-        pango::Alignment::Left,
-        (0.98, 0.98, 1.0, 0.96 * alpha),
-    );
+    // Directional top-to-bottom specular crystal rim
+    rounded_rect_path(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, (r - 0.5).max(1.0));
+    if is_error {
+        cr.set_source_rgba(1.0, 0.34, 0.30, 0.90 * alpha);
+    } else {
+        let rim = cairo::LinearGradient::new(x, y, x, y + h);
+        rim.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.54 * alpha);
+        rim.add_color_stop_rgba(0.5, 1.0, 1.0, 1.0, 0.16 * alpha);
+        rim.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.34 * alpha);
+        let _ = cr.set_source(&rim);
+    }
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
 }
 
 fn load_rivet_logo_pixbuf(size: i32) -> Option<Pixbuf> {
