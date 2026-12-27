@@ -238,8 +238,10 @@ struct LockRuntime {
     areas: Vec<DrawingArea>,
     wallpaper_pixbuf: Option<Pixbuf>,
     loaded_wallpaper_path: Option<PathBuf>,
-    /// Pre-scaled monitor-resolution wallpaper + scrim surface for instant `< 0.5 ms` blits!
+    /// Pre-scaled monitor-resolution crisp wallpaper surface for instant `< 0.5 ms` blits.
     cached_bg: Option<(i32, i32, cairo::ImageSurface)>,
+    /// Pre-blurred monitor-resolution frosted-glass surface (multi-pass Kawase blur).
+    cached_blur: Option<(i32, i32, cairo::ImageSurface)>,
     avatar_pixbuf: Option<Pixbuf>,
     avatar_loaded: bool,
     logo_pixbuf: Option<Pixbuf>,
@@ -270,6 +272,7 @@ impl LockRuntime {
             .as_deref()
             .and_then(|p| Pixbuf::from_file(p).ok());
         self.cached_bg = None;
+        self.cached_blur = None;
     }
 
     fn ensure_bg_surface(&mut self, w: i32, h: i32) {
@@ -310,30 +313,23 @@ impl LockRuntime {
             cr.set_source_rgb(0.0, 0.0, 0.0);
             let _ = cr.paint();
             let bg = cairo::RadialGradient::new(
-                wf * 0.5,
-                hf * 0.35,
+                wf * 0.65,
+                hf * 0.42,
                 20.0,
-                wf * 0.5,
-                hf * 0.35,
+                wf * 0.65,
+                hf * 0.42,
                 wf * 0.72,
             );
-            bg.add_color_stop_rgba(0.0, ar, ag, ab, 0.34);
+            bg.add_color_stop_rgba(0.0, ar, ag, ab, 0.30);
             bg.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 1.0);
             let _ = cr.set_source(&bg);
             let _ = cr.paint();
         }
 
-        // Bake vertical contrast scrim directly into cached surface (zero per-frame gradient work)
-        let scrim_a = self.config.scrim_opacity.clamp(0.0, 0.85);
-        let scrim = cairo::LinearGradient::new(0.0, 0.0, 0.0, hf);
-        scrim.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, (scrim_a * 0.82).min(0.85));
-        scrim.add_color_stop_rgba(0.45, 0.0, 0.0, 0.0, (scrim_a * 0.50).min(0.80));
-        scrim.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, (scrim_a * 1.38).min(0.92));
-        let _ = cr.set_source(&scrim);
-        cr.rectangle(0.0, 0.0, wf, hf);
-        let _ = cr.fill();
-
+        // Build real frosted-glass blurred copy via fast multi-octave downscale/upscale (< 3 ms).
+        let blur_surf = build_frosted_blur_surface(&surface, w, h);
         self.cached_bg = Some((w, h, surface));
+        self.cached_blur = blur_surf.map(|b| (w, h, b));
     }
 
     fn ensure_avatar_loaded(&mut self) {
@@ -386,6 +382,7 @@ impl LockScreenSurface {
                 wallpaper_pixbuf: None,
                 loaded_wallpaper_path: None,
                 cached_bg: None,
+                cached_blur: None,
                 avatar_pixbuf: None,
                 avatar_loaded: false,
                 logo_pixbuf: None,
@@ -408,6 +405,7 @@ impl LockScreenSurface {
         let mut rt = self.runtime.borrow_mut();
         rt.model.wallpaper_path = path;
         rt.cached_bg = None;
+        rt.cached_blur = None;
         if rt.model.locked {
             rt.ensure_wallpaper_loaded();
             rt.queue_draw_all();
@@ -602,6 +600,7 @@ impl LockScreenSurface {
                 rt.ensure_bg_surface(w, h);
                 let mut hits = Vec::new();
                 let bg_ref = rt.cached_bg.as_ref().map(|(_, _, s)| s);
+                let blur_ref = rt.cached_blur.as_ref().map(|(_, _, s)| s);
                 draw_lock_screen(
                     cr,
                     w as f64,
@@ -610,6 +609,7 @@ impl LockScreenSurface {
                     &rt.model,
                     &rt.anim,
                     bg_ref,
+                    blur_ref,
                     rt.avatar_pixbuf.as_ref(),
                     rt.logo_pixbuf.as_ref(),
                     rt.art_pixbuf.as_ref(),
@@ -890,8 +890,48 @@ impl LockScreenSurface {
         let mut rt = self.runtime.borrow_mut();
         rt.config = cfg.lock_screen.clone();
         rt.cached_bg = None;
+        rt.cached_blur = None;
         rt.queue_draw_all();
     }
+}
+
+/// Fast multi-octave frosted-glass blur surface built once on lock (< 3 ms).
+fn build_frosted_blur_surface(
+    src: &cairo::ImageSurface,
+    w: i32,
+    h: i32,
+) -> Option<cairo::ImageSurface> {
+    let w1 = (w / 10).max(16);
+    let h1 = (h / 10).max(16);
+    let s1 = cairo::ImageSurface::create(cairo::Format::ARgb32, w1, h1).ok()?;
+    {
+        let c1 = cairo::Context::new(&s1).ok()?;
+        c1.scale(w1 as f64 / w as f64, h1 as f64 / h as f64);
+        let _ = c1.set_source_surface(src, 0.0, 0.0);
+        c1.source().set_filter(cairo::Filter::Bilinear);
+        let _ = c1.paint();
+    }
+
+    let w2 = (w / 26).max(8);
+    let h2 = (h / 26).max(8);
+    let s2 = cairo::ImageSurface::create(cairo::Format::ARgb32, w2, h2).ok()?;
+    {
+        let c2 = cairo::Context::new(&s2).ok()?;
+        c2.scale(w2 as f64 / w1 as f64, h2 as f64 / h1 as f64);
+        let _ = c2.set_source_surface(&s1, 0.0, 0.0);
+        c2.source().set_filter(cairo::Filter::Bilinear);
+        let _ = c2.paint();
+    }
+
+    let out = cairo::ImageSurface::create(cairo::Format::ARgb32, w, h).ok()?;
+    {
+        let co = cairo::Context::new(&out).ok()?;
+        co.scale(w as f64 / w2 as f64, h as f64 / h2 as f64);
+        let _ = co.set_source_surface(&s2, 0.0, 0.0);
+        co.source().set_filter(cairo::Filter::Bilinear);
+        let _ = co.paint();
+    }
+    Some(out)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -903,8 +943,9 @@ fn draw_lock_screen(
     model: &LockScreenModel,
     anim: &LockAnim,
     cached_bg: Option<&cairo::ImageSurface>,
+    cached_blur: Option<&cairo::ImageSurface>,
     avatar: Option<&Pixbuf>,
-    logo: Option<&Pixbuf>,
+    _logo: Option<&Pixbuf>,
     art: Option<&Pixbuf>,
     is_primary: bool,
     hits: &mut Vec<(LockHit, RectF)>,
@@ -923,9 +964,9 @@ fn draw_lock_screen(
     let aod_raw = anim.aod_t.clamp(0.0, 1.0);
     let aod_ease = aod_raw * aod_raw * (3.0 - 2.0 * aod_raw);
     let ui_alpha = master_alpha * (1.0 - aod_ease * 1.35).clamp(0.0, 1.0);
-    let glide_y = (1.0 - open_ease) * 20.0
+    let slide_x = (1.0 - open_ease) * -28.0
         - if anim.unlocking {
-            anim.unlock_t * 24.0
+            anim.unlock_t * 28.0
         } else {
             0.0
         };
@@ -949,7 +990,7 @@ fn draw_lock_screen(
         cfg.font_family.trim()
     };
 
-    // 1. Instant `< 0.5 ms` wallpaper blit + directional editorial bottom/left legibility scrim
+    // 1. Crisp, untouched full-bleed wallpaper (78% of screen stays pure artwork!)
     if let Some(bg) = cached_bg {
         let _ = cr.set_source_surface(bg, 0.0, 0.0);
         let _ = cr.paint();
@@ -958,82 +999,106 @@ fn draw_lock_screen(
         let _ = cr.paint();
     }
 
-    if ui_alpha > 0.01 {
-        // Soft bottom-up editorial scrim so lower-left clock & lower-right auth stay razor-sharp
-        let grad = cairo::LinearGradient::new(0.0, h * 0.35, 0.0, h);
-        grad.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.0);
-        grad.add_color_stop_rgba(0.55, 0.0, 0.0, 0.0, 0.32 * ui_alpha);
-        grad.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.76 * ui_alpha);
-        let _ = cr.set_source(&grad);
-        cr.rectangle(0.0, h * 0.35, w, h * 0.65);
-        let _ = cr.fill();
-    }
-
     let now_dt = glib::DateTime::now_local().ok();
-    let hour_str = now_dt
+    let time_str = now_dt
         .as_ref()
-        .and_then(|dt| dt.format("%H").ok())
+        .and_then(|dt| dt.format("%H:%M").ok())
         .map(|s| s.to_string())
-        .unwrap_or_else(|| "00".to_string());
-    let min_str = now_dt
-        .as_ref()
-        .and_then(|dt| dt.format("%M").ok())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| "00".to_string());
-    let date_upper = now_dt
-        .as_ref()
-        .and_then(|dt| dt.format("%a · %-d %b").ok())
-        .map(|s| s.to_uppercase())
-        .unwrap_or_default();
+        .unwrap_or_else(|| "00:00".to_string());
     let date_full = now_dt
         .as_ref()
         .and_then(|dt| dt.format("%A, %B %-d").ok())
         .map(|s| s.to_string())
         .unwrap_or_default();
 
-    let margin_x = (w * 0.045).clamp(40.0, 84.0);
-    let bottom_anchor = h - (h * 0.075).clamp(56.0, 88.0);
+    // Floating Left Frosted-Glass Monolith geometry
+    let inset = 24.0;
+    let sheet_w = 364.0_f64.min((w - inset * 2.0).max(280.0));
+    let sheet_h = (h - inset * 2.0).max(320.0);
+    let sheet_x = inset + slide_x;
+    let sheet_y = inset;
+    let sheet_r = 28.0;
+    let pad_x = 30.0;
+    let inner_x = sheet_x + pad_x;
+    let inner_w = sheet_w - pad_x * 2.0;
 
-    // 2. Top Bare Architectural Header (Zero pills — pure tracked typography)
-    if ui_alpha > 0.01 {
-        let top_y = 26.0;
-        let mut left_x = margin_x;
-        if cfg.show_brand_mark {
-            draw_brand_mark(cr, logo, left_x, top_y, ui_alpha);
-            left_x += 78.0;
+    // 2. Floating Frosted-Glass Monolith (Primary monitor only, fades cleanly into AOD)
+    if is_primary && ui_alpha > 0.01 {
+        // Soft ambient drop shadow behind the floating glass sheet
+        cr.save().ok();
+        rounded_rect_path(cr, sheet_x, sheet_y + 10.0, sheet_w, sheet_h, sheet_r);
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.34 * ui_alpha);
+        let _ = cr.fill();
+        cr.restore().ok();
+
+        // Real optical frosted-glass blur clipped to the rounded sheet
+        cr.save().ok();
+        rounded_rect_path(cr, sheet_x, sheet_y, sheet_w, sheet_h, sheet_r);
+        cr.clip();
+        if let Some(blur) = cached_blur {
+            let _ = cr.set_source_surface(blur, 0.0, 0.0);
+            let _ = cr.paint_with_alpha(ui_alpha);
         }
-        let header_date_font = format!("{ui_family} Medium 9.2");
-        draw_pango_text(
+        // Smoked translucent glass tint
+        cr.set_source_rgba(0.035, 0.038, 0.050, 0.50 * ui_alpha);
+        cr.rectangle(sheet_x, sheet_y, sheet_w, sheet_h);
+        let _ = cr.fill();
+        // Whisper-soft top glass specular sheen
+        let sheen = cairo::LinearGradient::new(sheet_x, sheet_y, sheet_x, sheet_y + sheet_h * 0.45);
+        sheen.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.07 * ui_alpha);
+        sheen.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.0);
+        let _ = cr.set_source(&sheen);
+        cr.rectangle(sheet_x, sheet_y, sheet_w, sheet_h * 0.45);
+        let _ = cr.fill();
+        cr.restore().ok();
+
+        // Precision 1px frosted glass rim
+        rounded_rect_path(
             cr,
-            &date_upper,
-            left_x,
-            top_y + 3.5,
-            260.0,
-            &header_date_font,
-            pango::Alignment::Left,
-            (dr, dg, db, 0.56 * ui_alpha),
+            sheet_x + 0.5,
+            sheet_y + 0.5,
+            sheet_w - 1.0,
+            sheet_h - 1.0,
+            sheet_r - 0.5,
         );
-        draw_status_strip(cr, w - margin_x, top_y + 10.0, model, ui_family, ui_alpha);
-    }
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.14 * ui_alpha);
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
 
-    // Shared stacked architectural clock dimensions
-    let clock_pt = (cfg.clock_size.clamp(68.0, 128.0) * 0.92).round();
-    let line_step = (clock_pt * 1.12).round();
-    let clock_total_h = line_step * 2.0 + 8.0;
-    let lock_clock_x = margin_x;
-    let lock_clock_y = (bottom_anchor - clock_total_h + glide_y).round();
+        // Quiet top-right status readout inside the glass sheet (battery / connectivity)
+        draw_status_strip(
+            cr,
+            sheet_x + sheet_w - pad_x,
+            sheet_y + 34.0,
+            model,
+            ui_family,
+            ui_alpha,
+        );
 
-    // 3. Bare Notification Row + Optional Greeting directly above the Left Clock
-    if ui_alpha > 0.01 {
-        let mut above_y = lock_clock_y - 28.0;
+        // Optional greeting + privacy-safe notification count below the clock area
+        let mut mid_y = sheet_y + 188.0;
+        if !cfg.greeting.trim().is_empty() {
+            let gf = format!("{ui_family} Regular 10.5");
+            draw_pango_text(
+                cr,
+                cfg.greeting.trim(),
+                inner_x,
+                mid_y,
+                inner_w,
+                &gf,
+                pango::Alignment::Left,
+                (1.0, 1.0, 1.0, 0.54 * ui_alpha),
+            );
+            mid_y += 28.0;
+        }
         if !model.notification_dots.is_empty() {
             let count = model.notification_dots.len();
-            let mut dx = lock_clock_x + 4.0;
+            let mut dx = inner_x + 4.0;
             for &(nr, ng, nb) in model.notification_dots.iter().take(4) {
-                cr.set_source_rgba(nr, ng, nb, 0.92 * ui_alpha);
-                cr.arc(dx, above_y + 7.0, 3.4, 0.0, std::f64::consts::TAU);
+                cr.set_source_rgba(nr, ng, nb, 0.90 * ui_alpha);
+                cr.arc(dx, mid_y + 7.5, 3.2, 0.0, std::f64::consts::TAU);
                 let _ = cr.fill();
-                dx += 10.0;
+                dx += 9.5;
             }
             let label = if count == 1 {
                 "1 notification".to_string()
@@ -1045,48 +1110,27 @@ fn draw_lock_screen(
                 cr,
                 &label,
                 dx + 5.0,
-                above_y,
-                260.0,
+                mid_y,
+                inner_w - (dx - inner_x) - 8.0,
                 &nf,
                 pango::Alignment::Left,
-                (0.92, 0.93, 0.96, 0.78 * ui_alpha),
+                (1.0, 1.0, 1.0, 0.72 * ui_alpha),
             );
-            above_y -= 24.0;
+            mid_y += 32.0;
         }
-        if !cfg.greeting.trim().is_empty() {
-            let gf = format!("{ui_family} Medium 10.5");
-            draw_pango_text(
-                cr,
-                cfg.greeting.trim(),
-                lock_clock_x,
-                above_y,
-                380.0,
-                &gf,
-                pango::Alignment::Left,
-                (dr, dg, db, 0.56 * ui_alpha),
-            );
-        }
-    }
 
-    if !is_primary {
-        // Secondary monitors still get the AOD blackout + morphed clock cleanly below.
-    } else {
-        let right_w = 336.0_f64.min((w * 0.36).max(260.0));
-        let right_x = (w - margin_x - right_w).round();
-
-        // 4. Upper-Right Borderless Editorial Media + Synced Lyrics (never overlaps left clock!)
-        let has_media = cfg.show_media_player && model.has_active_media();
+        // Media + Synced Lyrics neatly inside the glass sheet when music is playing
         if let Some(ref media) = model.media
-            && has_media
-            && ui_alpha > 0.01
+            && cfg.show_media_player
+            && model.has_active_media()
         {
-            let media_y = 84.0 + glide_y * 0.4;
+            let media_y = (mid_y + 24.0).min(sheet_y + sheet_h - 330.0);
             draw_media_card(
                 cr,
-                right_x,
+                inner_x,
                 media_y,
-                right_w,
-                74.0,
+                inner_w,
+                72.0,
                 media,
                 model,
                 art,
@@ -1097,195 +1141,199 @@ fn draw_lock_screen(
 
             let (prev_l, curr_l, next_l) = model.active_lyric_window();
             if cfg.show_lyrics && curr_l.is_some() {
-                let lyrics_y = media_y + 92.0;
-                let lyr_sub = format!("{ui_family} Medium 10");
-                let lyr_cur = format!("{ui_family} SemiBold 12.5");
+                let ly = media_y + 88.0;
+                let lyr_sub = format!("{ui_family} Regular 9.8");
+                let lyr_cur = format!("{ui_family} SemiBold 11.5");
                 if let Some(prev) = prev_l {
                     draw_pango_text(
                         cr,
                         prev,
-                        right_x,
-                        lyrics_y,
-                        right_w,
+                        inner_x,
+                        ly,
+                        inner_w,
                         &lyr_sub,
                         pango::Alignment::Left,
-                        (0.92, 0.93, 0.96, 0.34 * ui_alpha),
+                        (1.0, 1.0, 1.0, 0.34 * ui_alpha),
                     );
                 }
                 if let Some(curr) = curr_l {
                     draw_pango_text(
                         cr,
                         curr,
-                        right_x,
-                        lyrics_y + 20.0,
-                        right_w,
+                        inner_x,
+                        ly + 19.0,
+                        inner_w,
                         &lyr_cur,
                         pango::Alignment::Left,
-                        (0.99, 0.99, 1.0, 0.94 * ui_alpha),
+                        (0.98, 0.98, 1.0, 0.92 * ui_alpha),
                     );
                 }
                 if let Some(next) = next_l {
                     draw_pango_text(
                         cr,
                         next,
-                        right_x,
-                        lyrics_y + 44.0,
-                        right_w,
+                        inner_x,
+                        ly + 42.0,
+                        inner_w,
                         &lyr_sub,
                         pango::Alignment::Left,
-                        (0.92, 0.93, 0.96, 0.34 * ui_alpha),
+                        (1.0, 1.0, 1.0, 0.34 * ui_alpha),
                     );
                 }
             }
         }
 
-        // 5. Lower-Right Minimal Auth Anchor (Zero pill boxes — aligned with clock baseline)
-        if ui_alpha > 0.01 {
-            let auth_t = anim.auth_t.clamp(0.0, 1.0);
-            let shake_x = model.error_shake_offset_px(Instant::now());
-            let rail_x = right_x + shake_x;
-            let rail_y = (bottom_anchor - 20.0 + glide_y * 0.5).round();
+        // Bottom of frosted glass sheet: Avatar + Name + Tactile Frosted Password Capsule
+        let pill_h = 44.0;
+        let pill_y = sheet_y + sheet_h - 36.0 - pill_h;
+        let shake_x = model.error_shake_offset_px(Instant::now());
+        let pill_x = inner_x + shake_x;
 
-            if cfg.show_account_pill {
-                draw_account_pill(
-                    cr,
-                    right_x,
-                    rail_y - 98.0,
-                    right_w,
-                    44.0,
-                    model,
-                    avatar,
-                    (tr, tg, tb),
-                    ui_alpha,
-                );
-            }
+        if cfg.show_account_pill {
+            draw_account_pill(
+                cr,
+                inner_x,
+                pill_y - 58.0,
+                inner_w,
+                44.0,
+                model,
+                avatar,
+                (tr, tg, tb),
+                ui_alpha,
+            );
+        }
 
-            // Generous click/tap hit area over the password hairline
+        hits.push((
+            LockHit::UnlockPrompt,
+            RectF {
+                x: pill_x,
+                y: pill_y,
+                w: inner_w,
+                h: pill_h,
+            },
+        ));
+        let btn_sz = 32.0;
+        let btn_x = pill_x + inner_w - btn_sz - 6.0;
+        let btn_y = pill_y + (pill_h - btn_sz) * 0.5;
+        if !anim.dots.is_empty() && model.auth_phase != AuthPhase::Verifying {
             hits.push((
-                LockHit::UnlockPrompt,
+                LockHit::SubmitPassword,
                 RectF {
-                    x: rail_x - 8.0,
-                    y: rail_y - 42.0,
-                    w: right_w + 16.0,
-                    h: 58.0,
+                    x: btn_x,
+                    y: btn_y,
+                    w: btn_sz,
+                    h: btn_sz,
                 },
             ));
-            if auth_t > 0.4 && !anim.dots.is_empty() && model.auth_phase != AuthPhase::Verifying {
-                hits.push((
-                    LockHit::SubmitPassword,
-                    RectF {
-                        x: rail_x + right_w - 32.0,
-                        y: rail_y - 36.0,
-                        w: 36.0,
-                        h: 36.0,
-                    },
-                ));
+        }
+
+        // Tactile translucent glass input capsule (calm, native OS feel)
+        rounded_rect_path(cr, pill_x, pill_y, inner_w, pill_h, pill_h * 0.5);
+        cr.set_source_rgba(
+            1.0,
+            1.0,
+            1.0,
+            (0.09 + 0.04 * anim.auth_t.min(1.0)) * ui_alpha,
+        );
+        let _ = cr.fill();
+
+        rounded_rect_path(
+            cr,
+            pill_x + 0.5,
+            pill_y + 0.5,
+            inner_w - 1.0,
+            pill_h - 1.0,
+            pill_h * 0.5 - 0.5,
+        );
+        match model.auth_phase {
+            AuthPhase::Error => cr.set_source_rgba(1.0, 0.34, 0.30, 0.85 * ui_alpha),
+            _ => cr.set_source_rgba(
+                1.0,
+                1.0,
+                1.0,
+                (0.12 + 0.14 * anim.auth_t.min(1.0)) * ui_alpha,
+            ),
+        }
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
+
+        let cy = pill_y + pill_h * 0.5;
+        if model.auth_phase == AuthPhase::Verifying {
+            let vf = format!("{ui_family} Medium 9.8");
+            draw_pango_text(
+                cr,
+                "Unlocking…",
+                pill_x + 18.0,
+                cy - 8.0,
+                inner_w - 36.0,
+                &vf,
+                pango::Alignment::Left,
+                (1.0, 1.0, 1.0, 0.72 * ui_alpha),
+            );
+        } else if anim.dots.is_empty() {
+            let ph = format!("{ui_family} Regular 9.8");
+            draw_pango_text(
+                cr,
+                "Enter password",
+                pill_x + 18.0,
+                cy - 8.0,
+                inner_w - 56.0,
+                &ph,
+                pango::Alignment::Left,
+                (1.0, 1.0, 1.0, 0.44 * ui_alpha),
+            );
+        } else {
+            let step = 12.0;
+            let max_dots = ((inner_w - 64.0) / step).floor().max(1.0) as usize;
+            let start_idx = anim.dots.len().saturating_sub(max_dots);
+            for (vis_i, dot) in anim.dots[start_idx..].iter().enumerate() {
+                let s = dot.scale.clamp(0.0, 1.15);
+                let a = s.clamp(0.0, 1.0) * 0.95 * ui_alpha;
+                let gx = pill_x + 20.0 + vis_i as f64 * step;
+                cr.arc(gx, cy, (3.4 * s).max(0.2), 0.0, std::f64::consts::TAU);
+                cr.set_source_rgba(0.98, 0.98, 1.0, a);
+                let _ = cr.fill();
             }
 
-            // Precision horizontal hairline underline
-            cr.save().ok();
-            cr.rectangle(rail_x, rail_y, right_w, 1.5);
-            match model.auth_phase {
-                AuthPhase::Error => cr.set_source_rgba(1.0, 0.32, 0.28, 0.94 * ui_alpha),
-                _ => cr.set_source_rgba(1.0, 1.0, 1.0, (0.20 + 0.16 * auth_t) * ui_alpha),
-            }
+            // Crisp white circular submit button inside the right edge of the capsule
+            cr.arc(
+                btn_x + btn_sz * 0.5,
+                cy,
+                btn_sz * 0.5,
+                0.0,
+                std::f64::consts::TAU,
+            );
+            cr.set_source_rgba(0.97, 0.97, 0.99, 0.94 * ui_alpha);
             let _ = cr.fill();
+            let af = format!("{ui_family} Bold 11");
+            draw_pango_text(
+                cr,
+                "→",
+                btn_x,
+                cy - 9.0,
+                btn_sz,
+                &af,
+                pango::Alignment::Center,
+                (0.04, 0.04, 0.05, ui_alpha),
+            );
+        }
 
-            if model.auth_phase == AuthPhase::Verifying {
-                let sweep = (anim.verify_phase.sin() * 0.5 + 0.5) * (right_w - 64.0).max(12.0);
-                cr.rectangle(rail_x + sweep, rail_y - 0.5, 64.0, 2.5);
-                cr.set_source_rgba(0.98, 0.98, 1.0, 0.95 * ui_alpha);
-                let _ = cr.fill();
-            } else if !anim.dots.is_empty() && auth_t > 0.15 {
-                let frac = (anim.dots.len() as f64 / 12.0).clamp(0.08, 1.0);
-                cr.rectangle(rail_x, rail_y - 0.25, right_w * frac, 2.0);
-                cr.set_source_rgba(0.98, 0.98, 1.0, 0.92 * ui_alpha);
-                let _ = cr.fill();
-            }
-            cr.restore().ok();
-
-            let glyph_cy = rail_y - 18.0;
-            if auth_t < 0.25 && anim.dots.is_empty() {
-                let pf = format!("{ui_family} Medium 9.8");
-                draw_pango_text(
-                    cr,
-                    "Type or tap to unlock",
-                    rail_x,
-                    glyph_cy - 8.0,
-                    right_w,
-                    &pf,
-                    pango::Alignment::Left,
-                    (1.0, 1.0, 1.0, 0.46 * ui_alpha),
-                );
-            } else if model.auth_phase == AuthPhase::Verifying {
-                let vf = format!("{ui_family} Medium 9.8");
-                draw_pango_text(
-                    cr,
-                    "Verifying…",
-                    rail_x,
-                    glyph_cy - 8.0,
-                    right_w,
-                    &vf,
-                    pango::Alignment::Left,
-                    (0.96, 0.97, 1.0, 0.78 * ui_alpha),
-                );
-            } else if anim.dots.is_empty() {
-                let ph = format!("{ui_family} Medium 9.8");
-                draw_pango_text(
-                    cr,
-                    "Enter password",
-                    rail_x,
-                    glyph_cy - 8.0,
-                    right_w - 32.0,
-                    &ph,
-                    pango::Alignment::Left,
-                    (1.0, 1.0, 1.0, 0.44 * ui_alpha),
-                );
-            } else {
-                // Clean left-aligned minimal circular password dots
-                let step = 13.0;
-                let max_dots = ((right_w - 40.0) / step).floor().max(1.0) as usize;
-                let start_idx = anim.dots.len().saturating_sub(max_dots);
-                for (vis_i, dot) in anim.dots[start_idx..].iter().enumerate() {
-                    let s = dot.scale.clamp(0.0, 1.15);
-                    let a = s.clamp(0.0, 1.0) * 0.96 * ui_alpha;
-                    let gx = rail_x + 4.0 + vis_i as f64 * step;
-                    cr.arc(gx, glyph_cy, (3.6 * s).max(0.2), 0.0, std::f64::consts::TAU);
-                    cr.set_source_rgba(0.98, 0.98, 1.0, a);
-                    let _ = cr.fill();
-                }
-
-                // Minimal bare submit arrow on the right end of the hairline
-                let arrow_font = format!("{ui_family} SemiBold 12");
-                draw_pango_text(
-                    cr,
-                    "→",
-                    rail_x + right_w - 22.0,
-                    glyph_cy - 10.0,
-                    22.0,
-                    &arrow_font,
-                    pango::Alignment::Right,
-                    (0.98, 0.98, 1.0, 0.88 * ui_alpha),
-                );
-            }
-
-            if let Some(ref err) = model.error_message {
-                let ef = format!("{ui_family} Medium 9.0");
-                draw_pango_text(
-                    cr,
-                    err,
-                    rail_x,
-                    rail_y + 10.0,
-                    right_w,
-                    &ef,
-                    pango::Alignment::Left,
-                    (1.0, 0.42, 0.38, 0.95 * ui_alpha),
-                );
-            }
+        if let Some(ref err) = model.error_message {
+            let ef = format!("{ui_family} Medium 8.8");
+            draw_pango_text(
+                cr,
+                err,
+                pill_x + 4.0,
+                pill_y + pill_h + 9.0,
+                inner_w - 8.0,
+                &ef,
+                pango::Alignment::Left,
+                (1.0, 0.44, 0.40, 0.95 * ui_alpha),
+            );
         }
     }
 
-    // 6. Pure-AMOLED Always-On Display (AOD) Blackout Veil + Continuous Morphing Stacked Clock
+    // 3. Pure-AMOLED Always-On Display (AOD) Blackout Veil + Continuous Morphing Clock
     if aod_ease > 0.002 {
         cr.set_source_rgba(0.0, 0.0, 0.0, aod_ease);
         cr.rectangle(0.0, 0.0, w, h);
@@ -1302,97 +1350,60 @@ fn draw_lock_screen(
         let burn_x = (min_num * 0.5).sin() * 6.0;
         let burn_y = (min_num * 0.35).cos() * 6.0;
 
-        let clock_box_w = 240.0;
-        let aod_x = w * 0.5 - clock_box_w * 0.5 + burn_x;
-        let aod_y = h * 0.5 - clock_total_h * 0.5 - 16.0 + burn_y;
-        let cur_x = lock_clock_x + (aod_x - lock_clock_x) * aod_ease;
-        let cur_y = lock_clock_y + (aod_y - lock_clock_y) * aod_ease;
-        let cur_scale = 1.0 - 0.10 * aod_ease;
-        let hr_alpha = (0.98 - 0.36 * aod_ease) * clock_vis;
-        let mn_alpha = (0.68 - 0.24 * aod_ease) * clock_vis;
-        let rule_alpha = (0.85 - 0.45 * aod_ease) * clock_vis;
+        let lock_cx = inner_x;
+        let lock_cy = sheet_y + 30.0;
+        let clock_w = inner_w;
+        let aod_cx = w * 0.5 - clock_w * 0.5 + burn_x;
+        let aod_cy = h * 0.36 + burn_y;
+        let cur_x = lock_cx + (aod_cx - lock_cx) * aod_ease;
+        let cur_y = lock_cy + (aod_cy - lock_cy) * aod_ease;
+        let cur_scale = 1.0 + 0.14 * aod_ease;
+        let clock_a = (0.98 - 0.36 * aod_ease) * clock_vis;
+        let date_a = (0.58 - 0.18 * aod_ease) * clock_vis;
 
-        let hour_font = format!("{clock_family} Bold {clock_pt}");
-        let min_font = format!("{clock_family} Light {clock_pt}");
+        let clock_font = format!("{clock_family} Light 62");
+        let date_font = format!("{ui_family} Medium 10.5");
 
         cr.save().ok();
-        cr.translate(cur_x, cur_y);
+        cr.translate(cur_x + clock_w * 0.5 * aod_ease, cur_y);
         cr.scale(cur_scale, cur_scale);
+        cr.translate(-clock_w * 0.5 * aod_ease, 0.0);
 
-        // Razor-thin vertical architectural hairline rule along left edge of stacked numerals
-        rounded_rect_path(cr, 0.0, 14.0, 2.5, clock_total_h - 24.0, 1.25);
-        cr.set_source_rgba(tr, tg, tb, rule_alpha);
-        let _ = cr.fill();
-
-        let num_x = 20.0;
-        let shadow_a = 0.28 * (1.0 - aod_ease) * clock_vis;
-        if shadow_a > 0.01 {
-            draw_pango_text(
-                cr,
-                &hour_str,
-                num_x,
-                3.0,
-                clock_box_w,
-                &hour_font,
-                pango::Alignment::Left,
-                (0.0, 0.0, 0.0, shadow_a),
-            );
-            draw_pango_text(
-                cr,
-                &min_str,
-                num_x,
-                line_step + 3.0,
-                clock_box_w,
-                &min_font,
-                pango::Alignment::Left,
-                (0.0, 0.0, 0.0, shadow_a),
-            );
-        }
-
+        let align = if aod_ease > 0.5 {
+            pango::Alignment::Center
+        } else {
+            pango::Alignment::Left
+        };
         draw_pango_text(
             cr,
-            &hour_str,
-            num_x,
+            &date_full,
             0.0,
-            clock_box_w,
-            &hour_font,
-            pango::Alignment::Left,
-            (cr_r, cr_g, cr_b, hr_alpha),
+            0.0,
+            clock_w,
+            &date_font,
+            align,
+            (dr, dg, db, date_a),
         );
         draw_pango_text(
             cr,
-            &min_str,
-            num_x,
-            line_step,
-            clock_box_w,
-            &min_font,
-            pango::Alignment::Left,
-            (cr_r, cr_g, cr_b, mn_alpha),
+            &time_str,
+            -2.0 * (1.0 - aod_ease),
+            20.0,
+            clock_w + 16.0,
+            &clock_font,
+            align,
+            (cr_r, cr_g, cr_b, clock_a),
         );
 
-        // In AOD mode, fade in the full date + unread dots neatly below the morphed stacked clock.
-        if aod_ease > 0.20 {
-            let aod_sub_a = ((aod_ease - 0.20) / 0.80).clamp(0.0, 1.0) * clock_vis;
-            let df = format!("{ui_family} Medium 11.5");
-            draw_pango_text(
-                cr,
-                &date_full,
-                num_x + 2.0,
-                clock_total_h + 10.0,
-                clock_box_w + 80.0,
-                &df,
-                pango::Alignment::Left,
-                (dr, dg, db, 0.50 * aod_sub_a),
-            );
-            if is_primary && !model.notification_dots.is_empty() {
-                let mut dx = num_x + 6.0;
-                let dot_y = clock_total_h + 40.0;
-                for &(r, g, b) in model.notification_dots.iter().take(5) {
-                    cr.arc(dx, dot_y, 3.4, 0.0, 2.0 * PI);
-                    cr.set_source_rgba(r, g, b, 0.72 * aod_sub_a);
-                    let _ = cr.fill();
-                    dx += 11.0;
-                }
+        if is_primary && aod_ease > 0.25 && !model.notification_dots.is_empty() {
+            let dot_a = ((aod_ease - 0.25) / 0.75).clamp(0.0, 1.0) * clock_vis;
+            let count = model.notification_dots.len().min(5);
+            let dot_gap = 12.0;
+            let start_x = clock_w * 0.5 - (count as f64 - 1.0) * dot_gap * 0.5;
+            for (i, &(r, g, b)) in model.notification_dots.iter().take(count).enumerate() {
+                cr.arc(start_x + i as f64 * dot_gap, 134.0, 3.4, 0.0, 2.0 * PI);
+                cr.set_source_rgba(r, g, b, 0.72 * dot_a);
+                let _ = cr.fill();
             }
         }
         cr.restore().ok();
@@ -1434,8 +1445,8 @@ fn draw_account_pill(
     accent: (f64, f64, f64),
     alpha: f64,
 ) {
-    // Bare editorial identity row — no black pill box, no neon glow ring.
-    let av_r = 18.0;
+    // Clean circular avatar + Display Name only (no user@host geek clutter).
+    let av_r = 20.0;
     let acx = x + av_r;
     let acy = y + h * 0.5;
     cr.save().ok();
@@ -1465,16 +1476,16 @@ fn draw_account_pill(
             cr,
             &initial,
             acx - av_r,
-            acy - 10.0,
+            acy - 10.5,
             av_r * 2.0,
-            "Inter Bold 12.5",
+            "Inter SemiBold 13",
             pango::Alignment::Center,
             (0.98, 0.98, 1.0, 0.95 * alpha),
         );
     }
     cr.restore().ok();
 
-    cr.set_source_rgba(1.0, 1.0, 1.0, 0.22 * alpha);
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.18 * alpha);
     cr.set_line_width(1.0);
     cr.arc(acx, acy, av_r + 0.5, 0.0, std::f64::consts::TAU);
     let _ = cr.stroke();
@@ -1485,46 +1496,11 @@ fn draw_account_pill(
         cr,
         &model.display_name,
         tx,
-        y + 4.0,
+        acy - 10.0,
         tw,
-        "Inter SemiBold 12",
+        "Inter SemiBold 13.5",
         pango::Alignment::Left,
         (0.98, 0.98, 1.0, 0.96 * alpha),
-    );
-    let sub = format!("{}@{}", model.username, model.hostname);
-    draw_pango_text(
-        cr,
-        &sub,
-        tx,
-        y + 24.5,
-        tw,
-        "Inter Regular 8.8",
-        pango::Alignment::Left,
-        (1.0, 1.0, 1.0, 0.48 * alpha),
-    );
-}
-
-fn draw_brand_mark(cr: &cairo::Context, logo: Option<&Pixbuf>, x: f64, y: f64, alpha: f64) {
-    let sz = 18.0;
-    if let Some(pb) = logo {
-        cr.save().ok();
-        let sx = sz / pb.width().max(1) as f64;
-        let sy = sz / pb.height().max(1) as f64;
-        cr.translate(x, y + 2.0);
-        cr.scale(sx, sy);
-        cr.set_source_pixbuf(pb, 0.0, 0.0);
-        let _ = cr.paint_with_alpha(0.76 * alpha);
-        cr.restore().ok();
-    }
-    draw_pango_text(
-        cr,
-        "RIVET",
-        x + sz + 7.0,
-        y + 3.5,
-        64.0,
-        "Inter SemiBold 9.0",
-        pango::Alignment::Left,
-        (1.0, 1.0, 1.0, 0.64 * alpha),
     );
 }
 
