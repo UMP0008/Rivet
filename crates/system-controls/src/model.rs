@@ -475,7 +475,7 @@ impl ControlsModel {
                 self.power_expanded = false;
                 Some(action)
             }
-            PowerAction::Reboot | PowerAction::PowerOff => {
+            PowerAction::Logout | PowerAction::Reboot | PowerAction::PowerOff => {
                 if self.confirm_power == Some(action) {
                     self.confirm_power = None;
                     self.power_expanded = false;

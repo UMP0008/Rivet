@@ -12,6 +12,7 @@ use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PowerAction {
     Lock,
+    Logout,
     Suspend,
     Reboot,
     PowerOff,
@@ -834,6 +835,34 @@ async fn execute_power_action(action: PowerAction) {
                     .kill_on_drop(true)
                     .status()
                     .await;
+            }
+        }
+        PowerAction::Logout => {
+            let hypr_ok = Command::new("hyprctl")
+                .args(["dispatch", "exit"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await
+                .is_ok_and(|s| s.success());
+            if !hypr_ok {
+                if let Ok(sid) = std::env::var("XDG_SESSION_ID")
+                    && !sid.trim().is_empty()
+                {
+                    let _ = Command::new("loginctl")
+                        .args(["terminate-session", sid.trim()])
+                        .kill_on_drop(true)
+                        .status()
+                        .await;
+                } else {
+                    let user = crate::auth::current_username();
+                    let _ = Command::new("loginctl")
+                        .args(["terminate-user", &user])
+                        .kill_on_drop(true)
+                        .status()
+                        .await;
+                }
             }
         }
         PowerAction::Suspend => {

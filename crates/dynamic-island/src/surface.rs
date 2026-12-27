@@ -567,8 +567,10 @@ impl DynamicIslandSurface {
                             .find(|(_, r)| r.contains(x, y))
                             .copied()
                         {
-                            let needs_confirm =
-                                matches!(act, PowerAction::Reboot | PowerAction::PowerOff);
+                            let needs_confirm = matches!(
+                                act,
+                                PowerAction::Logout | PowerAction::Reboot | PowerAction::PowerOff
+                            );
                             if !needs_confirm || rt.state.power_confirm == Some(act) {
                                 rt.state.power_menu_open = false;
                                 rt.state.power_confirm = None;
@@ -2138,11 +2140,12 @@ fn draw_power_menu_content(
 
     let btn_y = y + pad_top;
     let btn_h = (h - pad_top - pad_bot).clamp(42.0, 60.0);
-    let actions_w = (w - pad_x * 2.0 - close_sz - close_gap).max(160.0);
-    let btn_w = ((actions_w - gap * 3.0) / 4.0).floor();
+    let actions_w = (w - pad_x * 2.0 - close_sz - close_gap).max(200.0);
+    let btn_w = ((actions_w - gap * 4.0) / 5.0).floor();
 
-    let items: [(PowerAction, &str); 4] = [
+    let items: [(PowerAction, &str); 5] = [
         (PowerAction::Lock, "Lock"),
+        (PowerAction::Logout, "Log Out"),
         (PowerAction::Suspend, "Sleep"),
         (PowerAction::Reboot, "Restart"),
         (PowerAction::PowerOff, "Shut Down"),
@@ -2263,6 +2266,20 @@ fn draw_power_option_icon(
             let _ = cr.stroke();
             cr.new_sub_path();
             cr.arc(cx, cy - 2.0, 3.6, PI, 0.0);
+            let _ = cr.stroke();
+        }
+        PowerAction::Logout => {
+            // Minimal door bracket on left + exit arrow pointing right
+            cr.move_to(cx - 1.0, cy - 5.8);
+            cr.line_to(cx - 5.5, cy - 5.8);
+            cr.line_to(cx - 5.5, cy + 5.8);
+            cr.line_to(cx - 1.0, cy + 5.8);
+            let _ = cr.stroke();
+            cr.move_to(cx - 1.2, cy);
+            cr.line_to(cx + 6.0, cy);
+            cr.move_to(cx + 3.0, cy - 3.2);
+            cr.line_to(cx + 6.2, cy);
+            cr.line_to(cx + 3.0, cy + 3.2);
             let _ = cr.stroke();
         }
         PowerAction::Suspend => {

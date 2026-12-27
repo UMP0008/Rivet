@@ -755,7 +755,7 @@ fn target_notch_size(state: &IslandState) -> (f64, f64) {
         return (368.0, h);
     }
     if state.power_menu_open {
-        return (412.0, 86.0);
+        return (478.0, 86.0);
     }
 
     let dots = state.collected_notifications.len();

@@ -1689,11 +1689,12 @@ fn draw_system_controls(
             ink_color(dark_ink, alpha),
         );
     } else if model.power_expanded {
-        let cancel_w = 34.0;
-        let btn_gap = 6.0;
-        let action_w = ((inner_w - cancel_w - btn_gap * 4.0) / 4.0).floor();
+        let cancel_w = 32.0;
+        let btn_gap = 5.0;
+        let action_w = ((inner_w - cancel_w - btn_gap * 5.0) / 5.0).floor();
         let actions = [
             (PowerAction::Lock, "Lock"),
+            (PowerAction::Logout, "Logout"),
             (PowerAction::Suspend, "Sleep"),
             (PowerAction::Reboot, "Reboot"),
             (PowerAction::PowerOff, "Off"),
