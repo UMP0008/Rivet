@@ -67,7 +67,7 @@ Rectangle {
             anchors.top: parent.top
             height: parent.height * 0.25
             gradient: Gradient {
-                GradientStop { position: 0.0; color: "#3a000000" }
+                GradientStop { position: 0.0; color: "#2e000000" }
                 GradientStop { position: 1.0; color: "#00000000" }
             }
         }
@@ -78,7 +78,7 @@ Rectangle {
             height: parent.height * 0.28
             gradient: Gradient {
                 GradientStop { position: 0.0; color: "#00000000" }
-                GradientStop { position: 1.0; color: "#58000000" }
+                GradientStop { position: 1.0; color: "#38000000" }
             }
         }
     }
@@ -310,23 +310,25 @@ Rectangle {
 
             // Subtle soft 3D lift shadow underneath the crystal (zero border glow)
             Rectangle {
-                x: -3
-                y: 8
-                width: parent.width + 6
-                height: parent.height + 1
-                radius: 21
-                color: "#1e000000"
+                x: 2
+                y: 7
+                width: parent.width
+                height: parent.height
+                radius: 20
+                color: "#21000000"
             }
 
             ShaderEffectSource {
                 id: pillBgSource
-                anchors.fill: parent
+                property real pad: 32.0
+                width: pillContainer.width + pad * 2
+                height: pillContainer.height + pad * 2
                 sourceItem: bgLayer
                 sourceRect: Qt.rect(
-                    authColumn.x + pillContainer.x,
-                    authColumn.y + pillContainer.y,
-                    pillContainer.width,
-                    pillContainer.height
+                    authColumn.x + pillContainer.x - pad,
+                    authColumn.y + pillContainer.y - pad,
+                    pillContainer.width + pad * 2,
+                    pillContainer.height + pad * 2
                 )
                 visible: false
             }
@@ -334,9 +336,10 @@ Rectangle {
             ShaderEffect {
                 anchors.fill: parent
                 property variant source: pillBgSource
+                property real sourcePad: 32.0
                 property vector2d boxSize: Qt.vector2d(width, height)
                 property real radius: height * 0.5
-                property real bevelWidth: 14.0
+                property real bevelWidth: height * 0.35
                 property real isError: root.errorText.length > 0 ? 1.0 : 0.0
                 fragmentShader: "liquid_glass.frag.qsb"
             }
@@ -374,13 +377,26 @@ Rectangle {
                 Text {
                     anchors.left: parent.left
                     anchors.verticalCenter: parent.verticalCenter
+                    anchors.verticalCenterOffset: 1
                     text: root.isVerifying ? "Unlocking…" : "Enter Password"
                     visible: passwordInput.text.length === 0
                     font.family: root.uiFont
                     font.pixelSize: 12
                     font.weight: Font.Medium
                     font.letterSpacing: 0.0
-                    color: "#a8ffffff"
+                    color: "#48000000"
+                }
+
+                Text {
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.isVerifying ? "Unlocking…" : "Enter Password"
+                    visible: passwordInput.text.length === 0
+                    font.family: root.uiFont
+                    font.pixelSize: 12
+                    font.weight: Font.Medium
+                    font.letterSpacing: 0.0
+                    color: "#d8ffffff"
                 }
             }
 

@@ -381,6 +381,22 @@ impl LockRuntime {
             let _ = cr.paint();
         }
 
+        // Bake subtle top & bottom edge scrims directly into the cached surface so
+        // cached_bg, cached_bg_pixels, and cached_blur all share 1:1 backdrop brightness.
+        let top_scrim = cairo::LinearGradient::new(0.0, 0.0, 0.0, hf * 0.25);
+        top_scrim.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.18);
+        top_scrim.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.0);
+        let _ = cr.set_source(&top_scrim);
+        cr.rectangle(0.0, 0.0, wf, hf * 0.25);
+        let _ = cr.fill();
+
+        let bot_scrim = cairo::LinearGradient::new(0.0, hf * 0.72, 0.0, hf);
+        bot_scrim.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.0);
+        bot_scrim.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.22);
+        let _ = cr.set_source(&bot_scrim);
+        cr.rectangle(0.0, hf * 0.72, wf, hf * 0.28);
+        let _ = cr.fill();
+
         // Build real frosted-glass blurred copy + crisp pixel buffer for SDF Snell's Law refraction.
         drop(cr);
         let blur_surf = build_frosted_blur_surface(&surface, w, h);
@@ -1050,30 +1066,14 @@ fn draw_lock_screen(
         cfg.font_family.trim()
     };
 
-    // 1. Pure, untouched full-bleed wallpaper (Apple macOS clarity)
+    // 1. Pure, untouched full-bleed wallpaper (scrims are pre-baked in ensure_bg_surface
+    // so the liquid-glass refraction samples the exact same backdrop brightness 1:1).
     if let Some(bg) = cached_bg {
         let _ = cr.set_source_surface(bg, 0.0, 0.0);
         let _ = cr.paint();
     } else {
         cr.set_source_rgb(0.0, 0.0, 0.0);
         let _ = cr.paint();
-    }
-
-    // Whisper-light top & bottom edge breath only (keeps wallpaper completely vivid)
-    if ui_alpha > 0.01 {
-        let top_scrim = cairo::LinearGradient::new(0.0, 0.0, 0.0, h * 0.26);
-        top_scrim.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.24 * ui_alpha);
-        top_scrim.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.0);
-        let _ = cr.set_source(&top_scrim);
-        cr.rectangle(0.0, 0.0, w, h * 0.26);
-        let _ = cr.fill();
-
-        let bot_scrim = cairo::LinearGradient::new(0.0, h * 0.72, 0.0, h);
-        bot_scrim.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.0);
-        bot_scrim.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.36 * ui_alpha);
-        let _ = cr.set_source(&bot_scrim);
-        cr.rectangle(0.0, h * 0.72, w, h * 0.28);
-        let _ = cr.fill();
     }
 
     // 2. Quiet Top-Right macOS Menu-Bar Status (no boxes)
@@ -1368,11 +1368,21 @@ fn draw_lock_screen(
                 cr,
                 "Enter Password",
                 pill_x + 14.0,
+                cy - 7.5 + 1.0,
+                pill_w - 28.0,
+                &ph,
+                pango::Alignment::Left,
+                (0.0, 0.0, 0.0, 0.32 * ui_alpha),
+            );
+            draw_pango_text(
+                cr,
+                "Enter Password",
+                pill_x + 14.0,
                 cy - 7.5,
                 pill_w - 28.0,
                 &ph,
                 pango::Alignment::Left,
-                (1.0, 1.0, 1.0, 0.64 * ui_alpha),
+                (1.0, 1.0, 1.0, 0.85 * ui_alpha),
             );
         } else {
             let step = 10.5;
@@ -1382,6 +1392,9 @@ fn draw_lock_screen(
                 let s = dot.scale.clamp(0.0, 1.15);
                 let a = s.clamp(0.0, 1.0) * 0.96 * ui_alpha;
                 let gx = pill_x + 16.0 + vis_i as f64 * step;
+                cr.arc(gx, cy + 1.0, (3.0 * s).max(0.2), 0.0, std::f64::consts::TAU);
+                cr.set_source_rgba(0.0, 0.0, 0.0, 0.32 * s.clamp(0.0, 1.0) * ui_alpha);
+                let _ = cr.fill();
                 cr.arc(gx, cy, (3.0 * s).max(0.2), 0.0, std::f64::consts::TAU);
                 cr.set_source_rgba(1.0, 1.0, 1.0, a);
                 let _ = cr.fill();
@@ -1664,15 +1677,15 @@ fn draw_liquid_glass_pill(
         return;
     }
 
-    // 1. Subtle soft 3D lift shadow underneath the glass (no white glow)
-    for &(dy, spread, a) in &[(10.0, 6.0, 0.12), (3.0, 1.5, 0.16)] {
+    // 1. Soft offset ambient drop shadow underneath the glass (no border glow)
+    for &(dx, dy, spread, a) in &[(2.5, 8.0, 6.0, 0.10), (1.5, 3.5, 1.5, 0.13)] {
         cr.save().ok();
         rounded_rect_path(
             cr,
-            x - spread * 0.5,
+            x + dx - spread * 0.5,
             y + dy,
             w + spread,
-            h + spread * 0.3,
+            h + spread * 0.25,
             r + spread * 0.25,
         );
         cr.set_source_rgba(0.0, 0.0, 0.0, a * alpha);
@@ -1680,22 +1693,34 @@ fn draw_liquid_glass_pill(
         cr.restore().ok();
     }
 
-    // 2. Per-pixel physical SDF Snell's Law Liquid Glass surface (matches liquid_glass.frag 1:1)
+    // 2. Per-pixel physical 3D quarter-circle bevel Snell's Law Liquid Glass (matches liquid_glass.frag 1:1)
     let iw = w.ceil() as i32;
     let ih = h.ceil() as i32;
     if let Ok(mut glass) = cairo::ImageSurface::create(cairo::Format::ARgb32, iw, ih) {
         let half_w = w * 0.5;
         let half_h = h * 0.5;
         let rad = r.min(half_w).min(half_h);
-        let bevel_w = (h * 0.36).clamp(10.0, 18.0);
-        let max_disp = bevel_w * 1.15;
+        let bevel_w = (h * 0.35).clamp(10.0, 26.0);
+        let optical_depth = bevel_w * 0.92;
 
-        let l1_len = (0.62_f64 * 0.62 + 0.78 * 0.78).sqrt();
-        let l1x = -0.62 / l1_len;
-        let l1y = -0.78 / l1_len;
+        let l1_len = (0.60_f64 * 0.60 + 0.80 * 0.80).sqrt();
+        let l1x = -0.60 / l1_len;
+        let l1y = -0.80 / l1_len;
         let l2_len = (0.58_f64 * 0.58 + 0.81 * 0.81).sqrt();
         let l2x = 0.58 / l2_len;
         let l2y = 0.81 / l2_len;
+
+        let snell_offset = |nx: f64, ny: f64, n_horiz: f64, nz: f64, ior: f64| -> (f64, f64) {
+            let eta = 1.0 / ior;
+            let cos_i = nz;
+            let cos_t = (1.0 - eta * eta * (1.0 - cos_i * cos_i)).max(1e-4).sqrt();
+            let k_n = eta * cos_i - cos_t;
+            let t_x = k_n * (nx * n_horiz);
+            let t_y = k_n * (ny * n_horiz);
+            let t_z = -eta + k_n * nz;
+            let denom = (-t_z).max(1e-4);
+            ((t_x / denom) * optical_depth, (t_y / denom) * optical_depth)
+        };
 
         let (sr, sg, sb) = if is_error {
             (1.0, 0.36, 0.32)
@@ -1741,19 +1766,21 @@ fn draw_liquid_glass_pill(
                     let ny = gy * sy;
 
                     let edge_dist = (-d).max(0.0);
-                    let t = (1.0 - edge_dist / bevel_w).clamp(0.0, 1.0);
-                    let slope = t * t * (3.0 - 2.0 * t);
-                    let curve = t * t;
+                    let u = (edge_dist / bevel_w).clamp(0.0, 1.0);
+                    let u_eff = 0.012 + 0.988 * u;
+                    let nz = (2.0 * u_eff - u_eff * u_eff).max(0.0).sqrt();
+                    let n_horiz = 1.0 - u_eff;
 
-                    let disp_x = nx * curve * max_disp;
-                    let disp_y = ny * curve * max_disp;
                     let wx = x + fx;
                     let wy = y + fy;
 
                     let (mut cr_v, mut cg_v, mut cb_v) = if let Some(bg) = cached_bg_pixels {
-                        let r_s = bg.sample_bilinear(wx - disp_x * 1.05, wy - disp_y * 1.05).0;
-                        let g_s = bg.sample_bilinear(wx - disp_x, wy - disp_y).1;
-                        let b_s = bg.sample_bilinear(wx - disp_x * 0.95, wy - disp_y * 0.95).2;
+                        let (rx, ry) = snell_offset(nx, ny, n_horiz, nz, 1.512);
+                        let (gxo, gyo) = snell_offset(nx, ny, n_horiz, nz, 1.522);
+                        let (bx, by) = snell_offset(nx, ny, n_horiz, nz, 1.532);
+                        let r_s = bg.sample_bilinear(wx + rx, wy + ry).0;
+                        let g_s = bg.sample_bilinear(wx + gxo, wy + gyo).1;
+                        let b_s = bg.sample_bilinear(wx + bx, wy + by).2;
                         (r_s, g_s, b_s)
                     } else {
                         (0.18, 0.20, 0.24)
@@ -1762,19 +1789,25 @@ fn draw_liquid_glass_pill(
                     let ndl1 = (nx * l1x + ny * l1y).max(0.0);
                     let ndl2 = (nx * l2x + ny * l2y).max(0.0);
 
-                    // Subtle 3D internal volume shading along bottom-right curved bevel
-                    let inner_shade = 1.0 - ndl2 * slope * 0.14;
+                    let bevel_t = 1.0 - u;
+                    let slope = bevel_t * bevel_t * (3.0 - 2.0 * bevel_t);
+
+                    // 3D internal volume depth along bottom-right curved bevel
+                    let inner_shade = 1.0 - (0.02 + 0.12 * ndl2) * slope;
                     cr_v *= inner_shade;
                     cg_v *= inner_shade;
                     cb_v *= inner_shade;
 
-                    // Hairline 1px physical glass edge (mix blend so it never blows out or glows)
+                    // Crisp 1.25px physical Fresnel rim + delicate top-left bevel sheen (mix-blended, zero glow)
                     let rim_mix = if is_error {
-                        let es = ((1.5 - edge_dist) / 1.5).clamp(0.0, 1.0);
-                        es * es * (3.0 - 2.0 * es) * 0.65
+                        let es = ((1.6 - edge_dist) / 1.6).clamp(0.0, 1.0);
+                        es * es * (3.0 - 2.0 * es) * 0.72
                     } else {
-                        let es = (1.0 - edge_dist).clamp(0.0, 1.0);
-                        es * es * (3.0 - 2.0 * es) * (0.06 + 0.14 * ndl1 + 0.06 * ndl2)
+                        let es = ((1.25 - edge_dist) / 1.25).clamp(0.0, 1.0);
+                        let rim_band = es * es * (3.0 - 2.0 * es);
+                        let r_m = rim_band * (0.12 + 0.56 * ndl1.powf(1.6) + 0.36 * ndl2.powf(2.0));
+                        let shoulder_sheen = ndl1.powf(2.5) * bevel_t.powf(3.2) * 0.06;
+                        (r_m + shoulder_sheen).min(0.76)
                     };
 
                     cr_v = (cr_v + (sr - cr_v) * rim_mix).clamp(0.0, 1.0);
