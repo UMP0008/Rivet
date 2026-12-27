@@ -1225,11 +1225,11 @@ fn draw_lock_screen(
         // Bottom-Center Authentic macOS Auth Stack (Circular Avatar -> Name -> Compact Liquid-Glass Pill)
         let bottom_y = h - 46.0 + glide_y * 0.5;
         let pill_w = if !anim.dots.is_empty() || anim.auth_t > 0.3 {
-            248.0
+            260.0
         } else {
-            224.0
+            236.0
         };
-        let pill_h = 40.0;
+        let pill_h = 44.0;
         let shake_x = model.error_shake_offset_px(Instant::now());
         let pill_x = ((w - pill_w) * 0.5 + shake_x).round();
         let pill_y = (bottom_y - pill_h - 18.0).round();
@@ -1605,8 +1605,8 @@ fn draw_liquid_glass_clock_text(
     layout.set_alignment(pango::Alignment::Center);
     layout.set_text(text);
 
-    // 1. Soft 3D floating drop shadow underneath the glass numerals
-    for &(dy, a) in &[(9.0, 0.14), (4.0, 0.22)] {
+    // 1. Subtle 3D floating drop shadow underneath the glass numerals
+    for &(dy, a) in &[(6.0, 0.14), (2.5, 0.20)] {
         cr.save().ok();
         cr.move_to(x, y + dy);
         cr.set_source_rgba(0.0, 0.0, 0.0, a * alpha);
@@ -1619,7 +1619,7 @@ fn draw_liquid_glass_clock_text(
     cr.move_to(x, y);
     pangocairo::functions::layout_path(cr, &layout);
 
-    // Clip to numerals and render refracted 1.09x zoomed wallpaper + clear crystal depth
+    // Clip to numerals and render refracted 1.06x zoomed wallpaper + ultra-clean glass sheen
     cr.save().ok();
     cr.clip_preserve();
     if let Some(blur) = cached_blur {
@@ -1627,40 +1627,39 @@ fn draw_liquid_glass_clock_text(
         let cy = y + approx_h * 0.5;
         cr.save().ok();
         cr.translate(cx, cy);
-        cr.scale(1.09, 1.09);
+        cr.scale(1.06, 1.06);
         cr.translate(-cx, -cy);
         let _ = cr.set_source_surface(blur, 0.0, 0.0);
         cr.source().set_filter(cairo::Filter::Bilinear);
-        let _ = cr.paint_with_alpha(0.92 * alpha);
+        let _ = cr.paint_with_alpha(0.88 * alpha);
         cr.restore().ok();
     }
 
-    // Crystal-clear vertical liquid specular gradient (bright top glaze, clear core, caustic base)
+    // Ultra-clean vertical liquid glass sheen (no milky haze)
     let glass = cairo::LinearGradient::new(x, y, x, y + approx_h);
-    glass.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.54 * alpha);
-    glass.add_color_stop_rgba(0.28, 1.0, 1.0, 1.0, 0.16 * alpha);
-    glass.add_color_stop_rgba(0.68, 0.94, 0.97, 1.0, 0.12 * alpha);
-    glass.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.34 * alpha);
+    glass.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.22 * alpha);
+    glass.add_color_stop_rgba(0.50, 1.0, 1.0, 1.0, 0.08 * alpha);
+    glass.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.14 * alpha);
     let _ = cr.set_source(&glass);
     cr.rectangle(x, y, max_w, approx_h + 24.0);
     let _ = cr.fill();
     cr.restore().ok();
 
-    // 3. Razor-sharp 3D specular crystal rim along the glyph contour
-    let rim = cairo::LinearGradient::new(x, y, x, y + approx_h);
-    rim.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.88 * alpha);
-    rim.add_color_stop_rgba(0.45, 0.90, 0.96, 1.0, 0.30 * alpha);
-    rim.add_color_stop_rgba(1.0, 1.0, 0.97, 0.95, 0.62 * alpha);
+    // 3. Anisotropic diagonal specular rim stroke along the glyph contour
+    let rim = cairo::LinearGradient::new(x, y, x + max_w * 0.3, y + approx_h);
+    rim.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.68 * alpha);
+    rim.add_color_stop_rgba(0.50, 0.94, 0.97, 1.0, 0.12 * alpha);
+    rim.add_color_stop_rgba(1.0, 1.0, 0.98, 0.96, 0.42 * alpha);
     let _ = cr.set_source(&rim);
-    cr.set_line_width(1.35);
+    cr.set_line_width(1.15);
     let _ = cr.stroke();
     cr.restore().ok();
 }
 
-/// Renders authentic Apple WWDC25 Clear Liquid Glass:
-/// physical per-pixel rounded-box SDF Snell's Law curved-edge refraction with RGB chromatic
-/// dispersion, crystal-clear flat center (zero milky fog), directional studio specular rims,
-/// soft internal bottom-right volume shading, and a luminous caustic light pool underneath.
+/// Renders authentic Apple WWDC25 Clear Liquid Glass (v7):
+/// 3-tap radial supersampled narrow-bevel high-throw meniscus refraction, crystal-clear
+/// undistorted flat center, smooth cubic-feathered SDF drop shadow, bottom-right internal
+/// volume depth, and zero-floor anisotropic Fresnel rim with dark optical tangent crossings.
 #[allow(clippy::too_many_arguments)]
 fn draw_liquid_glass_pill(
     cr: &cairo::Context,
@@ -1677,49 +1676,31 @@ fn draw_liquid_glass_pill(
         return;
     }
 
-    // 1. Soft offset ambient drop shadow underneath the glass (no border glow)
-    for &(dx, dy, spread, a) in &[(2.5, 8.0, 6.0, 0.10), (1.5, 3.5, 1.5, 0.13)] {
-        cr.save().ok();
-        rounded_rect_path(
-            cr,
-            x + dx - spread * 0.5,
-            y + dy,
-            w + spread,
-            h + spread * 0.25,
-            r + spread * 0.25,
-        );
-        cr.set_source_rgba(0.0, 0.0, 0.0, a * alpha);
-        let _ = cr.fill();
-        cr.restore().ok();
-    }
-
-    // 2. Per-pixel physical 3D quarter-circle bevel Snell's Law Liquid Glass (matches liquid_glass.frag 1:1)
+    let sh_pad = 22_i32;
+    let pad_f = sh_pad as f64;
     let iw = w.ceil() as i32;
     let ih = h.ceil() as i32;
-    if let Ok(mut glass) = cairo::ImageSurface::create(cairo::Format::ARgb32, iw, ih) {
+    let surf_w = iw + sh_pad * 2;
+    let surf_h = ih + sh_pad * 2;
+
+    if let Ok(mut glass) = cairo::ImageSurface::create(cairo::Format::ARgb32, surf_w, surf_h) {
         let half_w = w * 0.5;
         let half_h = h * 0.5;
         let rad = r.min(half_w).min(half_h);
-        let bevel_w = (h * 0.35).clamp(10.0, 26.0);
-        let optical_depth = bevel_w * 0.92;
+        let bevel_px = (h * 0.20).clamp(7.0, 13.0);
+        let max_throw = (h * 1.28).clamp(36.0, 96.0);
+        let vol_w = (h * 0.43).clamp(14.0, 32.0);
 
-        let l1_len = (0.60_f64 * 0.60 + 0.80 * 0.80).sqrt();
-        let l1x = -0.60 / l1_len;
-        let l1y = -0.80 / l1_len;
-        let l2_len = (0.58_f64 * 0.58 + 0.81 * 0.81).sqrt();
-        let l2x = 0.58 / l2_len;
-        let l2y = 0.81 / l2_len;
+        let l1_len = (0.64_f64 * 0.64 + 0.77 * 0.77).sqrt();
+        let l1x = -0.64 / l1_len;
+        let l1y = -0.77 / l1_len;
+        let l2_len = (0.60_f64 * 0.60 + 0.80 * 0.80).sqrt();
+        let l2x = 0.60 / l2_len;
+        let l2y = 0.80 / l2_len;
 
-        let snell_offset = |nx: f64, ny: f64, n_horiz: f64, nz: f64, ior: f64| -> (f64, f64) {
-            let eta = 1.0 / ior;
-            let cos_i = nz;
-            let cos_t = (1.0 - eta * eta * (1.0 - cos_i * cos_i)).max(1e-4).sqrt();
-            let k_n = eta * cos_i - cos_t;
-            let t_x = k_n * (nx * n_horiz);
-            let t_y = k_n * (ny * n_horiz);
-            let t_z = -eta + k_n * nz;
-            let denom = (-t_z).max(1e-4);
-            ((t_x / denom) * optical_depth, (t_y / denom) * optical_depth)
+        let throw_at = |ed: f64| -> f64 {
+            let ts = (1.0 - ed.max(0.0) / bevel_px).clamp(0.0, 1.0);
+            (ts * ts * (0.22 + 0.78 * ts.powf(1.8))) * max_throw
         };
 
         let (sr, sg, sb) = if is_error {
@@ -1730,14 +1711,25 @@ fn draw_liquid_glass_pill(
 
         let stride = glass.stride() as usize;
         if let Ok(mut data) = glass.data() {
-            for py in 0..ih {
-                let fy = py as f64 + 0.5;
+            for py in 0..surf_h {
+                let fy = py as f64 + 0.5 - pad_f;
                 let p_y = fy - half_h;
-
                 let row_off = (py as usize) * stride;
-                for px in 0..iw {
-                    let fx = px as f64 + 0.5;
+
+                for px in 0..surf_w {
+                    let fx = px as f64 + 0.5 - pad_f;
                     let p_x = fx - half_w;
+
+                    // Smooth cubic-feathered 3D drop shadow offset down-right (+2.5, +7.0)
+                    let sx_p = p_x - 2.5;
+                    let sy_p = p_y - 7.0;
+                    let qxs = sx_p.abs() - half_w + rad;
+                    let qys = sy_p.abs() - half_h + rad;
+                    let oxs = qxs.max(0.0);
+                    let oys = qys.max(0.0);
+                    let d_amb = qxs.max(qys).min(0.0) + (oxs * oxs + oys * oys).sqrt() - rad;
+                    let u_s = (1.0 - (d_amb + 4.0).max(0.0) / 22.0).clamp(0.0, 1.0);
+                    let sh = (u_s * u_s * (3.0 - 2.0 * u_s)) * 0.16;
 
                     // Exact rounded-box SDF
                     let qx = p_x.abs() - half_w + rad;
@@ -1747,16 +1739,23 @@ fn draw_liquid_glass_pill(
                     let d = qx.max(qy).min(0.0) + (out_x * out_x + out_y * out_y).sqrt() - rad;
 
                     let mask = (0.5 - d).clamp(0.0, 1.0);
+                    let idx = row_off + (px as usize) * 4;
                     if mask <= 0.001 {
+                        data[idx] = 0;
+                        data[idx + 1] = 0;
+                        data[idx + 2] = 0;
+                        data[idx + 3] = (sh * alpha * 255.0 + 0.5) as u8;
                         continue;
                     }
 
-                    // Analytical outward normal of rounded-box SDF
+                    // C1-smooth analytical outward normal of rounded-box SDF
                     let sx = if p_x < 0.0 { -1.0 } else { 1.0 };
                     let sy = if p_y < 0.0 { -1.0 } else { 1.0 };
-                    let (gx, gy) = if qx > 0.0 && qy > 0.0 {
-                        let len = (qx * qx + qy * qy).sqrt().max(1e-6);
-                        (qx / len, qy / len)
+                    let (gx, gy) = if qx > 0.0 || qy > 0.0 {
+                        let ox_n = qx.max(0.0);
+                        let oy_n = qy.max(0.0);
+                        let len = (ox_n * ox_n + oy_n * oy_n).sqrt().max(1e-6);
+                        (ox_n / len, oy_n / len)
                     } else if qx > qy {
                         (1.0, 0.0)
                     } else {
@@ -1766,22 +1765,32 @@ fn draw_liquid_glass_pill(
                     let ny = gy * sy;
 
                     let edge_dist = (-d).max(0.0);
-                    let u = (edge_dist / bevel_w).clamp(0.0, 1.0);
-                    let u_eff = 0.012 + 0.988 * u;
-                    let nz = (2.0 * u_eff - u_eff * u_eff).max(0.0).sqrt();
-                    let n_horiz = 1.0 - u_eff;
-
+                    let t = (1.0 - edge_dist / bevel_px).clamp(0.0, 1.0);
                     let wx = x + fx;
                     let wy = y + fy;
 
+                    // 3-tap radial supersampled narrow-bevel high-throw refraction
                     let (mut cr_v, mut cg_v, mut cb_v) = if let Some(bg) = cached_bg_pixels {
-                        let (rx, ry) = snell_offset(nx, ny, n_horiz, nz, 1.512);
-                        let (gxo, gyo) = snell_offset(nx, ny, n_horiz, nz, 1.522);
-                        let (bx, by) = snell_offset(nx, ny, n_horiz, nz, 1.532);
-                        let r_s = bg.sample_bilinear(wx + rx, wy + ry).0;
-                        let g_s = bg.sample_bilinear(wx + gxo, wy + gyo).1;
-                        let b_s = bg.sample_bilinear(wx + bx, wy + by).2;
-                        (r_s, g_s, b_s)
+                        if t > 0.001 {
+                            let mut r_acc = 0.0;
+                            let mut g_acc = 0.0;
+                            let mut b_acc = 0.0;
+                            for &(off_ed, wt) in &[(-0.36, 0.25), (0.0, 0.50), (0.36, 0.25)] {
+                                let rm = throw_at(edge_dist + off_ed);
+                                r_acc +=
+                                    wt * bg
+                                        .sample_bilinear(wx - nx * rm * 0.975, wy - ny * rm * 0.975)
+                                        .0;
+                                g_acc += wt * bg.sample_bilinear(wx - nx * rm, wy - ny * rm).1;
+                                b_acc +=
+                                    wt * bg
+                                        .sample_bilinear(wx - nx * rm * 1.025, wy - ny * rm * 1.025)
+                                        .2;
+                            }
+                            (r_acc, g_acc, b_acc)
+                        } else {
+                            bg.sample_bilinear(wx, wy)
+                        }
                     } else {
                         (0.18, 0.20, 0.24)
                     };
@@ -1789,36 +1798,42 @@ fn draw_liquid_glass_pill(
                     let ndl1 = (nx * l1x + ny * l1y).max(0.0);
                     let ndl2 = (nx * l2x + ny * l2y).max(0.0);
 
-                    let bevel_t = 1.0 - u;
-                    let slope = bevel_t * bevel_t * (3.0 - 2.0 * bevel_t);
-
-                    // 3D internal volume depth along bottom-right curved bevel
-                    let inner_shade = 1.0 - (0.02 + 0.12 * ndl2) * slope;
+                    // 1) Smooth 3D internal glass volume depth on bottom-right dome
+                    let vt = (1.0 - edge_dist / vol_w).clamp(0.0, 1.0);
+                    let v_slope = vt * vt * (3.0 - 2.0 * vt);
+                    let inner_band = ((edge_dist - 0.9) / 2.2).clamp(0.0, 1.0);
+                    let inner_shade = 1.0 - (0.15 * ndl2.powf(1.3)) * v_slope * inner_band;
                     cr_v *= inner_shade;
                     cg_v *= inner_shade;
                     cb_v *= inner_shade;
 
-                    // Crisp 1.25px physical Fresnel rim + delicate top-left bevel sheen (mix-blended, zero glow)
+                    // 2) Anisotropic razor-thin 1.35px Fresnel rim + localized top-left corner specular kiss
                     let rim_mix = if is_error {
                         let es = ((1.6 - edge_dist) / 1.6).clamp(0.0, 1.0);
-                        es * es * (3.0 - 2.0 * es) * 0.72
+                        es * es * (3.0 - 2.0 * es) * 0.76
                     } else {
-                        let es = ((1.25 - edge_dist) / 1.25).clamp(0.0, 1.0);
+                        let es = ((1.35 - edge_dist) / 1.35).clamp(0.0, 1.0);
                         let rim_band = es * es * (3.0 - 2.0 * es);
-                        let r_m = rim_band * (0.12 + 0.56 * ndl1.powf(1.6) + 0.36 * ndl2.powf(2.0));
-                        let shoulder_sheen = ndl1.powf(2.5) * bevel_t.powf(3.2) * 0.06;
-                        (r_m + shoulder_sheen).min(0.76)
+                        let aniso_rim = rim_band * (0.84 * ndl1.powf(1.7) + 0.64 * ndl2.powf(2.1));
+                        let corner_kiss = ndl1.powf(5.5) * t.powf(2.2) * 0.28;
+                        let dark_rim = rim_band * (1.0 - 2.2 * (ndl1 + ndl2)).max(0.0) * 0.14;
+                        let d_mul = 1.0 - dark_rim;
+                        cr_v *= d_mul;
+                        cg_v *= d_mul;
+                        cb_v *= d_mul;
+                        (aniso_rim + corner_kiss).min(0.88)
                     };
 
                     cr_v = (cr_v + (sr - cr_v) * rim_mix).clamp(0.0, 1.0);
                     cg_v = (cg_v + (sg - cg_v) * rim_mix).clamp(0.0, 1.0);
                     cb_v = (cb_v + (sb - cb_v) * rim_mix).clamp(0.0, 1.0);
 
-                    let out_a = (mask * alpha).clamp(0.0, 1.0);
-                    let idx = row_off + (px as usize) * 4;
-                    data[idx] = (cb_v * out_a * 255.0 + 0.5) as u8;
-                    data[idx + 1] = (cg_v * out_a * 255.0 + 0.5) as u8;
-                    data[idx + 2] = (cr_v * out_a * 255.0 + 0.5) as u8;
+                    // Porter-Duff glass OVER shadow (premultiplied ARgb32)
+                    let glass_a = (mask * alpha).clamp(0.0, 1.0);
+                    let out_a = ((mask + sh * (1.0 - mask)) * alpha).clamp(0.0, 1.0);
+                    data[idx] = (cb_v * glass_a * 255.0 + 0.5) as u8;
+                    data[idx + 1] = (cg_v * glass_a * 255.0 + 0.5) as u8;
+                    data[idx + 2] = (cr_v * glass_a * 255.0 + 0.5) as u8;
                     data[idx + 3] = (out_a * 255.0 + 0.5) as u8;
                 }
             }
@@ -1826,7 +1841,7 @@ fn draw_liquid_glass_pill(
         glass.mark_dirty();
 
         cr.save().ok();
-        let _ = cr.set_source_surface(&glass, x.floor(), y.floor());
+        let _ = cr.set_source_surface(&glass, x.floor() - pad_f, y.floor() - pad_f);
         let _ = cr.paint();
         cr.restore().ok();
     }

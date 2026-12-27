@@ -176,7 +176,7 @@ Rectangle {
             style: Text.Normal
         }
 
-        // 3D Clear Liquid-Glass Clock Numerals (subtle floating depth shadow + crystal edge)
+        // Clean Apple Translucent Clock Numerals (crisp shadow, zero jagged outline)
         Text {
             id: timeText
             anchors.horizontalCenter: parent.horizontalCenter
@@ -185,14 +185,12 @@ Rectangle {
             font.pixelSize: 124
             font.weight: Font.Bold
             font.letterSpacing: -3.5
-            color: "#88ffffff"
-            style: Text.Outline
-            styleColor: "#ccffffff"
+            color: "#d4ffffff"
             layer.enabled: true
             layer.effect: MultiEffect {
                 shadowEnabled: true
-                shadowColor: "#48000000"
-                shadowBlur: 0.45
+                shadowColor: "#40000000"
+                shadowBlur: 0.48
                 shadowVerticalOffset: 6
             }
         }
@@ -292,8 +290,8 @@ Rectangle {
         Item {
             id: pillContainer
             anchors.horizontalCenter: parent.horizontalCenter
-            width: passwordInput.text.length > 0 ? 248 : 224
-            height: 40
+            width: passwordInput.text.length > 0 ? 260 : 236
+            height: 44
 
             Behavior on width {
                 NumberAnimation { duration: 180; easing.type: Easing.OutCubic }
@@ -308,19 +306,9 @@ Rectangle {
                 NumberAnimation { target: pillContainer; property: "anchors.horizontalCenterOffset"; to: 0; duration: 45 }
             }
 
-            // Subtle soft 3D lift shadow underneath the crystal (zero border glow)
-            Rectangle {
-                x: 2
-                y: 7
-                width: parent.width
-                height: parent.height
-                radius: 20
-                color: "#21000000"
-            }
-
             ShaderEffectSource {
                 id: pillBgSource
-                property real pad: 32.0
+                property real pad: 64.0
                 width: pillContainer.width + pad * 2
                 height: pillContainer.height + pad * 2
                 sourceItem: bgLayer
@@ -335,11 +323,15 @@ Rectangle {
 
             ShaderEffect {
                 anchors.fill: parent
+                anchors.margins: -22
                 property variant source: pillBgSource
-                property real sourcePad: 32.0
-                property vector2d boxSize: Qt.vector2d(width, height)
-                property real radius: height * 0.5
-                property real bevelWidth: height * 0.35
+                property real sourcePad: 64.0
+                property vector2d boxSize: Qt.vector2d(pillContainer.width, pillContainer.height)
+                property real shadowPad: 22.0
+                property real radius: pillContainer.height * 0.5
+                property real bevelWidth: 8.8
+                property real maxThrow: 56.0
+                property real volWidth: 19.0
                 property real isError: root.errorText.length > 0 ? 1.0 : 0.0
                 fragmentShader: "liquid_glass.frag.qsb"
             }
