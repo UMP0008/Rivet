@@ -1753,7 +1753,6 @@ fn draw_notch_and_stack(
                 notch_h,
                 state,
                 frame.peek_expand,
-                frame.clock_pulse,
                 dots_reserved_w,
                 content_alpha,
                 pointer_xy,
@@ -4222,7 +4221,6 @@ fn draw_peek_hub_notch(
     h: f64,
     state: &IslandState,
     expand: f64,
-    clock_pulse: f64,
     dots_reserved_w: f64,
     alpha: f64,
     pointer_xy: Option<(f64, f64)>,
@@ -4235,7 +4233,13 @@ fn draw_peek_hub_notch(
     }
     let accent = state.theme_accent_rgb.unwrap_or((0.40, 0.68, 1.0));
     let clock_rgb =
-        ACTIVE_NOTCH_CFG.with(|c| parse_hex_rgb(&c.borrow().clock_color, (0.99, 0.99, 1.0)));
+        ACTIVE_NOTCH_CFG.with(|c| parse_hex_rgb(&c.borrow().clock_color, (0.96, 0.96, 0.97)));
+
+    // Pure OLED Hardware palette (AA contrast on #000000).
+    let ink_primary = (0.961, 0.961, 0.969); // #F5F5F7
+    let ink_secondary = (0.596, 0.596, 0.616); // #98989D
+    let ink_muted = (0.557, 0.557, 0.576); // #8E8E93
+    let ink_soft = (0.780, 0.780, 0.800); // #C7C7CC
 
     let now_dt = glib::DateTime::now_local().ok();
     let hour_12 = now_dt
@@ -4265,7 +4269,7 @@ fn draw_peek_hub_notch(
         .unwrap_or_default();
     let date_short = now_dt
         .as_ref()
-        .and_then(|dt| dt.format("%a, %d %b").ok())
+        .and_then(|dt| dt.format("%a %d %b").ok())
         .map(|s| s.to_string())
         .unwrap_or_default();
     let date_full = now_dt
@@ -4274,850 +4278,894 @@ fn draw_peek_hub_notch(
         .map(|s| s.to_string())
         .unwrap_or_default();
 
-    let ws_id = if state.ambient_workspace_id > 0 {
-        state.ambient_workspace_id
-    } else {
-        1
-    };
-
-    // --- COLLAPSED ONE UI NOW-BAR PEEK (exact Pango-measured clock + warm date + soft pill) ---
+    // --- COLLAPSED WHISPER-MINIMAL PEEK (plain text + tiny vector status, zero pills) ---
     let compact_alpha = (1.0 - expand * 2.2).clamp(0.0, 1.0) * alpha;
     if compact_alpha > 0.02 {
         hits.hub_peek_toggle = Some(RectF { x, y, w, h });
         let cy = y + h * 0.5;
-        let lift = -expand * 6.0;
-        let left_x = x + 20.0;
-        let clock_y = y + 8.0 + lift;
+        let lift = -expand * 4.0;
+        let left_x = x + 18.0;
 
-        // Exact Pango-measured clock layout so spacing is optically crisp for every digit!
-        match state.clock_style {
-            ClockStyle::Modern => {
-                let hw = draw_pango_inline(
-                    cr,
-                    &hour_12,
-                    left_x,
-                    clock_y,
-                    "Inter Bold 19.5",
-                    (clock_rgb.0, clock_rgb.1, clock_rgb.2, compact_alpha),
-                );
-                let cw = draw_pango_inline(
-                    cr,
-                    ":",
-                    left_x + hw + 1.5,
-                    clock_y - 1.0,
-                    "Inter Bold 19",
-                    (accent.0, accent.1, accent.2, clock_pulse * compact_alpha),
-                );
-                let mw = draw_pango_inline(
-                    cr,
-                    &minute,
-                    left_x + hw + cw + 3.0,
-                    clock_y,
-                    "Inter Bold 19.5",
-                    (clock_rgb.0, clock_rgb.1, clock_rgb.2, compact_alpha),
-                );
-                draw_pango_inline(
-                    cr,
-                    &ampm,
-                    left_x + hw + cw + mw + 8.0,
-                    clock_y + 11.0,
-                    "Inter SemiBold 8.5",
-                    (accent.0, accent.1, accent.2, 0.90 * compact_alpha),
-                );
-            }
-            ClockStyle::DualTone => {
-                let hw = draw_pango_inline(
-                    cr,
-                    &hour_12,
-                    left_x,
-                    clock_y,
-                    "Inter ExtraBold 19.5",
-                    (clock_rgb.0, clock_rgb.1, clock_rgb.2, compact_alpha),
-                );
-                let cw = draw_pango_inline(
-                    cr,
-                    ":",
-                    left_x + hw + 1.5,
-                    clock_y - 1.0,
-                    "Inter Bold 19",
-                    (0.55, 0.56, 0.62, clock_pulse * compact_alpha),
-                );
-                draw_pango_inline(
-                    cr,
-                    &minute,
-                    left_x + hw + cw + 3.0,
-                    clock_y,
-                    "Inter ExtraBold 19.5",
-                    (accent.0, accent.1, accent.2, compact_alpha),
-                );
-            }
-            ClockStyle::Editorial => {
-                let hw = draw_pango_inline(
-                    cr,
-                    &hour_12,
-                    left_x,
-                    clock_y,
-                    "Inter Light 20",
-                    (clock_rgb.0, clock_rgb.1, clock_rgb.2, compact_alpha),
-                );
-                let dot_cx = left_x + hw + 7.0;
-                cr.arc(dot_cx, clock_y + 15.0, 2.6, 0.0, 2.0 * PI);
-                cr.set_source_rgba(accent.0, accent.1, accent.2, clock_pulse * compact_alpha);
-                let _ = cr.fill();
-                draw_pango_inline(
-                    cr,
-                    &minute,
-                    dot_cx + 7.0,
-                    clock_y,
-                    "Inter Light 20",
-                    (clock_rgb.0, clock_rgb.1, clock_rgb.2, compact_alpha),
-                );
-            }
-            ClockStyle::Pro24 => {
-                let tw = draw_pango_inline(
-                    cr,
-                    &format!("{hour_24}:{minute}"),
-                    left_x,
-                    clock_y,
-                    "Inter Bold 19",
-                    (clock_rgb.0, clock_rgb.1, clock_rgb.2, compact_alpha),
-                );
-                draw_pango_inline(
-                    cr,
-                    &format!(":{second}"),
-                    left_x + tw + 3.0,
-                    clock_y + 7.5,
-                    "Inter SemiBold 10.5",
-                    (
-                        accent.0,
-                        accent.1,
-                        accent.2,
-                        (0.65 + 0.35 * clock_pulse) * compact_alpha,
-                    ),
-                );
-            }
-        }
-
-        // Warm date neatly balanced below the clock.
-        draw_pango_text(
+        let clock_w = draw_hardware_clock_inline(
             cr,
-            &date_short,
-            left_x + 1.0,
-            y + 41.0 + lift,
-            160.0,
-            "Inter Medium 8.8",
-            pango::Alignment::Left,
-            (0.68, 0.70, 0.76, compact_alpha),
+            left_x,
+            cy - 10.5 + lift,
+            13.5,
+            state.clock_style,
+            &hour_12,
+            &hour_24,
+            &minute,
+            &second,
+            &ampm,
+            clock_rgb,
+            accent,
+            compact_alpha,
         );
 
-        // Right side: soft One UI tonal pill (weather or focus/space), optically centered.
-        let right_edge = x + w - dots_reserved_w - 18.0;
-        let pill_h = 34.0;
-        let pill_y = cy - pill_h * 0.5 + lift;
-        if let Some(ref wx) = state.weather {
-            let pill_w = 94.0;
-            let pill_x = right_edge - pill_w;
-            pill_path(cr, pill_x, pill_y, pill_w, pill_h);
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.075 * compact_alpha);
-            let _ = cr.fill();
-            draw_weather_icon(
+        draw_pango_label_centered_y(
+            cr,
+            &date_short,
+            left_x + clock_w + 12.0,
+            cy + 0.5 + lift,
+            96.0,
+            "Inter Regular 9.0",
+            pango::Alignment::Left,
+            (
+                ink_secondary.0,
+                ink_secondary.1,
+                ink_secondary.2,
+                compact_alpha,
+            ),
+        );
+
+        // Right-aligned minimal status readout (no boxes, right-to-left).
+        let mut cursor_r = x + w - dots_reserved_w - 18.0;
+        if let Some(pct) = state.ambient_battery_percent {
+            let bat_w = 22.5;
+            draw_hardware_battery_icon(
                 cr,
-                pill_x + 22.0,
-                pill_y + pill_h * 0.5,
-                9.2,
-                wx.kind,
+                cursor_r - bat_w,
+                cy + lift,
+                pct,
+                state.ambient_battery_plugged,
                 compact_alpha,
             );
+            cursor_r -= bat_w;
+        }
+        if state.dnd_enabled {
+            cursor_r -= 10.0;
+            draw_crescent_icon(cr, cursor_r - 4.5, cy + lift, 4.5, accent, compact_alpha);
+            cursor_r -= 9.0;
+        }
+        if let Some(ref wx) = state.weather {
+            let temp_w = measure_pango_width(cr, &wx.temp, "Inter Medium 9.5");
+            cursor_r -= 12.0;
             draw_pango_label_centered_y(
                 cr,
                 &wx.temp,
-                pill_x + 37.0,
-                pill_y + pill_h * 0.5,
-                50.0,
-                "Inter SemiBold 11",
+                cursor_r - temp_w,
+                cy + 0.5 + lift,
+                temp_w + 4.0,
+                "Inter Medium 9.5",
                 pango::Alignment::Left,
-                (0.96, 0.97, 1.0, compact_alpha),
+                (ink_soft.0, ink_soft.1, ink_soft.2, compact_alpha),
             );
-        } else {
-            let pill_w = 88.0;
-            let pill_x = right_edge - pill_w;
-            pill_path(cr, pill_x, pill_y, pill_w, pill_h);
-            cr.set_source_rgba(accent.0, accent.1, accent.2, 0.16 * compact_alpha);
-            let _ = cr.fill();
-            let label = if state.dnd_enabled {
-                "Focus".into()
-            } else {
-                format!("Space {ws_id}")
-            };
-            draw_pango_label_centered_y(
-                cr,
-                &label,
-                pill_x,
-                pill_y + pill_h * 0.5,
-                pill_w,
-                "Inter SemiBold 9.5",
-                pango::Alignment::Center,
-                (0.95, 0.96, 1.0, compact_alpha),
-            );
+            cursor_r -= temp_w + 11.0;
+            draw_weather_icon(cr, cursor_r, cy + lift, 7.2, wx.kind, 0.72 * compact_alpha);
         }
     }
 
-    // --- EXPANDED ONE UI 7 HERO CLOCK, QUICK PILLS & DEVICE CARE HUB ---
-    // Symmetric 18px outer padding, 12px/14px vertical rhythm, concentric corner radii.
+    // --- EXPANDED PURE OLED HARDWARE INSTRUMENT (424 x 224, zero nested boxes, hairline rules) ---
     if expand > 0.25 {
         let d_alpha = ((expand - 0.25) / 0.75).clamp(0.0, 1.0) * alpha;
-        let pad = 18.0;
-        let inner_x = x + pad;
-        let inner_w = (w - pad * 2.0).max(160.0);
+        let pad_x = 22.0;
+        let pad_top = 18.0;
+        let inner_x = x + pad_x;
+        let inner_w = (w - pad_x * 2.0).max(200.0);
+        let right_edge = inner_x + inner_w;
+        let slide = (1.0 - d_alpha) * 4.0;
 
-        // Gentle staggered rise-in as the notch blooms open.
-        let hero_slide = (1.0 - d_alpha) * 8.0;
-        let card_slide = (1.0 - d_alpha) * 11.0;
-        let pills_slide = (1.0 - d_alpha) * 14.0;
+        // 1. Header Row: Hero time (left), quiet action toggles (top-right), date + weather + battery baseline.
+        let hero_y = y + pad_top + slide;
+        let action_right = right_edge
+            - if dots_reserved_w > 0.0 {
+                dots_reserved_w
+            } else {
+                0.0
+            };
 
-        // 1. Hero Row (y = 18..104, height = 86px): Measured Hero Clock (left) + Weather Card (right).
-        let hero_y = y + pad + hero_slide;
-        let hero_h = 86.0;
-        let wx_w = 152.0;
-        let clock_w = (inner_w - wx_w - 12.0).max(180.0);
+        let clock_w = draw_hardware_clock_inline(
+            cr,
+            inner_x,
+            hero_y - 4.0,
+            29.0,
+            state.clock_style,
+            &hour_12,
+            &hour_24,
+            &minute,
+            &second,
+            &ampm,
+            clock_rgb,
+            accent,
+            d_alpha,
+        );
         hits.hub_clock_style_btn = Some(RectF {
             x: inner_x,
             y: hero_y,
-            w: clock_w,
-            h: hero_h,
+            w: clock_w.max(120.0),
+            h: 44.0,
         });
 
-        let clock_top = hero_y - 2.0;
-        match state.clock_style {
-            ClockStyle::Modern => {
-                let hw = draw_pango_inline(
-                    cr,
-                    &hour_12,
-                    inner_x,
-                    clock_top,
-                    "Inter Bold 34",
-                    (clock_rgb.0, clock_rgb.1, clock_rgb.2, d_alpha),
-                );
-                let cw = draw_pango_inline(
-                    cr,
-                    ":",
-                    inner_x + hw + 2.0,
-                    clock_top - 2.0,
-                    "Inter Bold 33",
-                    (accent.0, accent.1, accent.2, clock_pulse * d_alpha),
-                );
-                let mw = draw_pango_inline(
-                    cr,
-                    &minute,
-                    inner_x + hw + cw + 4.0,
-                    clock_top,
-                    "Inter Bold 34",
-                    (clock_rgb.0, clock_rgb.1, clock_rgb.2, d_alpha),
-                );
-                draw_pango_inline(
-                    cr,
-                    &ampm,
-                    inner_x + hw + cw + mw + 9.0,
-                    clock_top + 23.0,
-                    "Inter SemiBold 10.5",
-                    (accent.0, accent.1, accent.2, 0.90 * d_alpha),
-                );
-            }
-            ClockStyle::DualTone => {
-                let hw = draw_pango_inline(
-                    cr,
-                    &hour_12,
-                    inner_x,
-                    clock_top,
-                    "Inter ExtraBold 34",
-                    (clock_rgb.0, clock_rgb.1, clock_rgb.2, d_alpha),
-                );
-                let cw = draw_pango_inline(
-                    cr,
-                    ":",
-                    inner_x + hw + 2.0,
-                    clock_top - 2.0,
-                    "Inter Bold 33",
-                    (0.50, 0.52, 0.58, clock_pulse * d_alpha),
-                );
-                let mw = draw_pango_inline(
-                    cr,
-                    &minute,
-                    inner_x + hw + cw + 4.0,
-                    clock_top,
-                    "Inter ExtraBold 34",
-                    (accent.0, accent.1, accent.2, d_alpha),
-                );
-                draw_pango_inline(
-                    cr,
-                    &ampm,
-                    inner_x + hw + cw + mw + 9.0,
-                    clock_top + 23.0,
-                    "Inter SemiBold 10",
-                    (0.64, 0.66, 0.72, d_alpha),
-                );
-            }
-            ClockStyle::Editorial => {
-                let hw = draw_pango_inline(
-                    cr,
-                    &hour_12,
-                    inner_x,
-                    clock_top,
-                    "Inter Light 35",
-                    (clock_rgb.0, clock_rgb.1, clock_rgb.2, d_alpha),
-                );
-                let dot_cx = inner_x + hw + 10.0;
-                cr.arc(dot_cx, clock_top + 29.0, 3.8, 0.0, 2.0 * PI);
-                cr.set_source_rgba(accent.0, accent.1, accent.2, clock_pulse * d_alpha);
-                let _ = cr.fill();
-                let mw = draw_pango_inline(
-                    cr,
-                    &minute,
-                    dot_cx + 10.0,
-                    clock_top,
-                    "Inter Light 35",
-                    (clock_rgb.0, clock_rgb.1, clock_rgb.2, d_alpha),
-                );
-                draw_pango_inline(
-                    cr,
-                    &ampm.to_uppercase(),
-                    dot_cx + 10.0 + mw + 9.0,
-                    clock_top + 24.0,
-                    "Inter Medium 9.5",
-                    (0.64, 0.66, 0.72, d_alpha),
-                );
-            }
-            ClockStyle::Pro24 => {
-                let tw = draw_pango_inline(
-                    cr,
-                    &format!("{hour_24}:{minute}"),
-                    inner_x,
-                    clock_top + 2.0,
-                    "Inter Bold 32",
-                    (clock_rgb.0, clock_rgb.1, clock_rgb.2, d_alpha),
-                );
-                draw_pango_inline(
-                    cr,
-                    &format!(":{second}"),
-                    inner_x + tw + 4.0,
-                    clock_top + 17.0,
-                    "Inter SemiBold 14.5",
-                    (
-                        accent.0,
-                        accent.1,
-                        accent.2,
-                        (0.65 + 0.35 * clock_pulse) * d_alpha,
-                    ),
-                );
-            }
-        }
-
-        // Warm date aligned cleanly with the bottom of the weather card.
-        draw_pango_text(
-            cr,
-            &date_full,
-            inner_x + 2.0,
-            hero_y + 62.0,
-            clock_w,
-            "Inter Medium 10",
-            pango::Alignment::Left,
-            (0.70, 0.72, 0.78, d_alpha),
-        );
-
-        // 2. One UI Squircle Weather Card (flush top & bottom with hero row).
-        let wx_x = inner_x + inner_w - wx_w + card_slide;
-        rounded_rect_path(cr, wx_x, hero_y, wx_w, hero_h, 18.0);
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.065 * d_alpha);
-        let _ = cr.fill();
-
-        if let Some(ref wx) = state.weather {
-            draw_weather_icon(cr, wx_x + 28.0, hero_y + 30.0, 12.5, wx.kind, d_alpha);
-            draw_pango_text(
-                cr,
-                &wx.temp,
-                wx_x + 48.0,
-                hero_y + 15.0,
-                wx_w - 58.0,
-                "Inter Bold 18.5",
-                pango::Alignment::Left,
-                (0.98, 0.99, 1.0, d_alpha),
-            );
-            let sub = if wx.location.is_empty() {
-                wx.condition.clone()
-            } else {
-                format!("{} · {}", wx.condition, wx.location)
-            };
-            draw_pango_text(
-                cr,
-                &sub,
-                wx_x + 14.0,
-                hero_y + 57.0,
-                wx_w - 28.0,
-                "Inter Medium 8.5",
-                pango::Alignment::Left,
-                (0.68, 0.70, 0.76, d_alpha),
-            );
-        } else {
-            draw_weather_icon(
-                cr,
-                wx_x + 28.0,
-                hero_y + 30.0,
-                12.0,
-                WeatherKind::PartlyCloudy,
-                0.75 * d_alpha,
-            );
-            draw_pango_text(
-                cr,
-                "Weather",
-                wx_x + 48.0,
-                hero_y + 20.0,
-                wx_w - 58.0,
-                "Inter SemiBold 11",
-                pango::Alignment::Left,
-                (0.88, 0.90, 0.94, d_alpha),
-            );
-            draw_pango_text(
-                cr,
-                "Updating...",
-                wx_x + 14.0,
-                hero_y + 57.0,
-                wx_w - 28.0,
-                "Inter Medium 8.5",
-                pango::Alignment::Left,
-                (0.56, 0.58, 0.65, d_alpha),
-            );
-        }
-
-        // 3. One UI Soft Quick-Pill Row (y = 118..158, height = 40px, optically centered contents).
-        let pill_y = hero_y + hero_h + 14.0 + (pills_slide - hero_slide);
-        let pill_h = 40.0;
-        let pill_cy = pill_y + pill_h * 0.5;
-        let gap = 10.0;
-        let p_w = (inner_w - gap * 2.0) / 3.0;
-
-        // Pill 1: Battery Pill (centered icon + %)
-        let p1_x = inner_x;
-        pill_path(cr, p1_x, pill_y, p_w, pill_h);
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.065 * d_alpha);
-        let _ = cr.fill();
-
-        let bat_pct = state.ambient_battery_percent.unwrap_or(100);
-        let (br, bg, bb) = battery_color_tier(bat_pct).rgb();
-        let bat_txt = if state.ambient_battery_plugged {
-            format!("{bat_pct}% ⚡")
-        } else {
-            format!("{bat_pct}%")
-        };
-        let bat_txt_w = measure_pango_width(cr, &bat_txt, "Inter SemiBold 9.8");
-        let bat_group_w = 23.0 + 8.0 + bat_txt_w;
-        let bx = p1_x + (p_w - bat_group_w) * 0.5;
-        let by = pill_cy - 6.0;
-        rounded_rect_path(cr, bx, by, 20.0, 12.0, 3.5);
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.24 * d_alpha);
-        cr.set_line_width(1.3);
-        let _ = cr.stroke();
-        let fill_w = (16.0 * (bat_pct as f64 / 100.0)).clamp(2.5, 16.0);
-        rounded_rect_path(cr, bx + 2.0, by + 2.0, fill_w, 8.0, 2.0);
-        cr.set_source_rgba(br, bg, bb, 0.95 * d_alpha);
-        let _ = cr.fill();
-        rounded_rect_path(cr, bx + 21.0, pill_cy - 2.5, 2.0, 5.0, 1.0);
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.30 * d_alpha);
-        let _ = cr.fill();
-        draw_pango_label_centered_y(
-            cr,
-            &bat_txt,
-            bx + 29.0,
-            pill_cy,
-            bat_txt_w + 6.0,
-            "Inter SemiBold 9.8",
-            pango::Alignment::Left,
-            (0.95, 0.96, 0.99, d_alpha),
-        );
-
-        // Pill 2: Interactive Focus / DND Toggle Pill (centered moon + label)
-        let p2_x = p1_x + p_w + gap;
-        let dnd_rect = RectF {
-            x: p2_x,
-            y: pill_y,
-            w: p_w,
-            h: pill_h,
-        };
-        hits.hub_dnd_btn = Some(dnd_rect);
-        let dnd_hov = pointer_xy.is_some_and(|(px, py)| dnd_rect.contains(px, py));
-        pill_path(cr, p2_x, pill_y, p_w, pill_h);
-        if state.dnd_enabled {
-            cr.set_source_rgba(
-                accent.0,
-                accent.1,
-                accent.2,
-                (if dnd_hov { 0.42 } else { 0.30 }) * d_alpha,
-            );
-        } else {
-            cr.set_source_rgba(
-                1.0,
-                1.0,
-                1.0,
-                (if dnd_hov { 0.13 } else { 0.065 }) * d_alpha,
-            );
-        }
-        let _ = cr.fill();
-
-        let dnd_lbl = if state.dnd_enabled { "DND On" } else { "Focus" };
-        let dnd_lbl_w = measure_pango_width(cr, dnd_lbl, "Inter SemiBold 9.8");
-        let dnd_group_w = 12.0 + 7.0 + dnd_lbl_w;
-        let dnd_start_x = p2_x + (p_w - dnd_group_w) * 0.5;
-        cr.save().ok();
-        cr.set_source_rgba(
-            if state.dnd_enabled { accent.0 } else { 0.85 },
-            if state.dnd_enabled { accent.1 } else { 0.87 },
-            if state.dnd_enabled { accent.2 } else { 0.92 },
-            0.95 * d_alpha,
-        );
-        cr.set_line_width(1.6);
-        cr.set_line_cap(cairo::LineCap::Round);
-        cr.arc(dnd_start_x + 6.0, pill_cy, 5.2, 0.5, 5.15);
-        let _ = cr.stroke();
-        cr.restore().ok();
-        draw_pango_label_centered_y(
-            cr,
-            dnd_lbl,
-            dnd_start_x + 18.0,
-            pill_cy,
-            dnd_lbl_w + 6.0,
-            "Inter SemiBold 9.8",
-            pango::Alignment::Left,
-            (0.96, 0.97, 1.0, d_alpha),
-        );
-
-        // Pill 3: Interactive Notification History / Alerts Pill (centered dot + label)
-        let p3_x = p2_x + p_w + gap;
-        let hist_rect = RectF {
-            x: p3_x,
-            y: pill_y,
-            w: p_w,
-            h: pill_h,
-        };
-        hits.hub_history_btn = Some(hist_rect);
-        let hist_hov = pointer_xy.is_some_and(|(px, py)| hist_rect.contains(px, py));
-        pill_path(cr, p3_x, pill_y, p_w, pill_h);
-        if state.history_view_open {
-            cr.set_source_rgba(
-                accent.0,
-                accent.1,
-                accent.2,
-                (if hist_hov { 0.42 } else { 0.30 }) * d_alpha,
-            );
-        } else {
-            cr.set_source_rgba(
-                1.0,
-                1.0,
-                1.0,
-                (if hist_hov { 0.13 } else { 0.065 }) * d_alpha,
-            );
-        }
-        let _ = cr.fill();
-
+        // Quiet icon + text controls on top-right (no pills at rest, active underline indicator).
         let hist_count = state.notification_history.len();
-        let p3_label = if state.history_view_open {
-            "Overview".into()
+        let hist_lbl = if state.history_view_open {
+            "Overview".to_string()
         } else if hist_count == 1 {
-            "1 alert".into()
+            "1 alert".to_string()
         } else if hist_count > 1 {
             format!("{hist_count} alerts")
         } else {
-            "History".into()
+            "History".to_string()
         };
-        let p3_lbl_w = measure_pango_width(cr, &p3_label, "Inter SemiBold 9.8");
-        let p3_group_w = 8.0 + 8.0 + p3_lbl_w;
-        let p3_start_x = p3_x + (p_w - p3_group_w) * 0.5;
-        cr.arc(p3_start_x + 4.0, pill_cy, 4.0, 0.0, 2.0 * PI);
-        cr.set_source_rgba(accent.0, accent.1, accent.2, 0.95 * d_alpha);
-        let _ = cr.fill();
-        draw_pango_label_centered_y(
+        let dnd_lbl = if state.dnd_enabled { "DND On" } else { "Focus" };
+        let btn_h = 24.0;
+        let btn_y = hero_y + 4.0;
+        let hist_w = measure_pango_width(cr, &hist_lbl, "Inter Medium 8.8") + 28.0;
+        let dnd_w = measure_pango_width(cr, dnd_lbl, "Inter Medium 8.8") + 28.0;
+
+        let hist_rect = RectF {
+            x: action_right - hist_w,
+            y: btn_y,
+            w: hist_w,
+            h: btn_h,
+        };
+        hits.hub_history_btn = Some(hist_rect);
+        let hist_hov = pointer_xy.is_some_and(|(px, py)| hist_rect.contains(px, py));
+        draw_hardware_action_btn(
             cr,
-            &p3_label,
-            p3_start_x + 15.0,
-            pill_cy,
-            p3_lbl_w + 6.0,
-            "Inter SemiBold 9.8",
-            pango::Alignment::Left,
-            (0.94, 0.95, 0.99, d_alpha),
+            hist_rect.x,
+            hist_rect.y,
+            hist_rect.w,
+            hist_rect.h,
+            &hist_lbl,
+            state.history_view_open,
+            hist_hov,
+            false,
+            accent,
+            d_alpha,
         );
 
-        let res_y = pill_y + pill_h + 12.0;
-        let res_h = 66.0;
+        let dnd_rect = RectF {
+            x: hist_rect.x - 10.0 - dnd_w,
+            y: btn_y,
+            w: dnd_w,
+            h: btn_h,
+        };
+        hits.hub_dnd_btn = Some(dnd_rect);
+        let dnd_hov = pointer_xy.is_some_and(|(px, py)| dnd_rect.contains(px, py));
+        draw_hardware_action_btn(
+            cr,
+            dnd_rect.x,
+            dnd_rect.y,
+            dnd_rect.w,
+            dnd_rect.h,
+            dnd_lbl,
+            state.dnd_enabled,
+            dnd_hov,
+            true,
+            accent,
+            d_alpha,
+        );
+
+        // Date + inline weather (left) and battery % + vector icon (right) on shared baseline.
+        let meta_cy = hero_y + 54.0;
+        let date_w = measure_pango_width(cr, &date_full, "Inter Regular 9.2");
+        draw_pango_label_centered_y(
+            cr,
+            &date_full,
+            inner_x + 1.0,
+            meta_cy,
+            date_w + 4.0,
+            "Inter Regular 9.2",
+            pango::Alignment::Left,
+            (ink_secondary.0, ink_secondary.1, ink_secondary.2, d_alpha),
+        );
+
+        if let Some(ref wx) = state.weather {
+            let wx_text = if wx.condition.is_empty() {
+                wx.temp.clone()
+            } else {
+                format!("{} {}", wx.temp, wx.condition)
+            };
+            let wx_x = inner_x + 1.0 + date_w + 12.0;
+            let max_wx_w = (right_edge - 82.0 - wx_x).max(40.0);
+            draw_pango_label_centered_y(
+                cr,
+                &wx_text,
+                wx_x,
+                meta_cy,
+                max_wx_w,
+                "Inter Medium 9.2",
+                pango::Alignment::Left,
+                (ink_soft.0, ink_soft.1, ink_soft.2, d_alpha),
+            );
+        }
+
+        if let Some(pct) = state.ambient_battery_percent {
+            let pct_txt = format!("{pct}%");
+            let pct_w = measure_pango_width(cr, &pct_txt, "Inter Medium 9.2");
+            let bat_w = 22.5;
+            let bat_x = right_edge - bat_w;
+            draw_hardware_battery_icon(
+                cr,
+                bat_x,
+                meta_cy,
+                pct,
+                state.ambient_battery_plugged,
+                d_alpha,
+            );
+            draw_pango_label_centered_y(
+                cr,
+                &pct_txt,
+                bat_x - 7.0 - pct_w,
+                meta_cy,
+                pct_w + 4.0,
+                "Inter Medium 9.2",
+                pango::Alignment::Left,
+                (ink_soft.0, ink_soft.1, ink_soft.2, d_alpha),
+            );
+        }
+
+        // Hairline Divider 1
+        let div1_y = hero_y + 72.0;
+        draw_hairline_rule(cr, inner_x, div1_y, inner_w, d_alpha);
 
         if state.history_view_open {
-            // Notification Center & History Drawer (occupies the same 138px bottom area).
-            let hist_h = res_h + 12.0 + 60.0;
-            rounded_rect_path(cr, inner_x, res_y, inner_w, hist_h, 16.0);
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.055 * d_alpha);
-            let _ = cr.fill();
-
+            // Flat Notification History view directly on #000000 (no card container).
+            let hist_y = div1_y + 10.0;
             draw_pango_text(
                 cr,
-                "Notification History",
-                inner_x + 14.0,
-                res_y + 10.0,
-                inner_w - 84.0,
-                "Inter SemiBold 8.8",
+                "Notifications",
+                inner_x,
+                hist_y,
+                160.0,
+                "Inter Medium 8.8",
                 pango::Alignment::Left,
-                (0.86, 0.88, 0.94, d_alpha),
+                (ink_secondary.0, ink_secondary.1, ink_secondary.2, d_alpha),
             );
 
             if !state.notification_history.is_empty() {
-                let clr_w = 50.0;
+                let clr_w = measure_pango_width(cr, "Clear", "Inter Medium 8.6") + 12.0;
                 let clr_h = 20.0;
-                let clr_x = inner_x + inner_w - clr_w - 10.0;
-                let clr_y = res_y + 7.5;
                 let clr_rect = RectF {
-                    x: clr_x,
-                    y: clr_y,
+                    x: right_edge - clr_w,
+                    y: hist_y - 2.0,
                     w: clr_w,
                     h: clr_h,
                 };
                 hits.hub_history_clear_btn = Some(clr_rect);
                 let clr_hov = pointer_xy.is_some_and(|(px, py)| clr_rect.contains(px, py));
-                pill_path(cr, clr_x, clr_y, clr_w, clr_h);
-                cr.set_source_rgba(1.0, 1.0, 1.0, (if clr_hov { 0.18 } else { 0.09 }) * d_alpha);
-                let _ = cr.fill();
+                if clr_hov {
+                    rounded_rect_path(cr, clr_rect.x, clr_rect.y, clr_rect.w, clr_rect.h, 6.0);
+                    cr.set_source_rgba(1.0, 1.0, 1.0, 0.08 * d_alpha);
+                    let _ = cr.fill();
+                }
                 draw_pango_label_centered_y(
                     cr,
                     "Clear",
-                    clr_x,
-                    clr_y + clr_h * 0.5,
-                    clr_w,
-                    "Inter SemiBold 7.8",
+                    clr_rect.x,
+                    clr_rect.y + clr_rect.h * 0.5,
+                    clr_rect.w,
+                    "Inter Medium 8.6",
                     pango::Alignment::Center,
-                    (0.90, 0.91, 0.96, d_alpha),
+                    if clr_hov {
+                        (ink_primary.0, ink_primary.1, ink_primary.2, d_alpha)
+                    } else {
+                        (ink_secondary.0, ink_secondary.1, ink_secondary.2, d_alpha)
+                    },
                 );
             }
 
             if state.notification_history.is_empty() {
                 draw_pango_label_centered_y(
                     cr,
-                    "All caught up — no recent notifications",
-                    inner_x + 14.0,
-                    res_y + hist_h * 0.5 + 8.0,
-                    inner_w - 28.0,
-                    "Inter Medium 9",
+                    "No recent notifications",
+                    inner_x,
+                    hist_y + 56.0,
+                    inner_w,
+                    "Inter Regular 9.0",
                     pango::Alignment::Center,
-                    (0.56, 0.58, 0.65, d_alpha),
+                    (ink_muted.0, ink_muted.1, ink_muted.2, d_alpha),
                 );
             } else {
-                let row_h = 24.0;
-                let start_y = res_y + 32.0;
-                for (idx, item) in state.notification_history.iter().take(4).enumerate() {
+                let row_h = 26.0;
+                let start_y = hist_y + 22.0;
+                for (idx, item) in state.notification_history.iter().take(3).enumerate() {
                     let ry = start_y + idx as f64 * (row_h + 2.0);
                     let r_rect = RectF {
-                        x: inner_x + 8.0,
+                        x: inner_x - 6.0,
                         y: ry,
-                        w: inner_w - 16.0,
+                        w: inner_w + 12.0,
                         h: row_h,
                     };
                     hits.hub_history_items
                         .push((item.action_path.clone(), r_rect));
                     let r_hov = pointer_xy.is_some_and(|(px, py)| r_rect.contains(px, py));
                     if r_hov {
-                        rounded_rect_path(cr, r_rect.x, r_rect.y, r_rect.w, r_rect.h, 8.0);
-                        cr.set_source_rgba(1.0, 1.0, 1.0, 0.08 * d_alpha);
+                        rounded_rect_path(cr, r_rect.x, r_rect.y, r_rect.w, r_rect.h, 6.0);
+                        cr.set_source_rgba(1.0, 1.0, 1.0, 0.06 * d_alpha);
                         let _ = cr.fill();
                     }
-                    cr.arc(r_rect.x + 10.0, ry + row_h * 0.5, 3.6, 0.0, 2.0 * PI);
+                    cr.arc(inner_x + 4.0, ry + row_h * 0.5, 3.0, 0.0, 2.0 * PI);
                     cr.set_source_rgba(
                         item.accent_rgb.0,
                         item.accent_rgb.1,
                         item.accent_rgb.2,
-                        0.95 * d_alpha,
+                        0.92 * d_alpha,
                     );
                     let _ = cr.fill();
 
-                    let line = if item.app_name.is_empty() {
-                        item.summary.clone()
-                    } else {
-                        format!("{} · {}", item.app_name, item.summary)
-                    };
+                    let mut tx = inner_x + 14.0;
+                    if !item.app_name.is_empty() {
+                        let aw = measure_pango_width(cr, &item.app_name, "Inter Medium 8.6")
+                            .min(inner_w * 0.32);
+                        draw_pango_label_centered_y(
+                            cr,
+                            &item.app_name,
+                            tx,
+                            ry + row_h * 0.5,
+                            aw + 2.0,
+                            "Inter Medium 8.6",
+                            pango::Alignment::Left,
+                            (ink_primary.0, ink_primary.1, ink_primary.2, d_alpha),
+                        );
+                        tx += aw + 8.0;
+                    }
+                    let sum_w = (right_edge - tx).max(24.0);
                     draw_pango_label_centered_y(
                         cr,
-                        &line,
-                        r_rect.x + 22.0,
+                        &item.summary,
+                        tx,
                         ry + row_h * 0.5,
-                        r_rect.w - 30.0,
-                        "Inter Medium 8.5",
+                        sum_w,
+                        "Inter Regular 8.6",
                         pango::Alignment::Left,
-                        (0.92, 0.93, 0.97, d_alpha),
+                        (ink_secondary.0, ink_secondary.1, ink_secondary.2, d_alpha),
                     );
                 }
             }
             return;
         }
 
-        // 4. One UI Device Care System Resources Row (y = 170..236, h = 66px, concentric 16px corners).
+        // 2. System Telemetry Row: 2 flat tabular columns separated by whitespace.
         let sys = sys_res.unwrap_or_default();
-        let res_gap = 10.0;
+        let res_y = div1_y + 12.0;
+        let res_gap = 24.0;
         let res_w = (inner_w - res_gap) * 0.5;
 
         let cpu_pct = sys.cpu_percent.min(100);
-        let cpu_rgb = resource_ring_rgb(cpu_pct, accent);
-        draw_one_ui_resource_card(
+        let cpu_meta = sys.temp_c.map(|t| format!("{t}°C")).unwrap_or_default();
+        draw_hardware_meter_col(
             cr,
             inner_x,
             res_y,
             res_w,
-            res_h,
             "CPU",
-            &format!("{cpu_pct}%"),
-            &sys.temp_c
-                .map(|t| format!("{t}°C"))
-                .unwrap_or_else(|| "Processor".into()),
+            &cpu_meta,
+            cpu_pct,
             cpu_pct as f64 / 100.0,
-            cpu_rgb,
             d_alpha,
         );
 
-        let ram_x = inner_x + res_w + res_gap;
         let ram_pct = sys.ram_percent.min(100);
-        let ram_rgb = resource_ring_rgb(ram_pct, accent);
-        let ram_sub = if sys.ram_total_gb > 0.1 {
+        let ram_meta = if sys.ram_total_gb > 0.1 {
             format!("{:.1} / {:.0} GB", sys.ram_used_gb, sys.ram_total_gb)
         } else {
-            "Memory".into()
+            String::new()
         };
-        draw_one_ui_resource_card(
+        draw_hardware_meter_col(
             cr,
-            ram_x,
+            inner_x + res_w + res_gap,
             res_y,
             res_w,
-            res_h,
             "Memory",
-            &format!("{ram_pct}%"),
-            &ram_sub,
+            &ram_meta,
+            ram_pct,
             ram_pct as f64 / 100.0,
-            ram_rgb,
             d_alpha,
         );
 
-        // 5. One UI AI Quota Row (Antigravity · Claude · Codex remaining usage, y = 248..308).
-        let ai_y = res_y + res_h + 12.0;
-        let ai_h = 60.0;
-        let ai_gap = 10.0;
+        // Hairline Divider 2
+        let div2_y = res_y + 38.0;
+        draw_hairline_rule(cr, inner_x, div2_y, inner_w, d_alpha);
+
+        // 3. AI Quotas Row: 3 flat monochrome columns separated by whitespace.
+        let ai_y = div2_y + 12.0;
+        let ai_gap = 18.0;
         let ai_w = (inner_w - ai_gap * 2.0) / 3.0;
         let default_ai = AiUsageSnapshot::default();
         let ai = ai_usage.unwrap_or(&default_ai);
 
-        draw_one_ui_ai_quota_card(
-            cr,
-            inner_x,
-            ai_y,
-            ai_w,
-            ai_h,
-            &ai.antigravity,
-            (0.486, 0.549, 1.0), // Antigravity indigo-violet
-            d_alpha,
-        );
-        draw_one_ui_ai_quota_card(
-            cr,
-            inner_x + ai_w + ai_gap,
-            ai_y,
-            ai_w,
-            ai_h,
-            &ai.claude,
-            (0.910, 0.553, 0.404), // Claude warm terracotta
-            d_alpha,
-        );
-        draw_one_ui_ai_quota_card(
+        draw_hardware_quota_col(cr, inner_x, ai_y, ai_w, &ai.antigravity, d_alpha);
+        draw_hardware_quota_col(cr, inner_x + ai_w + ai_gap, ai_y, ai_w, &ai.claude, d_alpha);
+        draw_hardware_quota_col(
             cr,
             inner_x + (ai_w + ai_gap) * 2.0,
             ai_y,
             ai_w,
-            ai_h,
             &ai.codex,
-            (0.204, 0.827, 0.600), // Codex emerald
             d_alpha,
         );
     }
 }
 
+fn draw_hairline_rule(cr: &cairo::Context, x: f64, y: f64, w: f64, alpha: f64) {
+    let ly = y.floor() + 0.5;
+    cr.save().ok();
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.09 * alpha);
+    cr.set_line_width(1.0);
+    cr.move_to(x.round(), ly);
+    cr.line_to((x + w).round(), ly);
+    let _ = cr.stroke();
+    cr.restore().ok();
+}
+
+fn draw_crescent_icon(
+    cr: &cairo::Context,
+    cx: f64,
+    cy: f64,
+    r: f64,
+    rgb: (f64, f64, f64),
+    alpha: f64,
+) {
+    cr.save().ok();
+    cr.set_source_rgba(rgb.0, rgb.1, rgb.2, alpha);
+    cr.set_line_width(1.4);
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.new_sub_path();
+    cr.arc(cx, cy, r, 0.5, 5.15);
+    let _ = cr.stroke();
+    cr.restore().ok();
+}
+
+fn draw_hardware_battery_icon(
+    cr: &cairo::Context,
+    x: f64,
+    cy: f64,
+    pct: u8,
+    charging: bool,
+    alpha: f64,
+) {
+    let body_w = 20.0;
+    let body_h = 10.0;
+    let body_r = 2.6;
+    let body_y = cy - body_h * 0.5;
+
+    cr.save().ok();
+    // Crisp outer capsule
+    rounded_rect_path(
+        cr,
+        x + 0.5,
+        body_y + 0.5,
+        body_w - 1.0,
+        body_h - 1.0,
+        body_r,
+    );
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.45 * alpha);
+    cr.set_line_width(1.1);
+    let _ = cr.stroke();
+
+    // Positive terminal nub
+    rounded_rect_path(cr, x + body_w + 0.9, cy - 2.0, 1.6, 4.0, 0.8);
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.42 * alpha);
+    let _ = cr.fill();
+
+    // Inner charge bar with semantic color thresholds only when meaningful
+    let max_w = body_w - 4.0;
+    let fill_w = if pct == 0 {
+        0.0
+    } else {
+        (max_w * (pct.min(100) as f64 / 100.0)).clamp(1.6, max_w)
+    };
+    if fill_w > 0.0 {
+        let (fr, fg, fb) = if charging {
+            (0.19, 0.82, 0.35)
+        } else if pct <= 10 {
+            (1.0, 0.27, 0.23)
+        } else if pct <= 20 {
+            (1.0, 0.62, 0.04)
+        } else {
+            (0.92, 0.92, 0.94)
+        };
+        let ir = 1.2_f64.min(fill_w * 0.5);
+        rounded_rect_path(cr, x + 2.0, body_y + 2.0, fill_w, body_h - 4.0, ir);
+        cr.set_source_rgba(fr, fg, fb, 0.94 * alpha);
+        let _ = cr.fill();
+    }
+
+    // Miniature vector lightning bolt when charging (no emoji)
+    if charging {
+        let bx = x + body_w * 0.5;
+        cr.new_path();
+        cr.move_to(bx + 0.7, cy - 3.9);
+        cr.line_to(bx - 2.3, cy + 0.3);
+        cr.line_to(bx - 0.1, cy + 0.3);
+        cr.line_to(bx - 0.7, cy + 3.9);
+        cr.line_to(bx + 2.3, cy - 0.3);
+        cr.line_to(bx + 0.1, cy - 0.3);
+        cr.close_path();
+        cr.set_line_join(cairo::LineJoin::Round);
+        cr.set_line_width(1.1);
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.65 * alpha);
+        let _ = cr.stroke_preserve();
+        cr.set_source_rgba(0.98, 0.98, 1.0, alpha);
+        let _ = cr.fill();
+    }
+    cr.restore().ok();
+}
+
 #[allow(clippy::too_many_arguments)]
-fn draw_one_ui_ai_quota_card(
+fn draw_hardware_clock_inline(
+    cr: &cairo::Context,
+    x: f64,
+    y: f64,
+    size_pt: f64,
+    style: ClockStyle,
+    hour_12: &str,
+    hour_24: &str,
+    minute: &str,
+    second: &str,
+    ampm: &str,
+    clock_rgb: (f64, f64, f64),
+    accent: (f64, f64, f64),
+    alpha: f64,
+) -> f64 {
+    let is_hero = size_pt >= 20.0;
+    let fam = "Inter Display";
+    let main_font = match style {
+        ClockStyle::Modern => format!("{fam} SemiBold {size_pt}"),
+        ClockStyle::DualTone => format!("{fam} Bold {size_pt}"),
+        ClockStyle::Editorial => format!("{fam} Light {size_pt}"),
+        ClockStyle::Pro24 => format!("{fam} SemiBold {size_pt}"),
+    };
+    let sep_font = format!("{fam} Medium {:.1}", (size_pt * 0.92).max(11.0));
+    let sub_pt = if is_hero {
+        (size_pt * 0.36).max(9.5)
+    } else {
+        (size_pt * 0.56).max(7.6)
+    };
+    let sub_font = format!("Inter Medium {sub_pt:.1}");
+    let sub_y = if is_hero {
+        y + size_pt * 0.72
+    } else {
+        y + size_pt * 0.42
+    };
+
+    match style {
+        ClockStyle::Modern => {
+            let hw = draw_pango_inline(
+                cr,
+                hour_12,
+                x,
+                y,
+                &main_font,
+                (clock_rgb.0, clock_rgb.1, clock_rgb.2, alpha),
+            );
+            let cw = draw_pango_inline(
+                cr,
+                ":",
+                x + hw + 1.0,
+                y - (size_pt * 0.05),
+                &sep_font,
+                (0.56, 0.56, 0.58, alpha),
+            );
+            let mw = draw_pango_inline(
+                cr,
+                minute,
+                x + hw + cw + 2.0,
+                y,
+                &main_font,
+                (clock_rgb.0, clock_rgb.1, clock_rgb.2, alpha),
+            );
+            if is_hero {
+                let aw = draw_pango_inline(
+                    cr,
+                    ampm,
+                    x + hw + cw + mw + 7.0,
+                    sub_y,
+                    &sub_font,
+                    (0.60, 0.60, 0.62, alpha),
+                );
+                hw + cw + mw + 7.0 + aw
+            } else {
+                hw + cw + mw + 2.0
+            }
+        }
+        ClockStyle::DualTone => {
+            let hw = draw_pango_inline(
+                cr,
+                hour_12,
+                x,
+                y,
+                &main_font,
+                (clock_rgb.0, clock_rgb.1, clock_rgb.2, alpha),
+            );
+            let cw = draw_pango_inline(
+                cr,
+                ":",
+                x + hw + 1.0,
+                y - (size_pt * 0.05),
+                &sep_font,
+                (0.50, 0.50, 0.54, alpha),
+            );
+            let mw = draw_pango_inline(
+                cr,
+                minute,
+                x + hw + cw + 2.0,
+                y,
+                &main_font,
+                (accent.0, accent.1, accent.2, alpha),
+            );
+            hw + cw + mw + 2.0
+        }
+        ClockStyle::Editorial => {
+            let hw = draw_pango_inline(
+                cr,
+                hour_12,
+                x,
+                y,
+                &main_font,
+                (clock_rgb.0, clock_rgb.1, clock_rgb.2, alpha),
+            );
+            let cw = draw_pango_inline(
+                cr,
+                ":",
+                x + hw + 1.5,
+                y - (size_pt * 0.04),
+                &main_font,
+                (0.56, 0.56, 0.58, alpha),
+            );
+            let mw = draw_pango_inline(
+                cr,
+                minute,
+                x + hw + cw + 3.0,
+                y,
+                &main_font,
+                (clock_rgb.0, clock_rgb.1, clock_rgb.2, alpha),
+            );
+            hw + cw + mw + 3.0
+        }
+        ClockStyle::Pro24 => {
+            let tw = draw_pango_inline(
+                cr,
+                &format!("{hour_24}:{minute}"),
+                x,
+                y,
+                &main_font,
+                (clock_rgb.0, clock_rgb.1, clock_rgb.2, alpha),
+            );
+            let sw = draw_pango_inline(
+                cr,
+                &format!(":{second}"),
+                x + tw + 2.0,
+                sub_y,
+                &sub_font,
+                (0.60, 0.60, 0.62, alpha),
+            );
+            tw + 2.0 + sw
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_hardware_action_btn(
     cr: &cairo::Context,
     x: f64,
     y: f64,
     w: f64,
     h: f64,
-    provider: &AiProviderUsage,
-    brand_rgb: (f64, f64, f64),
+    label: &str,
+    active: bool,
+    hovered: bool,
+    is_focus_icon: bool,
+    accent: (f64, f64, f64),
     alpha: f64,
 ) {
-    rounded_rect_path(cr, x, y, w, h, 16.0);
-    cr.set_source_rgba(1.0, 1.0, 1.0, 0.06 * alpha);
+    cr.save().ok();
+    if hovered {
+        rounded_rect_path(cr, x, y, w, h, 6.0);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.08 * alpha);
+        let _ = cr.fill();
+    }
+
+    let icon_rgb = if active {
+        accent
+    } else if hovered {
+        (0.961, 0.961, 0.969)
+    } else {
+        (0.596, 0.596, 0.616)
+    };
+    let text_rgb = if active || hovered {
+        (0.961, 0.961, 0.969)
+    } else {
+        (0.596, 0.596, 0.616)
+    };
+
+    let cy = y + h * 0.5;
+    let ix = x + 11.0;
+    if is_focus_icon {
+        draw_crescent_icon(cr, ix, cy, 4.2, icon_rgb, alpha);
+    } else {
+        cr.set_source_rgba(icon_rgb.0, icon_rgb.1, icon_rgb.2, alpha);
+        cr.set_line_width(1.3);
+        cr.set_line_cap(cairo::LineCap::Round);
+        for dy in [-3.0, 0.0, 3.0] {
+            cr.move_to(ix - 4.0, cy + dy);
+            cr.line_to(ix + 4.0, cy + dy);
+            let _ = cr.stroke();
+        }
+    }
+
+    draw_pango_label_centered_y(
+        cr,
+        label,
+        x + 21.0,
+        cy,
+        (w - 25.0).max(16.0),
+        "Inter Medium 8.8",
+        pango::Alignment::Left,
+        (text_rgb.0, text_rgb.1, text_rgb.2, alpha),
+    );
+
+    // Non-color active state indicator: subtle 1.5px bottom bar.
+    if active {
+        cr.set_source_rgba(accent.0, accent.1, accent.2, 0.92 * alpha);
+        cr.set_line_width(1.5);
+        cr.set_line_cap(cairo::LineCap::Round);
+        let ly = y + h - 1.5;
+        cr.move_to(x + 8.0, ly);
+        cr.line_to(x + w - 8.0, ly);
+        let _ = cr.stroke();
+    }
+    cr.restore().ok();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_hardware_meter_col(
+    cr: &cairo::Context,
+    x: f64,
+    y: f64,
+    w: f64,
+    title: &str,
+    meta: &str,
+    pct: u8,
+    ratio: f64,
+    alpha: f64,
+) {
+    let tw = measure_pango_width(cr, title, "Inter Medium 8.6");
+    draw_pango_text(
+        cr,
+        title,
+        x,
+        y,
+        tw + 2.0,
+        "Inter Medium 8.6",
+        pango::Alignment::Left,
+        (0.596, 0.596, 0.616, alpha),
+    );
+    if !meta.is_empty() {
+        draw_pango_text(
+            cr,
+            meta,
+            x + tw + 8.0,
+            y + 0.5,
+            (w - tw - 48.0).max(20.0),
+            "Inter Regular 8.2",
+            pango::Alignment::Left,
+            (0.557, 0.557, 0.576, alpha),
+        );
+    }
+    draw_pango_text(
+        cr,
+        &format!("{pct}%"),
+        x,
+        y - 1.0,
+        w,
+        "Inter SemiBold 10.2",
+        pango::Alignment::Right,
+        (0.961, 0.961, 0.969, alpha),
+    );
+
+    let bar_y = y + 20.0;
+    let bar_h = 2.5;
+    pill_path(cr, x, bar_y, w, bar_h);
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.11 * alpha);
     let _ = cr.fill();
 
-    let pad = 12.0;
-    let inner_w = (w - pad * 2.0).max(24.0);
+    let bar_rgb = if pct >= 90 {
+        (1.0, 0.27, 0.23)
+    } else if pct >= 75 {
+        (1.0, 0.62, 0.04)
+    } else {
+        (0.898, 0.898, 0.918) // #E5E5EA monochrome hardware fill
+    };
+    let fill_w = (w * ratio.clamp(0.0, 1.0)).max(if pct > 0 { bar_h } else { 0.0 });
+    if fill_w > 0.0 {
+        pill_path(cr, x, bar_y, fill_w, bar_h);
+        cr.set_source_rgba(bar_rgb.0, bar_rgb.1, bar_rgb.2, 0.92 * alpha);
+        let _ = cr.fill();
+    }
+}
 
-    // Provider name (left) + remaining % (right)
+fn draw_hardware_quota_col(
+    cr: &cairo::Context,
+    x: f64,
+    y: f64,
+    w: f64,
+    provider: &AiProviderUsage,
+    alpha: f64,
+) {
     draw_pango_text(
         cr,
         provider.name,
-        x + pad,
-        y + 10.0,
-        inner_w * 0.66,
-        "Inter SemiBold 8.4",
+        x,
+        y,
+        w * 0.68,
+        "Inter Medium 8.5",
         pango::Alignment::Left,
-        (0.86, 0.88, 0.94, alpha),
+        (0.596, 0.596, 0.616, alpha),
     );
     let pct_str = provider
         .remaining_pct
         .map(|p| format!("{p}%"))
-        .unwrap_or_else(|| "—".into());
-    let pct_rgba = if provider.remaining_pct.is_some() {
-        (0.98, 0.99, 1.0, alpha)
+        .unwrap_or_else(|| "--".into());
+    let pct_col = if provider.remaining_pct.is_some() {
+        (0.961, 0.961, 0.969, alpha)
     } else {
-        (0.56, 0.58, 0.65, alpha)
+        (0.557, 0.557, 0.576, alpha)
     };
     draw_pango_text(
         cr,
         &pct_str,
-        x + pad,
-        y + 9.5,
-        inner_w,
-        "Inter Bold 9.2",
+        x,
+        y - 0.5,
+        w,
+        "Inter SemiBold 9.2",
         pango::Alignment::Right,
-        pct_rgba,
+        pct_col,
     );
 
-    // Sleek rounded remaining bar
-    let bar_y = y + 30.0;
-    let bar_h = 5.0;
-    pill_path(cr, x + pad, bar_y, inner_w, bar_h);
+    let bar_y = y + 18.0;
+    let bar_h = 2.5;
+    pill_path(cr, x, bar_y, w, bar_h);
     cr.set_source_rgba(1.0, 1.0, 1.0, 0.11 * alpha);
     let _ = cr.fill();
 
     if let Some(pct) = provider.remaining_pct {
         let bar_rgb = if pct <= 10 {
-            (1.0, 0.271, 0.227) // Coral Red
+            (1.0, 0.27, 0.23)
         } else if pct <= 25 {
-            (1.0, 0.624, 0.039) // Warm Amber
+            (1.0, 0.62, 0.04)
         } else {
-            brand_rgb
+            (0.898, 0.898, 0.918)
         };
-        let fill_w = (inner_w * (pct as f64 / 100.0)).clamp(bar_h, inner_w);
-        pill_path(cr, x + pad, bar_y, fill_w, bar_h);
-        cr.set_source_rgba(bar_rgb.0, bar_rgb.1, bar_rgb.2, 0.94 * alpha);
-        let _ = cr.fill();
+        let fill_w = (w * (pct as f64 / 100.0)).max(if pct > 0 { bar_h } else { 0.0 });
+        if fill_w > 0.0 {
+            pill_path(cr, x, bar_y, fill_w, bar_h);
+            cr.set_source_rgba(bar_rgb.0, bar_rgb.1, bar_rgb.2, 0.92 * alpha);
+            let _ = cr.fill();
+        }
     }
 
-    // Subtle detail subtitle below bar
     draw_pango_text(
         cr,
         &provider.detail,
-        x + pad,
-        y + 40.0,
-        inner_w,
-        "Inter Medium 7.8",
+        x,
+        y + 26.0,
+        w,
+        "Inter Regular 7.8",
         pango::Alignment::Left,
-        (0.58, 0.60, 0.68, alpha),
+        (0.557, 0.557, 0.576, alpha),
     );
 }
 
@@ -5144,92 +5192,6 @@ fn draw_pango_inline(
     cr.move_to(x.round(), y.round());
     pangocairo::functions::show_layout(cr, &layout);
     w_px as f64
-}
-
-fn resource_ring_rgb(percent: u8, accent: (f64, f64, f64)) -> (f64, f64, f64) {
-    if percent >= 90 {
-        (1.0, 0.271, 0.227) // Coral Red
-    } else if percent >= 75 {
-        (1.0, 0.624, 0.039) // Warm Amber
-    } else {
-        accent
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_one_ui_resource_card(
-    cr: &cairo::Context,
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-    title: &str,
-    value: &str,
-    subtitle: &str,
-    ratio: f64,
-    ring_rgb: (f64, f64, f64),
-    alpha: f64,
-) {
-    rounded_rect_path(cr, x, y, w, h, 16.0);
-    cr.set_source_rgba(1.0, 1.0, 1.0, 0.06 * alpha);
-    let _ = cr.fill();
-
-    // Clean One UI circular progress ring (uncluttered, crisp accent dot inside)
-    let ring_r = 16.0;
-    let ring_cx = x + 31.0;
-    let ring_cy = y + h * 0.5;
-    let start_ang = -FRAC_PI_2;
-    let sweep = ratio.clamp(0.03, 1.0) * 2.0 * PI;
-
-    cr.save().ok();
-    cr.set_line_width(3.6);
-    cr.set_line_cap(cairo::LineCap::Round);
-    cr.arc(ring_cx, ring_cy, ring_r, 0.0, 2.0 * PI);
-    cr.set_source_rgba(1.0, 1.0, 1.0, 0.11 * alpha);
-    let _ = cr.stroke();
-
-    cr.new_sub_path();
-    cr.arc(ring_cx, ring_cy, ring_r, start_ang, start_ang + sweep);
-    cr.set_source_rgba(ring_rgb.0, ring_rgb.1, ring_rgb.2, 0.95 * alpha);
-    let _ = cr.stroke();
-
-    cr.arc(ring_cx, ring_cy, 3.2, 0.0, 2.0 * PI);
-    cr.set_source_rgba(ring_rgb.0, ring_rgb.1, ring_rgb.2, 0.85 * alpha);
-    let _ = cr.fill();
-    cr.restore().ok();
-
-    let text_x = ring_cx + ring_r + 14.0;
-    let text_w = (x + w - text_x - 14.0).max(40.0);
-    draw_pango_text(
-        cr,
-        title,
-        text_x,
-        y + 13.5,
-        text_w * 0.56,
-        "Inter Medium 9.2",
-        pango::Alignment::Left,
-        (0.72, 0.74, 0.80, alpha),
-    );
-    draw_pango_text(
-        cr,
-        value,
-        text_x,
-        y + 12.5,
-        text_w,
-        "Inter Bold 11.5",
-        pango::Alignment::Right,
-        (0.98, 0.98, 1.0, alpha),
-    );
-    draw_pango_text(
-        cr,
-        subtitle,
-        text_x,
-        y + 36.0,
-        text_w,
-        "Inter Medium 8.6",
-        pango::Alignment::Left,
-        (0.62, 0.64, 0.70, alpha),
-    );
 }
 
 fn draw_weather_icon(cr: &cairo::Context, cx: f64, cy: f64, r: f64, kind: WeatherKind, alpha: f64) {

@@ -121,7 +121,6 @@ pub struct IslandPhysics {
     osd_fill: Spring,
     shake_time: Option<f64>,
     wave_phase: f64,
-    clock_phase: f64,
     viz_bars: [f64; VIZ_BANDS],
     notif_anims: Vec<NotifAnim>,
 }
@@ -153,7 +152,6 @@ impl IslandPhysics {
             osd_fill: Spring::new(0.0),
             shake_time: None,
             wave_phase: 0.0,
-            clock_phase: 0.0,
             viz_bars: [0.0; VIZ_BANDS],
             notif_anims: Vec::new(),
         }
@@ -403,15 +401,7 @@ impl IslandPhysics {
         self.charge_fill.step(target_charge, 130.0, 21.0, dt);
         self.osd_fill.step(target_osd, 340.0, 34.5, dt);
 
-        if state.peek_open {
-            self.clock_phase =
-                (self.clock_phase + raw_dt * std::f64::consts::PI) % (2.0 * std::f64::consts::PI);
-        }
-        let clock_pulse = if state.peek_open {
-            0.52 + 0.48 * self.clock_phase.cos().abs()
-        } else {
-            1.0
-        };
+        let clock_pulse = 1.0;
 
         let shake_x = if let Some(t) = self.shake_time {
             let next_t = t + raw_dt;
@@ -878,9 +868,9 @@ fn target_notch_size(state: &IslandState) -> (f64, f64) {
 
     if state.peek_open {
         if state.peek_expanded {
-            return (440.0, 326.0);
+            return (424.0, 224.0);
         }
-        return ((384.0 + dots_w).min(488.0), 66.0);
+        return ((312.0 + dots_w).min(420.0), 42.0);
     }
 
     if dots > 0 {
