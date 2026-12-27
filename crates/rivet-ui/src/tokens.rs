@@ -60,7 +60,7 @@ pub fn install_base_css(high_contrast: bool) {
             gtk::style_context_add_provider_for_display(
                 &display,
                 &p,
-                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+                gtk::STYLE_PROVIDER_PRIORITY_USER + 1,
             );
             p
         });

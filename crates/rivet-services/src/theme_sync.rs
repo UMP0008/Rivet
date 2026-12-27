@@ -195,13 +195,12 @@ pub fn render_gtk_css(pal: &RivetPalette) -> String {
     let [sr, sg, sb] = pal.bg_surface_rgb;
     let op = pal.opacity;
     let glass_op = (op - 0.14).clamp(0.56, 0.80);
-    let pop_op = (op + 0.02).clamp(0.74, 0.90);
     format!(
         "/* Generated automatically by Rivet System-Wide Apple Liquid Glass Theming */\n\
          @define-color accent_color {accent};\n\
          @define-color accent_bg_color {accent};\n\
          @define-color accent_fg_color {accent_fg};\n\
-         @define-color window_bg_color rgba({vr}, {vg}, {vb}, {op:.2});\n\
+         @define-color window_bg_color rgba({vr}, {vg}, {vb}, {glass_op:.2});\n\
          @define-color window_fg_color {fg_primary};\n\
          @define-color view_bg_color rgba({vr}, {vg}, {vb}, {glass_op:.2});\n\
          @define-color view_fg_color {fg_primary};\n\
@@ -217,22 +216,19 @@ pub fn render_gtk_css(pal: &RivetPalette) -> String {
          @define-color card_bg_color rgba({sr}, {sg}, {sb}, {glass_op:.2});\n\
          @define-color card_fg_color {fg_primary};\n\
          @define-color card_shade_color transparent;\n\
-         @define-color popover_bg_color rgba({sr}, {sg}, {sb}, {pop_op:.2});\n\
+         @define-color popover_bg_color rgba({sr}, {sg}, {sb}, {op:.2});\n\
          @define-color popover_fg_color {fg_primary};\n\
-         @define-color dialog_bg_color rgba({sr}, {sg}, {sb}, {pop_op:.2});\n\
+         @define-color dialog_bg_color rgba({sr}, {sg}, {sb}, {op:.2});\n\
          @define-color dialog_fg_color {fg_primary};\n\
          @define-color shade_color rgba(0, 0, 0, 0.28);\n\n\
          /* Calm macOS-inspired Liquid Glass: seamless chrome, floating popovers, zero icon boxes */\n\
-         window, .background {{\n\
-             background-color: rgba({vr}, {vg}, {vb}, {glass_op:.2});\n\
-         }}\n\
          headerbar {{\n\
              background-color: transparent;\n\
              border: none;\n\
              box-shadow: none;\n\
          }}\n\
          popover > contents, menu, .menu {{\n\
-             background-color: rgba({sr}, {sg}, {sb}, {pop_op:.2});\n\
+             background-color: rgba({sr}, {sg}, {sb}, {op:.2});\n\
              border-radius: 16px;\n\
              border: 1px solid rgba(255, 255, 255, 0.10);\n\
              box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.14), 0 12px 32px rgba(0, 0, 0, 0.30);\n\
