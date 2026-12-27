@@ -44,36 +44,42 @@ Rectangle {
         }
     }
 
-    // 1. Pure, untouched full-bleed wallpaper (Apple macOS clarity)
-    Image {
-        id: wallpaper
+    // 1. Pure, untouched full-bleed wallpaper + edge breath wrapped in bgLayer
+    // so the liquid-glass shader refracts the exact rendered backdrop (matching brightness 1:1).
+    Item {
+        id: bgLayer
         anchors.fill: parent
-        source: config.background ? config.background : "background.jpg"
-        fillMode: Image.PreserveAspectCrop
-        smooth: true
-        asynchronous: false
-        visible: status === Image.Ready
-    }
 
-    // Whisper-light top & bottom edge breath only
-    Rectangle {
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: parent.top
-        height: parent.height * 0.25
-        gradient: Gradient {
-            GradientStop { position: 0.0; color: "#3a000000" }
-            GradientStop { position: 1.0; color: "#00000000" }
+        Image {
+            id: wallpaper
+            anchors.fill: parent
+            source: config.background ? config.background : "background.jpg"
+            fillMode: Image.PreserveAspectCrop
+            smooth: true
+            asynchronous: false
+            visible: status === Image.Ready
         }
-    }
-    Rectangle {
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        height: parent.height * 0.28
-        gradient: Gradient {
-            GradientStop { position: 0.0; color: "#00000000" }
-            GradientStop { position: 1.0; color: "#58000000" }
+
+        // Whisper-light top & bottom edge breath only
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            height: parent.height * 0.25
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: "#3a000000" }
+                GradientStop { position: 1.0; color: "#00000000" }
+            }
+        }
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            height: parent.height * 0.28
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: "#00000000" }
+                GradientStop { position: 1.0; color: "#58000000" }
+            }
         }
     }
 
@@ -201,26 +207,52 @@ Rectangle {
         spacing: 9
         opacity: root.enterOpacity
 
-        // Circular User Avatar (click to switch user if multiple exist)
-        Rectangle {
+        // Circular User Avatar (true circular mask via MultiEffect)
+        Item {
             id: avatarCircle
             anchors.horizontalCenter: parent.horizontalCenter
             width: 46
             height: 46
-            radius: 23
-            color: "#38ffffff"
-            border.width: 1
-            border.color: "#5cffffff"
-            clip: true
+
+            Rectangle {
+                id: avatarFallbackBg
+                anchors.fill: parent
+                radius: 23
+                color: "#38ffffff"
+                visible: avatarImg.status !== Image.Ready
+            }
+
+            Rectangle {
+                id: avatarMask
+                anchors.fill: parent
+                radius: 23
+                visible: false
+                layer.enabled: true
+            }
 
             Image {
                 id: avatarImg
                 anchors.fill: parent
-                anchors.margins: 1
                 source: config.avatar ? config.avatar : "avatar.png"
                 fillMode: Image.PreserveAspectCrop
                 smooth: true
-                visible: status === Image.Ready
+                visible: false
+            }
+
+            MultiEffect {
+                anchors.fill: parent
+                source: avatarImg
+                maskEnabled: true
+                maskSource: avatarMask
+                visible: avatarImg.status === Image.Ready
+            }
+
+            Rectangle {
+                anchors.fill: parent
+                radius: 23
+                color: "transparent"
+                border.width: 1
+                border.color: "#44ffffff"
             }
 
             Text {
@@ -289,7 +321,7 @@ Rectangle {
             ShaderEffectSource {
                 id: pillBgSource
                 anchors.fill: parent
-                sourceItem: wallpaper
+                sourceItem: bgLayer
                 sourceRect: Qt.rect(
                     authColumn.x + pillContainer.x,
                     authColumn.y + pillContainer.y,

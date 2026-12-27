@@ -1688,7 +1688,7 @@ fn draw_liquid_glass_pill(
         let half_h = h * 0.5;
         let rad = r.min(half_w).min(half_h);
         let bevel_w = (h * 0.36).clamp(10.0, 18.0);
-        let max_disp = bevel_w * 1.05;
+        let max_disp = bevel_w * 1.15;
 
         let l1_len = (0.62_f64 * 0.62 + 0.78 * 0.78).sqrt();
         let l1x = -0.62 / l1_len;
@@ -1751,9 +1751,9 @@ fn draw_liquid_glass_pill(
                     let wy = y + fy;
 
                     let (mut cr_v, mut cg_v, mut cb_v) = if let Some(bg) = cached_bg_pixels {
-                        let r_s = bg.sample_bilinear(wx - disp_x * 1.04, wy - disp_y * 1.04).0;
+                        let r_s = bg.sample_bilinear(wx - disp_x * 1.05, wy - disp_y * 1.05).0;
                         let g_s = bg.sample_bilinear(wx - disp_x, wy - disp_y).1;
-                        let b_s = bg.sample_bilinear(wx - disp_x * 0.96, wy - disp_y * 0.96).2;
+                        let b_s = bg.sample_bilinear(wx - disp_x * 0.95, wy - disp_y * 0.95).2;
                         (r_s, g_s, b_s)
                     } else {
                         (0.18, 0.20, 0.24)
@@ -1762,23 +1762,24 @@ fn draw_liquid_glass_pill(
                     let ndl1 = (nx * l1x + ny * l1y).max(0.0);
                     let ndl2 = (nx * l2x + ny * l2y).max(0.0);
 
-                    // Subtle internal volume shadow along bottom-right underside for 3D depth
-                    let inner_shade = 1.0 - ndl2 * slope * 0.12;
+                    // Subtle 3D internal volume shading along bottom-right curved bevel
+                    let inner_shade = 1.0 - ndl2 * slope * 0.14;
                     cr_v *= inner_shade;
                     cg_v *= inner_shade;
                     cb_v *= inner_shade;
 
-                    // Razor-thin specular hairline strictly at the physical outer 1-2px glass rim
-                    let spec1 = ndl1.powi(4) * t.powi(6) * 0.22;
-                    let spec2 = ndl2.powf(4.5) * t.powi(7) * 0.14;
-                    let edge_s = ((1.1 - edge_dist) / 1.1).clamp(0.0, 1.0);
-                    let edge_line =
-                        edge_s * edge_s * (3.0 - 2.0 * edge_s) * (0.08 + 0.22 * ndl1 + 0.12 * ndl2);
-                    let spec_total = spec1 + spec2 + edge_line;
+                    // Hairline 1px physical glass edge (mix blend so it never blows out or glows)
+                    let rim_mix = if is_error {
+                        let es = ((1.5 - edge_dist) / 1.5).clamp(0.0, 1.0);
+                        es * es * (3.0 - 2.0 * es) * 0.65
+                    } else {
+                        let es = (1.0 - edge_dist).clamp(0.0, 1.0);
+                        es * es * (3.0 - 2.0 * es) * (0.06 + 0.14 * ndl1 + 0.06 * ndl2)
+                    };
 
-                    cr_v = (cr_v + sr * spec_total).clamp(0.0, 1.0);
-                    cg_v = (cg_v + sg * spec_total).clamp(0.0, 1.0);
-                    cb_v = (cb_v + sb * spec_total).clamp(0.0, 1.0);
+                    cr_v = (cr_v + (sr - cr_v) * rim_mix).clamp(0.0, 1.0);
+                    cg_v = (cg_v + (sg - cg_v) * rim_mix).clamp(0.0, 1.0);
+                    cb_v = (cb_v + (sb - cb_v) * rim_mix).clamp(0.0, 1.0);
 
                     let out_a = (mask * alpha).clamp(0.0, 1.0);
                     let idx = row_off + (px as usize) * 4;
