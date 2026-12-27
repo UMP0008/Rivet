@@ -895,14 +895,14 @@ impl LockScreenSurface {
     }
 }
 
-/// Fast multi-octave frosted-glass blur surface built once on lock (< 3 ms).
+/// Fast crystal-clear gentle optical blur surface for Apple Clear Liquid Glass (< 2 ms).
 fn build_frosted_blur_surface(
     src: &cairo::ImageSurface,
     w: i32,
     h: i32,
 ) -> Option<cairo::ImageSurface> {
-    let w1 = (w / 10).max(16);
-    let h1 = (h / 10).max(16);
+    let w1 = (w / 5).max(32);
+    let h1 = (h / 5).max(32);
     let s1 = cairo::ImageSurface::create(cairo::Format::ARgb32, w1, h1).ok()?;
     {
         let c1 = cairo::Context::new(&s1).ok()?;
@@ -912,22 +912,11 @@ fn build_frosted_blur_surface(
         let _ = c1.paint();
     }
 
-    let w2 = (w / 26).max(8);
-    let h2 = (h / 26).max(8);
-    let s2 = cairo::ImageSurface::create(cairo::Format::ARgb32, w2, h2).ok()?;
-    {
-        let c2 = cairo::Context::new(&s2).ok()?;
-        c2.scale(w2 as f64 / w1 as f64, h2 as f64 / h1 as f64);
-        let _ = c2.set_source_surface(&s1, 0.0, 0.0);
-        c2.source().set_filter(cairo::Filter::Bilinear);
-        let _ = c2.paint();
-    }
-
     let out = cairo::ImageSurface::create(cairo::Format::ARgb32, w, h).ok()?;
     {
         let co = cairo::Context::new(&out).ok()?;
-        co.scale(w as f64 / w2 as f64, h as f64 / h2 as f64);
-        let _ = co.set_source_surface(&s2, 0.0, 0.0);
+        co.scale(w as f64 / w1 as f64, h as f64 / h1 as f64);
+        let _ = co.set_source_surface(&s1, 0.0, 0.0);
         co.source().set_filter(cairo::Filter::Bilinear);
         let _ = co.paint();
     }
@@ -1440,29 +1429,34 @@ fn draw_lock_screen(
             (dr, dg, db, date_a),
         );
 
-        // Monumental translucent Apple clock numerals
-        if shadow_a > 0.01 {
+        // Monumental 3D Clear Liquid-Glass clock numerals (wallpaper refracts right through
+        // the digits with a crisp specular crystal rim, morphing smoothly into clean AOD white).
+        let glass_mix = (1.0 - aod_ease).clamp(0.0, 1.0);
+        if glass_mix > 0.02 {
+            draw_liquid_glass_clock_text(
+                cr,
+                &time_str,
+                0.0,
+                26.0,
+                w,
+                clock_pt * 1.45,
+                &clock_font,
+                cached_blur,
+                clock_vis * glass_mix,
+            );
+        }
+        if aod_ease > 0.02 {
             draw_pango_text(
                 cr,
                 &time_str,
                 0.0,
-                30.0,
+                26.0,
                 w,
                 &clock_font,
                 pango::Alignment::Center,
-                (0.0, 0.0, 0.0, shadow_a),
+                (cr_r, cr_g, cr_b, clock_a * aod_ease),
             );
         }
-        draw_pango_text(
-            cr,
-            &time_str,
-            0.0,
-            26.0,
-            w,
-            &clock_font,
-            pango::Alignment::Center,
-            (cr_r, cr_g, cr_b, clock_a),
-        );
 
         if is_primary && aod_ease > 0.25 && !model.notification_dots.is_empty() {
             let dot_a = ((aod_ease - 0.25) / 0.75).clamp(0.0, 1.0) * clock_vis;
@@ -1503,8 +1497,85 @@ fn draw_lock_screen(
     }
 }
 
-/// Renders an authentic Apple Liquid-Glass pill/card with real blurred wallpaper refraction,
-/// luminous frosted sheen, and directional specular rim.
+/// Renders Apple iOS 26 / macOS Tahoe Clear 3D Liquid-Glass clock numerals:
+/// layered 3D shadow + refracted lensed wallpaper inside the glyph paths + crystal top sheen
+/// + razor-sharp directional specular rim stroke.
+#[allow(clippy::too_many_arguments)]
+fn draw_liquid_glass_clock_text(
+    cr: &cairo::Context,
+    text: &str,
+    x: f64,
+    y: f64,
+    max_w: f64,
+    approx_h: f64,
+    font_desc: &str,
+    cached_blur: Option<&cairo::ImageSurface>,
+    alpha: f64,
+) {
+    if alpha <= 0.01 {
+        return;
+    }
+    let layout = pangocairo::functions::create_layout(cr);
+    layout.set_font_description(Some(&pango::FontDescription::from_string(font_desc)));
+    layout.set_width((max_w * pango::SCALE as f64) as i32);
+    layout.set_alignment(pango::Alignment::Center);
+    layout.set_text(text);
+
+    // 1. Soft 3D floating drop shadow underneath the glass numerals
+    for &(dy, a) in &[(9.0, 0.14), (4.0, 0.22)] {
+        cr.save().ok();
+        cr.move_to(x, y + dy);
+        cr.set_source_rgba(0.0, 0.0, 0.0, a * alpha);
+        pangocairo::functions::show_layout(cr, &layout);
+        cr.restore().ok();
+    }
+
+    // 2. Build glyph vector path for true optical refraction inside the numerals
+    cr.save().ok();
+    cr.move_to(x, y);
+    pangocairo::functions::layout_path(cr, &layout);
+
+    // Clip to numerals and render refracted 1.09x zoomed wallpaper + clear crystal depth
+    cr.save().ok();
+    cr.clip_preserve();
+    if let Some(blur) = cached_blur {
+        let cx = x + max_w * 0.5;
+        let cy = y + approx_h * 0.5;
+        cr.save().ok();
+        cr.translate(cx, cy);
+        cr.scale(1.09, 1.09);
+        cr.translate(-cx, -cy);
+        let _ = cr.set_source_surface(blur, 0.0, 0.0);
+        cr.source().set_filter(cairo::Filter::Bilinear);
+        let _ = cr.paint_with_alpha(0.92 * alpha);
+        cr.restore().ok();
+    }
+
+    // Crystal-clear vertical liquid specular gradient (bright top glaze, clear core, caustic base)
+    let glass = cairo::LinearGradient::new(x, y, x, y + approx_h);
+    glass.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.54 * alpha);
+    glass.add_color_stop_rgba(0.28, 1.0, 1.0, 1.0, 0.16 * alpha);
+    glass.add_color_stop_rgba(0.68, 0.94, 0.97, 1.0, 0.12 * alpha);
+    glass.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.34 * alpha);
+    let _ = cr.set_source(&glass);
+    cr.rectangle(x, y, max_w, approx_h + 24.0);
+    let _ = cr.fill();
+    cr.restore().ok();
+
+    // 3. Razor-sharp 3D specular crystal rim along the glyph contour
+    let rim = cairo::LinearGradient::new(x, y, x, y + approx_h);
+    rim.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.88 * alpha);
+    rim.add_color_stop_rgba(0.45, 0.90, 0.96, 1.0, 0.30 * alpha);
+    rim.add_color_stop_rgba(1.0, 1.0, 0.97, 0.95, 0.62 * alpha);
+    let _ = cr.set_source(&rim);
+    cr.set_line_width(1.35);
+    let _ = cr.stroke();
+    cr.restore().ok();
+}
+
+/// Renders an authentic Apple Clear 3D Liquid-Glass pill/card:
+/// layered 3D lift shadow, crystal-clear 1.14x optical lens refraction (no milky fog),
+/// top meniscus glare, subtle chromatic dispersion rim, and crisp specular bevel.
 #[allow(clippy::too_many_arguments)]
 fn draw_liquid_glass_pill(
     cr: &cairo::Context,
@@ -1517,14 +1588,23 @@ fn draw_liquid_glass_pill(
     alpha: f64,
     is_error: bool,
 ) {
-    // Soft ambient lift shadow
-    cr.save().ok();
-    rounded_rect_path(cr, x, y + 4.0, w, h, r);
-    cr.set_source_rgba(0.0, 0.0, 0.0, 0.24 * alpha);
-    let _ = cr.fill();
-    cr.restore().ok();
+    // 1. Multi-layered 3D floating shadows (wide diffused lift + tight contact shadow)
+    for &(dy, spread, a) in &[(10.0, 6.0, 0.14), (4.0, 2.0, 0.22)] {
+        cr.save().ok();
+        rounded_rect_path(
+            cr,
+            x - spread * 0.5,
+            y + dy,
+            w + spread,
+            h + spread * 0.3,
+            r + spread * 0.25,
+        );
+        cr.set_source_rgba(0.0, 0.0, 0.0, a * alpha);
+        let _ = cr.fill();
+        cr.restore().ok();
+    }
 
-    // Real frosted backdrop blur with subtle optical refraction inside the pill
+    // 2. Crystal-clear 1.14x optical lens refraction inside the pill (zero milky fog!)
     cr.save().ok();
     rounded_rect_path(cr, x, y, w, h, r);
     cr.clip();
@@ -1533,35 +1613,67 @@ fn draw_liquid_glass_pill(
         let cy = y + h * 0.5;
         cr.save().ok();
         cr.translate(cx, cy);
-        cr.scale(1.06, 1.06);
+        cr.scale(1.14, 1.16);
         cr.translate(-cx, -cy);
         let _ = cr.set_source_surface(blur, 0.0, 0.0);
         cr.source().set_filter(cairo::Filter::Bilinear);
         let _ = cr.paint_with_alpha(alpha);
         cr.restore().ok();
     }
-    // Luminous Apple liquid-glass milk/crystal veil
-    let fill = cairo::LinearGradient::new(x, y, x, y + h);
-    fill.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.24 * alpha);
-    fill.add_color_stop_rgba(0.5, 0.92, 0.94, 0.98, 0.14 * alpha);
-    fill.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.18 * alpha);
-    let _ = cr.set_source(&fill);
+
+    // Ultra-clear subtle contrast veil (keeps interior transparent like pure crystal)
+    cr.set_source_rgba(0.04, 0.05, 0.08, 0.16 * alpha);
     cr.rectangle(x, y, w, h);
     let _ = cr.fill();
+
+    // 3D curved top meniscus specular glare (upper 46% liquid highlight)
+    let meniscus = cairo::LinearGradient::new(x, y, x, y + h * 0.52);
+    meniscus.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.34 * alpha);
+    meniscus.add_color_stop_rgba(0.45, 1.0, 1.0, 1.0, 0.08 * alpha);
+    meniscus.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.0);
+    let _ = cr.set_source(&meniscus);
+    cr.rectangle(x, y, w, h * 0.52);
+    let _ = cr.fill();
+
+    // Bottom internal caustic reflection
+    let caustic = cairo::LinearGradient::new(x, y + h * 0.65, x, y + h);
+    caustic.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.0);
+    caustic.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.18 * alpha);
+    let _ = cr.set_source(&caustic);
+    cr.rectangle(x, y + h * 0.65, w, h * 0.35);
+    let _ = cr.fill();
+
+    // Inner recessed chromatic/refraction thickness groove (1.6px inside rim)
+    rounded_rect_path(cr, x + 1.6, y + 1.6, w - 3.2, h - 3.2, (r - 1.6).max(1.0));
+    let inner_rim = cairo::LinearGradient::new(x, y, x + w, y + h);
+    inner_rim.add_color_stop_rgba(0.0, 0.86, 0.95, 1.0, 0.28 * alpha);
+    inner_rim.add_color_stop_rgba(0.5, 1.0, 1.0, 1.0, 0.04 * alpha);
+    inner_rim.add_color_stop_rgba(1.0, 1.0, 0.92, 0.96, 0.22 * alpha);
+    let _ = cr.set_source(&inner_rim);
+    cr.set_line_width(1.2);
+    let _ = cr.stroke();
     cr.restore().ok();
 
-    // Directional top-to-bottom specular crystal rim
-    rounded_rect_path(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, (r - 0.5).max(1.0));
+    // 3. Outer razor-sharp 3D specular crystal rim
+    rounded_rect_path(
+        cr,
+        x + 0.55,
+        y + 0.55,
+        w - 1.1,
+        h - 1.1,
+        (r - 0.55).max(1.0),
+    );
     if is_error {
-        cr.set_source_rgba(1.0, 0.34, 0.30, 0.90 * alpha);
+        cr.set_source_rgba(1.0, 0.34, 0.30, 0.92 * alpha);
     } else {
-        let rim = cairo::LinearGradient::new(x, y, x, y + h);
-        rim.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.54 * alpha);
-        rim.add_color_stop_rgba(0.5, 1.0, 1.0, 1.0, 0.16 * alpha);
-        rim.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.34 * alpha);
+        let rim = cairo::LinearGradient::new(x, y, x + w * 0.35, y + h);
+        rim.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.84 * alpha);
+        rim.add_color_stop_rgba(0.35, 1.0, 1.0, 1.0, 0.22 * alpha);
+        rim.add_color_stop_rgba(0.72, 1.0, 1.0, 1.0, 0.16 * alpha);
+        rim.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.54 * alpha);
         let _ = cr.set_source(&rim);
     }
-    cr.set_line_width(1.0);
+    cr.set_line_width(1.15);
     let _ = cr.stroke();
 }
 

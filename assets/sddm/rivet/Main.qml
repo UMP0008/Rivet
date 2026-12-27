@@ -170,6 +170,7 @@ Rectangle {
             style: Text.Normal
         }
 
+        // 3D Clear Liquid-Glass Clock Numerals (subtle floating depth shadow + crystal edge)
         Text {
             id: timeText
             anchors.horizontalCenter: parent.horizontalCenter
@@ -178,7 +179,16 @@ Rectangle {
             font.pixelSize: 124
             font.weight: Font.Bold
             font.letterSpacing: -3.5
-            color: "#dcffffff"
+            color: "#88ffffff"
+            style: Text.Outline
+            styleColor: "#ccffffff"
+            layer.enabled: true
+            layer.effect: MultiEffect {
+                shadowEnabled: true
+                shadowColor: "#48000000"
+                shadowBlur: 0.45
+                shadowVerticalOffset: 6
+            }
         }
     }
 
@@ -266,6 +276,24 @@ Rectangle {
                 NumberAnimation { target: pillContainer; property: "anchors.horizontalCenterOffset"; to: 0; duration: 45 }
             }
 
+            // Layered 3D floating shadows behind the crystal pill
+            Rectangle {
+                x: -3
+                y: 8
+                width: parent.width + 6
+                height: parent.height + 2
+                radius: 20
+                color: "#22000000"
+            }
+            Rectangle {
+                x: -1
+                y: 3
+                width: parent.width + 2
+                height: parent.height
+                radius: 18
+                color: "#30000000"
+            }
+
             Rectangle {
                 id: pillMask
                 anchors.fill: parent
@@ -274,6 +302,7 @@ Rectangle {
                 layer.enabled: true
             }
 
+            // Clear 3D Liquid Glass (gentle optical lens refraction, zero milky fog)
             Item {
                 anchors.fill: parent
                 layer.enabled: true
@@ -287,10 +316,10 @@ Rectangle {
                     anchors.fill: parent
                     sourceItem: wallpaper
                     sourceRect: Qt.rect(
-                        authColumn.x + pillContainer.x,
-                        authColumn.y + pillContainer.y,
-                        pillContainer.width,
-                        pillContainer.height
+                        authColumn.x + pillContainer.x + pillContainer.width * 0.06,
+                        authColumn.y + pillContainer.y + pillContainer.height * 0.08,
+                        pillContainer.width * 0.88,
+                        pillContainer.height * 0.84
                     )
                     visible: false
                 }
@@ -299,29 +328,62 @@ Rectangle {
                     anchors.fill: parent
                     source: pillBlurSrc
                     blurEnabled: true
-                    blur: 1.0
-                    blurMax: 44
-                    saturation: 0.25
+                    blur: 0.28
+                    blurMax: 18
+                    saturation: 0.35
+                    brightness: 0.04
                     autoPaddingEnabled: false
                 }
 
+                // Ultra-clear subtle contrast veil (no opaque white milk)
                 Rectangle {
                     anchors.fill: parent
+                    color: "#240a0c14"
+                }
+
+                // 3D curved top meniscus specular glare
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    height: parent.height * 0.52
                     gradient: Gradient {
-                        GradientStop { position: 0.0; color: "#3dffffff" }
-                        GradientStop { position: 0.5; color: "#24eceff5" }
-                        GradientStop { position: 1.0; color: "#2effffff" }
+                        GradientStop { position: 0.0; color: "#54ffffff" }
+                        GradientStop { position: 0.45; color: "#14ffffff" }
+                        GradientStop { position: 1.0; color: "#00ffffff" }
                     }
+                }
+
+                // Bottom internal caustic reflection
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: parent.height * 0.34
+                    gradient: Gradient {
+                        GradientStop { position: 0.0; color: "#00ffffff" }
+                        GradientStop { position: 1.0; color: "#2cffffff" }
+                    }
+                }
+
+                // Inner recessed chromatic/refraction thickness groove
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: 2
+                    radius: 15
+                    color: "transparent"
+                    border.width: 1
+                    border.color: "#38dcf2ff"
                 }
             }
 
-            // Directional specular crystal rim
+            // Outer razor-sharp 3D specular crystal rim
             Rectangle {
                 anchors.fill: parent
                 radius: 17
                 color: "transparent"
                 border.width: 1
-                border.color: root.errorText.length > 0 ? "#e6ff574f" : "#66ffffff"
+                border.color: root.errorText.length > 0 ? "#ebff574f" : "#b8ffffff"
                 Behavior on border.color { ColorAnimation { duration: 140 } }
             }
 
