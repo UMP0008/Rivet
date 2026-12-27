@@ -135,6 +135,27 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
             };
         };
 
+        // While the session lock screen is active, reject all interactive/privileged IPC
+        // requests so no surface or sudo prompt can open over or bypass the lock screen.
+        if shell.lock_screen.is_locked() {
+            let allowed_while_locked = matches!(
+                req,
+                IpcRequest::Ping
+                    | IpcRequest::Status
+                    | IpcRequest::LockScreen
+                    | IpcRequest::CloseAll
+                    | IpcRequest::ReloadConfig
+                    | IpcRequest::IslandCharge { .. }
+                    | IpcRequest::IslandMedia { .. }
+                    | IpcRequest::IslandClear
+            );
+            if !allowed_while_locked {
+                return IpcResponse::Error {
+                    message: "shell is locked".into(),
+                };
+            }
+        }
+
         match req {
             IpcRequest::Ping => IpcResponse::Pong,
             IpcRequest::Status => {
@@ -370,22 +391,29 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 program,
                 args,
             } => {
-                if program.trim().is_empty() {
+                if program.trim().is_empty()
+                    || program.chars().any(|c| c.is_control())
+                    || args.iter().any(|a| a.chars().any(|c| c.is_control()))
+                {
                     return IpcResponse::Error {
-                        message: "empty program".into(),
+                        message: "invalid sudo program or arguments".into(),
                     };
                 }
+                let sanitize = |s: &str| -> String {
+                    s.chars().filter(|c| !c.is_control()).collect()
+                };
+                let safe_title = sanitize(&title);
                 let cmd_preview = if args.is_empty() {
                     format!("sudo {program}")
                 } else {
                     format!("sudo {program} {}", args.join(" "))
                 };
-                let title_done = title.clone();
+                let title_done = safe_title.clone();
                 let prog_exec = program.clone();
                 let args_exec = args.clone();
                 shell
                     .dynamic_island
-                    .open_sudo_prompt(title, cmd_preview, move |password| {
+                    .open_sudo_prompt(safe_title, cmd_preview, move |mut password| {
                         let title_c = title_done.clone();
                         let prog_c = prog_exec.clone();
                         let args_c = args_exec.clone();
@@ -393,7 +421,10 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                             use std::io::Write;
                             use std::process::{Command, Stdio};
 
+                            // `-k` invalidates any cached sudo timestamp so every elevated
+                            // action requires fresh password authentication.
                             let spawn_res = Command::new("sudo")
+                                .arg("-k")
                                 .arg("-S")
                                 .arg("-p")
                                 .arg("")
@@ -405,6 +436,7 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                                 .stderr(Stdio::piped())
                                 .spawn();
                             let Ok(mut child) = spawn_res else {
+                                rivet_services::auth::zeroize_string(&mut password);
                                 glib::MainContext::default().invoke(move || {
                                     with_island(|island| {
                                         island.set_sudo_error("Failed to launch sudo".into());
@@ -417,6 +449,7 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                                 let _ = stdin.write_all(b"\n");
                                 let _ = stdin.flush();
                             }
+                            rivet_services::auth::zeroize_string(&mut password);
                             drop(password);
 
                             let out = child.wait_with_output();

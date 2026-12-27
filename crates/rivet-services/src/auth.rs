@@ -5,7 +5,9 @@
 //! credentials. Passwords are zeroized immediately after authentication completes.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::os::unix::fs::MetadataExt;
 use std::ptr;
+use std::sync::atomic::{Ordering, compiler_fence};
 
 const PAM_SUCCESS: c_int = 0;
 const PAM_PROMPT_ECHO_OFF: c_int = 1;
@@ -56,7 +58,9 @@ unsafe extern "C" {
 
 unsafe extern "C" {
     fn calloc(nmemb: usize, size: usize) -> *mut c_void;
+    fn free(ptr: *mut c_void);
     fn strdup(s: *const c_char) -> *mut c_char;
+    fn strlen(s: *const c_char) -> usize;
 }
 
 struct ConvData {
@@ -90,6 +94,19 @@ unsafe extern "C" fn pam_conv_callback(
         if style == PAM_PROMPT_ECHO_OFF || style == PAM_PROMPT_ECHO_ON {
             let dup = unsafe { strdup(data.password.as_ptr()) };
             if dup.is_null() {
+                // Zeroize and free any previously allocated response buffers before failing.
+                for j in 0..i {
+                    let prev = unsafe { (*responses.add(j)).resp };
+                    if !prev.is_null() {
+                        let len = unsafe { strlen(prev) };
+                        for k in 0..len {
+                            unsafe { ptr::write_volatile(prev.add(k), 0) };
+                        }
+                        compiler_fence(Ordering::SeqCst);
+                        unsafe { free(prev.cast::<c_void>()) };
+                    }
+                }
+                unsafe { free(responses.cast::<c_void>()) };
                 return PAM_CONV_ERR;
             }
             unsafe {
@@ -105,20 +122,43 @@ unsafe extern "C" fn pam_conv_callback(
     PAM_SUCCESS
 }
 
-/// Returns the current Linux session username (`$USER`, falling back to `whoami`).
+/// Returns the current Linux session username resolved from our real process UID
+/// via `/etc/passwd` (avoiding spoofable `$USER`), falling back to `whoami` and `$USER`.
 pub fn current_username() -> String {
-    if let Ok(u) = std::env::var("USER")
-        && !u.trim().is_empty()
+    if let Ok(meta) = std::fs::metadata("/proc/self")
+        && let Some(user) = lookup_passwd_username(meta.uid())
     {
-        return u.trim().to_string();
+        return user;
     }
-    std::process::Command::new("whoami")
+    if let Some(u) = std::process::Command::new("whoami")
         .output()
         .ok()
         .and_then(|o| String::from_utf8(o.stdout).ok())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
+    {
+        return u;
+    }
+    std::env::var("USER")
+        .ok()
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty())
         .unwrap_or_else(|| "user".to_string())
+}
+
+fn lookup_passwd_username(uid: u32) -> Option<String> {
+    let raw = std::fs::read_to_string("/etc/passwd").ok()?;
+    let uid_str = uid.to_string();
+    for line in raw.lines() {
+        let mut parts = line.split(':');
+        let name = parts.next()?.trim();
+        let _pw = parts.next()?;
+        let field_uid = parts.next()?.trim();
+        if field_uid == uid_str && !name.is_empty() {
+            return Some(name.to_string());
+        }
+    }
+    None
 }
 
 /// Verifies `password` against Linux PAM (`login` service) for the current user.
@@ -161,13 +201,14 @@ pub fn verify_password(username: &str, mut password: String) -> Result<(), Strin
     }
 }
 
-/// Overwrites every byte of a `String` with zeros using volatile writes.
+/// Overwrites every byte of a `String` with zeros using volatile writes + compiler fence.
 pub fn zeroize_string(s: &mut String) {
     // Safety: writing `0u8` leaves valid UTF-8 (all NULs) before clearing length.
     let bytes = unsafe { s.as_bytes_mut() };
     for b in bytes.iter_mut() {
         unsafe { ptr::write_volatile(b, 0) };
     }
+    compiler_fence(Ordering::SeqCst);
     s.clear();
 }
 
@@ -176,6 +217,7 @@ fn zeroize_cstring(c: &mut CString) {
     for b in owned.iter_mut() {
         unsafe { ptr::write_volatile(b, 0) };
     }
+    compiler_fence(Ordering::SeqCst);
 }
 
 /// Helper for formatting PAM debug names cleanly in tests.

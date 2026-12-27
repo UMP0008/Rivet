@@ -5,10 +5,12 @@ use std::io;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 
 const PROBE_TIMEOUT: Duration = Duration::from_millis(150);
+const IPC_READ_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_IPC_LINE_BYTES: u64 = 64 * 1024;
 
 pub enum BindOutcome {
     Bound(IpcServer),
@@ -30,6 +32,7 @@ impl IpcServer {
 
         match UnixListener::bind(path) {
             Ok(listener) => {
+                let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
                 let inode = fs::symlink_metadata(path).ok().map(|m| m.ino());
                 return Ok(BindOutcome::Bound(Self {
                     listener,
@@ -63,6 +66,7 @@ impl IpcServer {
             {
                 fs::remove_file(path)?;
                 let listener = UnixListener::bind(path)?;
+                let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
                 let inode = fs::symlink_metadata(path).ok().map(|m| m.ino());
                 Ok(BindOutcome::Bound(Self {
                     listener,
@@ -114,11 +118,41 @@ where
     F: Fn(IpcRequest) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = IpcResponse> + Send,
 {
+    // Enforce same-UID peer authentication via SO_PEERCRED before reading any bytes.
+    if let Ok(cred) = stream.peer_cred()
+        && cred.uid() != current_uid()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "IPC peer UID mismatch",
+        ));
+    }
+
     let (reader, mut writer) = stream.into_split();
-    let mut reader = BufReader::new(reader);
+    let mut reader = BufReader::new(reader.take(MAX_IPC_LINE_BYTES));
     let mut line = String::new();
-    if reader.read_line(&mut line).await? == 0 {
+    let read_res = tokio::time::timeout(IPC_READ_TIMEOUT, reader.read_line(&mut line)).await;
+    let n = match read_res {
+        Ok(Ok(n)) => n,
+        Ok(Err(e)) => return Err(e),
+        Err(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "IPC request read timed out",
+            ));
+        }
+    };
+    if n == 0 {
         return Ok(());
+    }
+    if n as u64 >= MAX_IPC_LINE_BYTES && !line.ends_with('\n') {
+        let resp = IpcResponse::Error {
+            message: "IPC request exceeds maximum allowed size".into(),
+        };
+        let encoded =
+            encode_line(&resp).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+        writer.write_all(encoded.as_bytes()).await?;
+        return writer.flush().await;
     }
 
     let response = match decode_line::<IpcRequest>(&line) {

@@ -620,15 +620,18 @@ async fn cycle_power_profile() {
 }
 
 fn spawn_screenshot() {
-    let _ = std::process::Command::new("sh")
-        .args([
-            "-c",
-            "sleep 0.2 && \"$HOME/.local/bin/rivet-screenshot\"",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) else {
+        return;
+    };
+    let bin = std::path::PathBuf::from(home).join(".local/bin/rivet-screenshot");
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let _ = Command::new(bin)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    });
 }
 
 async fn query_wifi_state(conn: Option<&Connection>) -> (bool, Option<String>) {

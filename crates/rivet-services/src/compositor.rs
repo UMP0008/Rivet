@@ -247,6 +247,9 @@ impl HyprlandBackend {
     }
 
     pub async fn focus_window(&self, address: &str) {
+        if !is_valid_hypr_address(address) {
+            return;
+        }
         let cmd = format!(r#"dispatch hl.dsp.focus({{ window = "address:{address}" }})"#);
         let _ = self.send_cmd(&cmd).await;
         let _ = self
@@ -256,6 +259,9 @@ impl HyprlandBackend {
 
     /// Moves a window cleanly to `special:minimized` without switching the active workspace.
     pub async fn minimize_window(&self, address: &str) {
+        if !is_valid_hypr_address(address) {
+            return;
+        }
         let cmd = format!(
             r#"dispatch hl.dsp.window.move({{ workspace = "special:minimized", window = "address:{address}", silent = true }})"#
         );
@@ -264,6 +270,9 @@ impl HyprlandBackend {
 
     /// Moves a specific window silently to the target workspace (used by Overview drag-and-drop).
     pub async fn move_window_to_workspace(&self, address: &str, workspace_id: i32) {
+        if !is_valid_hypr_address(address) {
+            return;
+        }
         let target = workspace_id.max(1);
         let cmd = format!(
             r#"dispatch hl.dsp.window.move({{ workspace = {target}, window = "address:{address}", silent = true }})"#
@@ -301,6 +310,9 @@ impl HyprlandBackend {
     /// Restores a minimized window onto the active workspace (or switches to another workspace
     /// if the window lives there), focuses it, and brings it cleanly to the front.
     pub async fn restore_or_focus_window(&self, address: &str) {
+        if !is_valid_hypr_address(address) {
+            return;
+        }
         let (clients, active_ws) =
             tokio::join!(self.query_clients(), self.query_active_workspace_id());
         if let Some(win) = clients.iter().find(|w| w.address == address) {
@@ -388,6 +400,9 @@ impl HyprlandBackend {
         let active_ws = self.query_active_workspace_id().await;
         let was_floating = self.query_active_window_floating().await;
         if let Some(ref addr) = active_addr {
+            if !is_valid_hypr_address(addr) {
+                return;
+            }
             if was_floating {
                 // Unmaximize any covering window on this workspace so Hyprland dwindle
                 // immediately arranges all tiled windows side-by-side.
@@ -575,9 +590,29 @@ impl HyprlandBackend {
     }
 }
 
+/// Validates that a Hyprland window address is strictly `0x` followed by 1..=20 hex digits,
+/// preventing Lua dispatch string injection when interpolating into `hl.dsp.*` commands.
+pub fn is_valid_hypr_address(address: &str) -> bool {
+    let Some(hex) = address.strip_prefix("0x") else {
+        return false;
+    };
+    !hex.is_empty() && hex.len() <= 20 && hex.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_hyprland_window_addresses_strictly() {
+        assert!(is_valid_hypr_address("0x55a1b2c3d4e5"));
+        assert!(is_valid_hypr_address("0x1a2B"));
+        assert!(!is_valid_hypr_address(""));
+        assert!(!is_valid_hypr_address("55a1b2c3"));
+        assert!(!is_valid_hypr_address("0x"));
+        assert!(!is_valid_hypr_address(r#"0x1234", os.execute("id")"#));
+        assert!(!is_valid_hypr_address("0x1234\n"));
+    }
 
     #[test]
     fn parses_hyprland_workspace_focusedmon_and_window_events() {

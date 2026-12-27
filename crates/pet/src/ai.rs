@@ -116,6 +116,11 @@ impl CompanionAiConfig {
         if let Ok(raw) = std::fs::read_to_string(&path)
             && let Ok(cfg) = toml::from_str::<Self>(&raw)
         {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+            }
             return cfg;
         }
         if !path.exists() {
@@ -154,6 +159,11 @@ kokoro_pitch = 2.5
 tts_script = \"\"
 ";
             let _ = std::fs::write(&path, template);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+            }
         }
         Self::default()
     }
@@ -531,6 +541,12 @@ fn call_groq_once(
         obj.insert("reasoning_effort".into(), json!("low"));
     }
 
+    // Pass the Authorization header via an ephemeral 0o600 header file (`-H @path`)
+    // instead of a CLI argument so the API key is never exposed in `/proc/<pid>/cmdline`.
+    let header_guard = EphemeralHeaderFile::create(&format!("Authorization: Bearer {api_key}"))
+        .map_err(|e| format!("Could not prepare secure auth header: {e}"))?;
+    let header_arg = format!("@{}", header_guard.path.display());
+
     let mut child = Command::new("curl")
         .args([
             "-sS",
@@ -542,7 +558,7 @@ fn call_groq_once(
             "-H",
             "Content-Type: application/json",
             "-H",
-            &format!("Authorization: Bearer {api_key}"),
+            &header_arg,
             "--data-binary",
             "@-",
         ])
@@ -624,6 +640,9 @@ fn run_observation_tool(cfg: &CompanionAiConfig, tool: &AgentTool) -> String {
             let Some(path) = expand_home_path(raw_path) else {
                 return "Invalid path".into();
             };
+            if is_sensitive_read_path(&path) {
+                return "Access denied: reading credential, key, or secret files is blocked.".into();
+            }
             match std::fs::read_to_string(&path) {
                 Ok(s) => truncate_chars(&s, 1800),
                 Err(e) => format!("Cannot read {}: {e}", path.display()),
@@ -1159,9 +1178,137 @@ fn play_audio_file(path: &PathBuf) -> bool {
     false
 }
 
+/// Ephemeral `0o600` file for passing `Authorization` headers to `curl -H @path`
+/// without leaking API keys in `/proc/<pid>/cmdline`. Overwritten & unlinked on drop.
+struct EphemeralHeaderFile {
+    path: PathBuf,
+    len: usize,
+}
+
+impl EphemeralHeaderFile {
+    fn create(header_line: &str) -> std::io::Result<Self> {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+        let dir = std::env::var_os("XDG_RUNTIME_DIR")
+            .filter(|v| !v.is_empty())
+            .map(|d| PathBuf::from(d).join("rivet"))
+            .unwrap_or_else(std::env::temp_dir);
+        std::fs::create_dir_all(&dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
+
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!("groq-hdr-{}-{seq}.tmp", std::process::id()));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&path)?;
+        let bytes = header_line.as_bytes();
+        file.write_all(bytes)?;
+        file.flush()?;
+        Ok(Self {
+            path,
+            len: bytes.len(),
+        })
+    }
+}
+
+impl Drop for EphemeralHeaderFile {
+    fn drop(&mut self) {
+        if self.len > 0
+            && let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(&self.path)
+        {
+            use std::io::Write;
+            let zeros = vec![0u8; self.len];
+            let _ = f.write_all(&zeros);
+            let _ = f.flush();
+        }
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Blocks the LLM `ReadFile` tool from exfiltrating SSH keys, cloud credentials,
+/// Rivet's own API key config, `.env` secrets, or `/etc/shadow` / `/proc`.
+fn is_sensitive_read_path(path: &std::path::Path) -> bool {
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let s = resolved.to_string_lossy().to_ascii_lowercase();
+
+    if s.starts_with("/proc/") || s.starts_with("/sys/") || s == "/etc/shadow" || s == "/etc/gshadow"
+    {
+        return true;
+    }
+
+    const BLOCKED_SEGMENTS: &[&str] = &[
+        "/.ssh/",
+        "/.gnupg/",
+        "/.aws/",
+        "/.kube/",
+        "/.password-store/",
+        "/.local/share/keyrings/",
+    ];
+    if BLOCKED_SEGMENTS.iter().any(|seg| s.contains(seg)) {
+        return true;
+    }
+
+    let file_name = resolved
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    matches!(
+        file_name.as_str(),
+        "companion-ai.toml"
+            | ".netrc"
+            | ".git-credentials"
+            | ".npmrc"
+            | ".pypirc"
+            | ".env"
+            | "id_rsa"
+            | "id_ed25519"
+            | "id_ecdsa"
+            | "id_dsa"
+            | "credentials"
+            | "credentials.json"
+            | "auth.json"
+            | "secrets.toml"
+            | "secrets.yaml"
+            | "secrets.json"
+    ) || file_name.starts_with(".env.")
+        || file_name.ends_with(".pem")
+        || file_name.ends_with(".key")
+        || file_name.ends_with(".p12")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blocks_sensitive_secret_paths_in_read_tool() {
+        assert!(is_sensitive_read_path(std::path::Path::new(
+            "/home/user/.ssh/id_ed25519"
+        )));
+        assert!(is_sensitive_read_path(std::path::Path::new(
+            "/home/user/.config/rivet/companion-ai.toml"
+        )));
+        assert!(is_sensitive_read_path(std::path::Path::new(
+            "/home/user/project/.env.local"
+        )));
+        assert!(is_sensitive_read_path(std::path::Path::new("/etc/shadow")));
+        assert!(!is_sensitive_read_path(std::path::Path::new(
+            "/home/user/notes.md"
+        )));
+    }
 
     #[test]
     fn parses_emotion_and_multi_commands() {
