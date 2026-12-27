@@ -1960,43 +1960,11 @@ fn draw_liquid_glass_clock_text(
 
             for px in 0..sw {
                 let i = row_i + px;
-                let idx = row_o + px * 4;
-
-                // Floating-just-over-surface 2-layer shadow + subtle bottom caustic light transmission
-                let sh_amb = if px >= 4 && py >= 10 {
-                    let d_amb = sdf[(py - 10) * sw + (px - 4)];
-                    smoothstep(20.0, -5.0, d_amb) * 0.20
-                } else {
-                    0.0
-                };
-                let sh_near = if px >= 2 && py >= 4 {
-                    let d_near = sdf[(py - 4) * sw + (px - 2)];
-                    smoothstep(7.0, -2.0, d_near) * 0.12
-                } else {
-                    0.0
-                };
-                let sh_a = (sh_amb + sh_near).clamp(0.0, 0.30);
-
-                let caustic_lift = if px >= 1 && py >= 5 {
-                    let d_c = sdf[(py - 5) * sw + (px - 1)];
-                    if d_c > -1.0 {
-                        smoothstep(9.0, 0.5, (d_c - 1.5).abs()) * 0.06
-                    } else {
-                        0.0
-                    }
-                } else {
-                    0.0
-                };
-                let bg_a = caustic_lift + sh_a * (1.0 - caustic_lift);
-
                 let m = alpha_f[i];
                 if m <= 0.001 {
-                    data[idx] = (caustic_lift * 255.0 + 0.5) as u8;
-                    data[idx + 1] = (caustic_lift * 255.0 + 0.5) as u8;
-                    data[idx + 2] = (caustic_lift * 255.0 + 0.5) as u8;
-                    data[idx + 3] = (bg_a * 255.0 + 0.5) as u8;
                     continue;
                 }
+                let idx = row_o + px * 4;
 
                 let xl = px.saturating_sub(1);
                 let xr = (px + 1).min(sw - 1);
@@ -2071,11 +2039,11 @@ fn draw_liquid_glass_clock_text(
                 cg_v = (cg_v + (1.0 - cg_v) * spec_mix).clamp(0.0, 1.0);
                 cb_v = (cb_v + (1.0 - cb_v) * spec_mix).clamp(0.0, 1.0);
 
-                // Exact premultiplied Porter-Duff: glass OVER (caustic OVER shadow)
-                let final_r = cr_v * m + caustic_lift * (1.0 - m);
-                let final_g = cg_v * m + caustic_lift * (1.0 - m);
-                let final_b = cb_v * m + caustic_lift * (1.0 - m);
-                let out_a = (m + bg_a * (1.0 - m)).clamp(0.0, 1.0);
+                // Pure shadowless premultiplied clear liquid glass
+                let final_r = cr_v * m;
+                let final_g = cg_v * m;
+                let final_b = cb_v * m;
+                let out_a = m.clamp(0.0, 1.0);
                 data[idx] = (final_b * 255.0 + 0.5) as u8;
                 data[idx + 1] = (final_g * 255.0 + 0.5) as u8;
                 data[idx + 2] = (final_r * 255.0 + 0.5) as u8;
@@ -2206,7 +2174,7 @@ fn draw_liquid_glass_pill(
     let refr_scale = glass_refraction.clamp(0.25, 1.75);
     let rim_scale = glass_rim_opacity.clamp(0.0, 1.5);
 
-    let sh_pad = 32_i32;
+    let sh_pad = 2_i32;
     let pad_f = sh_pad as f64;
     let iw = w.ceil() as i32;
     let ih = h.ceil() as i32;
@@ -2258,19 +2226,6 @@ fn draw_liquid_glass_pill(
                     let fx = px as f64 + 0.5 - pad_f;
                     let p_x = fx - half_w;
 
-                    // Floating-just-over-surface 2-layer 3D shadow + translucent bottom caustic pool
-                    let d_amb = sdf_box(p_x - 3.5, p_y - 10.0);
-                    let d_near = sdf_box(p_x - 1.5, p_y - 4.0);
-                    let sh_amb = smoothstep(22.0, -6.0, d_amb) * 0.19;
-                    let sh_near = smoothstep(7.5, -2.5, d_near) * 0.11;
-                    let sh = (sh_amb + sh_near).clamp(0.0, 0.28);
-
-                    let d_caustic = sdf_box(p_x - 1.0, p_y - 5.5);
-                    let caustic_zone = smoothstep(10.0, 0.5, (d_caustic + 1.5).abs())
-                        * smoothstep(-2.0, 8.0, p_y - half_h + 6.0);
-                    let caustic_lift = caustic_zone * 0.085;
-                    let bg_a = caustic_lift + sh * (1.0 - caustic_lift);
-
                     // Exact rounded-box SDF with true 4x RGSS MSAA for silky borders
                     let d = sdf_box(p_x, p_y);
                     let mut mask = 0.0;
@@ -2286,14 +2241,10 @@ fn draw_liquid_glass_pill(
                         rim_band_aa +=
                             0.25 * smoothstep(-0.2, 1.0, -ds) * smoothstep(2.9, 1.0, -ds);
                     }
-                    let idx = row_off + (px as usize) * 4;
                     if mask <= 0.001 {
-                        data[idx] = (caustic_lift * alpha * 255.0 + 0.5) as u8;
-                        data[idx + 1] = (caustic_lift * alpha * 255.0 + 0.5) as u8;
-                        data[idx + 2] = (caustic_lift * alpha * 255.0 + 0.5) as u8;
-                        data[idx + 3] = (bg_a * alpha * 255.0 + 0.5) as u8;
                         continue;
                     }
+                    let idx = row_off + (px as usize) * 4;
 
                     // C1-smooth analytical outward normal of rounded-box SDF
                     let qx = p_x.abs() - half_w + rad;
@@ -2374,14 +2325,11 @@ fn draw_liquid_glass_pill(
                     cg_v = (cg_v + (sg - cg_v) * rim_mix).clamp(0.0, 1.0);
                     cb_v = (cb_v + (sb - cb_v) * rim_mix).clamp(0.0, 1.0);
 
-                    // Exact premultiplied Porter-Duff: glass OVER (caustic OVER shadow)
-                    let final_r = (cr_v * mask + caustic_lift * (1.0 - mask)) * alpha;
-                    let final_g = (cg_v * mask + caustic_lift * (1.0 - mask)) * alpha;
-                    let final_b = (cb_v * mask + caustic_lift * (1.0 - mask)) * alpha;
-                    let out_a = ((mask + bg_a * (1.0 - mask)) * alpha).clamp(0.0, 1.0);
-                    data[idx] = (final_b * 255.0 + 0.5) as u8;
-                    data[idx + 1] = (final_g * 255.0 + 0.5) as u8;
-                    data[idx + 2] = (final_r * 255.0 + 0.5) as u8;
+                    // Pure shadowless premultiplied clear liquid glass
+                    let out_a = (mask * alpha).clamp(0.0, 1.0);
+                    data[idx] = (cb_v * out_a * 255.0 + 0.5) as u8;
+                    data[idx + 1] = (cg_v * out_a * 255.0 + 0.5) as u8;
+                    data[idx + 2] = (cr_v * out_a * 255.0 + 0.5) as u8;
                     data[idx + 3] = (out_a * 255.0 + 0.5) as u8;
                 }
             }
