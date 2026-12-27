@@ -1544,21 +1544,13 @@ fn draw_lock_screen(
             && let Some(pct) = model.battery_percent
         {
             let bat_a = ((aod_ease - 0.25) / 0.75).clamp(0.0, 1.0) * clock_vis;
-            let bat_str = if model.battery_charging {
-                format!("Charging · {pct}%")
-            } else {
-                format!("{pct}%")
-            };
-            let bat_font = format!("{ui_family} Medium 9.2");
-            draw_pango_text(
+            draw_battery_icon(
                 cr,
-                &bat_str,
-                burn_x,
-                h - 52.0 + burn_y * 0.4,
-                w,
-                &bat_font,
-                pango::Alignment::Center,
-                (0.76, 0.78, 0.84, 0.42 * bat_a),
+                w * 0.5 - 13.75 + burn_x,
+                h - 46.0 + burn_y * 0.4,
+                pct,
+                model.battery_charging,
+                0.58 * bat_a,
             );
         }
     }
@@ -1744,6 +1736,41 @@ fn draw_liquid_glass_clock_text(
         };
     }
 
+    // Exact integer-radius morphological opening (convex corners) + subtle closing (concave
+    // notches) turns sharp 90° font corners into smooth liquid arcs with 0.00 px straight-edge
+    // drift on any font.
+    let r_round = (ink_h as f64 * 0.042).round().clamp(3.0, 5.0);
+    let in_eroded: Vec<bool> = sdf.iter().map(|&d| d <= -r_round).collect();
+    if in_eroded.iter().any(|&b| b) {
+        let not_eroded: Vec<bool> = in_eroded.iter().map(|&b| !b).collect();
+        let d_in_e = exact_edt_2d(&in_eroded, sw, sh);
+        let d_out_e = exact_edt_2d(&not_eroded, sw, sh);
+        for i in 0..(sw * sh) {
+            let sdf_e = if in_eroded[i] {
+                -(d_in_e[i] - 0.5)
+            } else {
+                d_out_e[i] - 0.5
+            };
+            sdf[i] = sdf_e - r_round;
+        }
+
+        let r_close = 2.0_f64;
+        let far_out: Vec<bool> = sdf.iter().map(|&d| d >= r_close).collect();
+        if far_out.iter().any(|&b| b) && far_out.iter().any(|&b| !b) {
+            let near_in: Vec<bool> = far_out.iter().map(|&b| !b).collect();
+            let d_far = exact_edt_2d(&far_out, sw, sh);
+            let d_near = exact_edt_2d(&near_in, sw, sh);
+            for i in 0..(sw * sh) {
+                let sdf_c = if far_out[i] {
+                    d_far[i] - 0.5
+                } else {
+                    -(d_near[i] - 0.5)
+                };
+                sdf[i] = sdf_c + r_close;
+            }
+        }
+    }
+
     // Separable 2-pass [0.25, 0.5, 0.25] smoothing strictly for butter-smooth antialiased normals.
     let mut sdf_h = vec![0.0; sw * sh];
     let mut sdf_smooth = sdf.clone();
@@ -1789,6 +1816,20 @@ fn draw_liquid_glass_clock_text(
         (ts * ts * (0.22 + 0.78 * ts.powf(1.8))) * max_throw
     };
 
+    let sample_sdf = |fx: f64, fy: f64| -> f64 {
+        let x0 = (fx.floor() as isize).clamp(0, sw as isize - 1) as usize;
+        let y0 = (fy.floor() as isize).clamp(0, sh as isize - 1) as usize;
+        let x1 = (x0 + 1).min(sw - 1);
+        let y1 = (y0 + 1).min(sh - 1);
+        let tx = (fx - x0 as f64).clamp(0.0, 1.0);
+        let ty = (fy - y0 as f64).clamp(0.0, 1.0);
+        let v00 = sdf[y0 * sw + x0];
+        let v10 = sdf[y0 * sw + x1];
+        let v01 = sdf[y1 * sw + x0];
+        let v11 = sdf[y1 * sw + x1];
+        (v00 * (1.0 - tx) + v10 * tx) * (1.0 - ty) + (v01 * (1.0 - tx) + v11 * tx) * ty
+    };
+
     let out_stride = out_surf.stride() as usize;
     if let Ok(mut data) = out_surf.data() {
         for py in 0..sh {
@@ -1828,7 +1869,18 @@ fn draw_liquid_glass_clock_text(
                 };
                 let bg_a = caustic_lift + sh_a * (1.0 - caustic_lift);
 
-                let m = alpha_f[i];
+                let mut m = 0.0;
+                let mut rim_band_aa = 0.0;
+                for &(ox, oy) in &[
+                    (-0.125, -0.375),
+                    (0.375, -0.125),
+                    (-0.375, 0.125),
+                    (0.125, 0.375),
+                ] {
+                    let ds = sample_sdf(px as f64 + ox, py as f64 + oy);
+                    m += 0.25 * smoothstep(0.65, -0.65, ds);
+                    rim_band_aa += 0.25 * smoothstep(-0.2, 1.0, -ds) * smoothstep(3.0, 1.0, -ds);
+                }
                 if m <= 0.001 {
                     data[idx] = (caustic_lift * 255.0 + 0.5) as u8;
                     data[idx + 1] = (caustic_lift * 255.0 + 0.5) as u8;
@@ -1899,8 +1951,8 @@ fn draw_liquid_glass_clock_text(
                 cb_v += (1.0 - cb_v) * lift;
 
                 // Soft translucent v9 Fresnel rim + silky 3D dome catchlight (never a chalk wire)
-                let rim_band = smoothstep(-0.2, 1.0, -d) * smoothstep(3.0, 1.0, -d);
-                let aniso_rim = rim_band * (0.06 + 0.36 * ndl1.powf(1.6) + 0.24 * ndl2.powf(1.85));
+                let aniso_rim =
+                    rim_band_aa * (0.06 + 0.36 * ndl1.powf(1.6) + 0.24 * ndl2.powf(1.85));
                 let dome_catch = ndl1.powf(2.2)
                     * smoothstep(7.0, 1.2, edge_dist)
                     * smoothstep(0.0, 1.2, edge_dist)
@@ -2170,6 +2222,96 @@ fn load_rivet_logo_pixbuf(size: i32) -> Option<Pixbuf> {
     None
 }
 
+fn draw_battery_icon(cr: &cairo::Context, x: f64, cy: f64, pct: u8, charging: bool, alpha: f64) {
+    if alpha <= 0.005 {
+        return;
+    }
+    let body_w = 24.0;
+    let body_h = 12.0;
+    let body_r = 3.2;
+    let body_y = cy - body_h * 0.5;
+
+    cr.save().ok();
+
+    // Subtle dark interior backdrop for legibility on bright wallpapers
+    rounded_rect_path(
+        cr,
+        x + 0.6,
+        body_y + 0.6,
+        body_w - 1.2,
+        body_h - 1.2,
+        body_r - 0.5,
+    );
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.18 * alpha);
+    let _ = cr.fill();
+
+    // Crisp outer capsule stroke
+    rounded_rect_path(
+        cr,
+        x + 0.5,
+        body_y + 0.5,
+        body_w - 1.0,
+        body_h - 1.0,
+        body_r,
+    );
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.72 * alpha);
+    cr.set_line_width(1.15);
+    let _ = cr.stroke();
+
+    // Positive terminal nub on right edge
+    rounded_rect_path(cr, x + body_w + 1.2, cy - 2.3, 2.0, 4.6, 1.0);
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.64 * alpha);
+    let _ = cr.fill();
+
+    // Inner charge level bar
+    let ix = x + 2.0;
+    let iy = body_y + 2.0;
+    let max_w = body_w - 4.0;
+    let ih = body_h - 4.0;
+    let ir = 1.6_f64;
+    let fill_w = if pct == 0 {
+        0.0
+    } else {
+        (max_w * (pct.min(100) as f64 / 100.0)).clamp(1.8, max_w)
+    };
+    if fill_w > 0.0 {
+        let (fr, fg, fb, fa) = if charging {
+            (0.20, 0.84, 0.42, 0.96 * alpha)
+        } else if pct <= 10 {
+            (1.0, 0.28, 0.24, 0.96 * alpha)
+        } else if pct <= 20 {
+            (1.0, 0.65, 0.14, 0.96 * alpha)
+        } else {
+            (1.0, 1.0, 1.0, 0.90 * alpha)
+        };
+        rounded_rect_path(cr, ix, iy, fill_w, ih, ir.min(fill_w * 0.5));
+        cr.set_source_rgba(fr, fg, fb, fa);
+        let _ = cr.fill();
+    }
+
+    // Miniature vector lightning bolt when charging
+    if charging {
+        let bx = x + body_w * 0.5;
+        cr.new_path();
+        cr.move_to(bx + 0.8, cy - 4.8);
+        cr.line_to(bx - 2.9, cy + 0.4);
+        cr.line_to(bx - 0.2, cy + 0.4);
+        cr.line_to(bx - 0.8, cy + 4.8);
+        cr.line_to(bx + 2.9, cy - 0.4);
+        cr.line_to(bx + 0.2, cy - 0.4);
+        cr.close_path();
+
+        cr.set_line_join(cairo::LineJoin::Round);
+        cr.set_line_width(1.2);
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.38 * alpha);
+        let _ = cr.stroke_preserve();
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.96 * alpha);
+        let _ = cr.fill();
+    }
+
+    cr.restore().ok();
+}
+
 fn draw_status_strip(
     cr: &cairo::Context,
     right_x: f64,
@@ -2178,32 +2320,34 @@ fn draw_status_strip(
     ui_family: &str,
     alpha: f64,
 ) {
-    // Bare typographic status readout (zero pill boxes).
-    let mut parts: Vec<String> = Vec::new();
+    // Minimal vector battery icon on the right edge + quiet typographic connectivity labels.
+    if let Some(pct) = model.battery_percent {
+        draw_battery_icon(cr, right_x - 27.5, cy, pct, model.battery_charging, alpha);
+    }
+
+    let mut parts: Vec<&str> = Vec::new();
     if model.wifi_connected {
-        parts.push("WIFI".into());
+        parts.push("WIFI");
     }
     if model.bluetooth_connected {
-        parts.push("BT".into());
-    }
-    if let Some(pct) = model.battery_percent {
-        if model.battery_charging {
-            parts.push(format!("⚡ {pct}%"));
-        } else {
-            parts.push(format!("{pct}%"));
-        }
+        parts.push("BT");
     }
     if parts.is_empty() {
         return;
     }
+    let text_right = if model.battery_percent.is_some() {
+        right_x - 39.5
+    } else {
+        right_x
+    };
     let text = parts.join("  ·  ");
     let font = format!("{ui_family} Medium 9.0");
     draw_pango_text(
         cr,
         &text,
-        right_x - 240.0,
+        text_right - 160.0,
         cy - 6.5,
-        240.0,
+        160.0,
         &font,
         pango::Alignment::Right,
         (1.0, 1.0, 1.0, 0.62 * alpha),
