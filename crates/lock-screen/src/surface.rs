@@ -280,6 +280,14 @@ impl BgPixels {
     }
 }
 
+struct CachedGlassClock {
+    /// (time_str, font_desc, bg_w, bg_h, shift_x_px, cur_y_px, scale_milli)
+    key: (String, String, i32, i32, i32, i32, i32),
+    ink_x: f64,
+    ink_y: f64,
+    surface: cairo::ImageSurface,
+}
+
 struct LockRuntime {
     app: Application,
     config: LockScreenConfig,
@@ -294,8 +302,8 @@ struct LockRuntime {
     cached_bg: Option<(i32, i32, cairo::ImageSurface)>,
     /// Crisp wallpaper pixels for physical SDF Snell's Law liquid-glass refraction.
     cached_bg_pixels: Option<BgPixels>,
-    /// Pre-blurred monitor-resolution gentle optical surface for clock glass numerals.
-    cached_blur: Option<(i32, i32, cairo::ImageSurface)>,
+    /// Cached per-glyph Exact 2D EDT liquid-glass clock surface for `< 0.05 ms` blits.
+    cached_clock: Option<CachedGlassClock>,
     avatar_pixbuf: Option<Pixbuf>,
     avatar_loaded: bool,
     logo_pixbuf: Option<Pixbuf>,
@@ -327,7 +335,7 @@ impl LockRuntime {
             .and_then(|p| Pixbuf::from_file(p).ok());
         self.cached_bg = None;
         self.cached_bg_pixels = None;
-        self.cached_blur = None;
+        self.cached_clock = None;
     }
 
     fn ensure_bg_surface(&mut self, w: i32, h: i32) {
@@ -382,7 +390,7 @@ impl LockRuntime {
         }
 
         // Bake subtle top & bottom edge scrims directly into the cached surface so
-        // cached_bg, cached_bg_pixels, and cached_blur all share 1:1 backdrop brightness.
+        // cached_bg and cached_bg_pixels share 1:1 backdrop brightness.
         let top_scrim = cairo::LinearGradient::new(0.0, 0.0, 0.0, hf * 0.25);
         top_scrim.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.18);
         top_scrim.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.0);
@@ -397,9 +405,8 @@ impl LockRuntime {
         cr.rectangle(0.0, hf * 0.72, wf, hf * 0.28);
         let _ = cr.fill();
 
-        // Build real frosted-glass blurred copy + crisp pixel buffer for SDF Snell's Law refraction.
+        // Snapshot crisp pixel buffer for SDF Snell's Law liquid-glass refraction.
         drop(cr);
-        let blur_surf = build_frosted_blur_surface(&surface, w, h);
         let mut surface = surface;
         let stride = surface.stride();
         let bg_pixels = surface.data().ok().map(|slice| BgPixels {
@@ -410,7 +417,7 @@ impl LockRuntime {
         });
         self.cached_bg = Some((w, h, surface));
         self.cached_bg_pixels = bg_pixels;
-        self.cached_blur = blur_surf.map(|b| (w, h, b));
+        self.cached_clock = None;
     }
 
     fn ensure_avatar_loaded(&mut self) {
@@ -464,7 +471,7 @@ impl LockScreenSurface {
                 loaded_wallpaper_path: None,
                 cached_bg: None,
                 cached_bg_pixels: None,
-                cached_blur: None,
+                cached_clock: None,
                 avatar_pixbuf: None,
                 avatar_loaded: false,
                 logo_pixbuf: None,
@@ -488,7 +495,7 @@ impl LockScreenSurface {
         rt.model.wallpaper_path = path;
         rt.cached_bg = None;
         rt.cached_bg_pixels = None;
-        rt.cached_blur = None;
+        rt.cached_clock = None;
         if rt.model.locked {
             rt.ensure_wallpaper_loaded();
             rt.queue_draw_all();
@@ -679,12 +686,12 @@ impl LockScreenSurface {
             let is_primary = i == 0;
             let rt_draw = self.runtime.clone();
             area.set_draw_func(move |_, cr, w, h| {
-                let mut rt = rt_draw.borrow_mut();
-                rt.ensure_bg_surface(w, h);
+                let mut rt_guard = rt_draw.borrow_mut();
+                rt_guard.ensure_bg_surface(w, h);
+                let rt = &mut *rt_guard;
                 let mut hits = Vec::new();
                 let bg_ref = rt.cached_bg.as_ref().map(|(_, _, s)| s);
                 let bg_px_ref = rt.cached_bg_pixels.as_ref();
-                let blur_ref = rt.cached_blur.as_ref().map(|(_, _, s)| s);
                 draw_lock_screen(
                     cr,
                     w as f64,
@@ -694,7 +701,7 @@ impl LockScreenSurface {
                     &rt.anim,
                     bg_ref,
                     bg_px_ref,
-                    blur_ref,
+                    &mut rt.cached_clock,
                     rt.avatar_pixbuf.as_ref(),
                     rt.logo_pixbuf.as_ref(),
                     rt.art_pixbuf.as_ref(),
@@ -976,37 +983,9 @@ impl LockScreenSurface {
         rt.config = cfg.lock_screen.clone();
         rt.cached_bg = None;
         rt.cached_bg_pixels = None;
-        rt.cached_blur = None;
+        rt.cached_clock = None;
         rt.queue_draw_all();
     }
-}
-
-/// Fast crystal-clear gentle optical blur surface for Apple Clear Liquid Glass (< 2 ms).
-fn build_frosted_blur_surface(
-    src: &cairo::ImageSurface,
-    w: i32,
-    h: i32,
-) -> Option<cairo::ImageSurface> {
-    let w1 = (w / 5).max(32);
-    let h1 = (h / 5).max(32);
-    let s1 = cairo::ImageSurface::create(cairo::Format::ARgb32, w1, h1).ok()?;
-    {
-        let c1 = cairo::Context::new(&s1).ok()?;
-        c1.scale(w1 as f64 / w as f64, h1 as f64 / h as f64);
-        let _ = c1.set_source_surface(src, 0.0, 0.0);
-        c1.source().set_filter(cairo::Filter::Bilinear);
-        let _ = c1.paint();
-    }
-
-    let out = cairo::ImageSurface::create(cairo::Format::ARgb32, w, h).ok()?;
-    {
-        let co = cairo::Context::new(&out).ok()?;
-        co.scale(w as f64 / w1 as f64, h as f64 / h1 as f64);
-        let _ = co.set_source_surface(&s1, 0.0, 0.0);
-        co.source().set_filter(cairo::Filter::Bilinear);
-        let _ = co.paint();
-    }
-    Some(out)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1019,7 +998,7 @@ fn draw_lock_screen(
     anim: &LockAnim,
     cached_bg: Option<&cairo::ImageSurface>,
     cached_bg_pixels: Option<&BgPixels>,
-    cached_blur: Option<&cairo::ImageSurface>,
+    cached_clock: &mut Option<CachedGlassClock>,
     avatar: Option<&Pixbuf>,
     _logo: Option<&Pixbuf>,
     art: Option<&Pixbuf>,
@@ -1523,9 +1502,13 @@ fn draw_lock_screen(
                 0.0,
                 26.0,
                 w,
-                clock_pt * 1.45,
                 &clock_font,
-                cached_blur,
+                w,
+                shift_x,
+                cur_y,
+                cur_scale,
+                cached_bg_pixels,
+                cached_clock,
                 clock_vis * glass_mix,
             );
         }
@@ -1581,9 +1564,82 @@ fn draw_lock_screen(
     }
 }
 
-/// Renders Apple iOS 26 / macOS Tahoe Clear 3D Liquid-Glass clock numerals:
-/// layered 3D shadow + refracted lensed wallpaper inside the glyph paths + crystal top sheen
-/// + razor-sharp directional specular rim stroke.
+/// Felzenszwalb & Huttenlocher O(n) exact 1D squared Euclidean distance transform.
+fn exact_edt_1d(f: &[f64], out: &mut [f64], v: &mut [usize], z: &mut [f64]) {
+    let n = f.len();
+    if n == 0 {
+        return;
+    }
+    let mut k = 0_usize;
+    v[0] = 0;
+    z[0] = -1e18;
+    z[1] = 1e18;
+    for q in 1..n {
+        let qf = q as f64;
+        let mut s;
+        loop {
+            let r = v[k];
+            let rf = r as f64;
+            s = ((f[q] + qf * qf) - (f[r] + rf * rf)) / (2.0 * (qf - rf));
+            if s <= z[k] && k > 0 {
+                k -= 1;
+            } else {
+                break;
+            }
+        }
+        k += 1;
+        v[k] = q;
+        z[k] = s;
+        z[k + 1] = 1e18;
+    }
+    k = 0;
+    for (q, dst) in out.iter_mut().enumerate().take(n) {
+        let qf = q as f64;
+        while z[k + 1] < qf {
+            k += 1;
+        }
+        let r = v[k];
+        let dq = qf - r as f64;
+        *dst = dq * dq + f[r];
+    }
+}
+
+/// Computes the exact 2D Euclidean distance to the nearest `false` pixel.
+fn exact_edt_2d(mask: &[bool], w: usize, h: usize) -> Vec<f64> {
+    const INF: f64 = 1e9;
+    let mut tmp = vec![0.0; w * h];
+    let mut row_f = vec![0.0; w];
+    let mut row_out = vec![0.0; w];
+    let mut v = vec![0_usize; w.max(h)];
+    let mut z = vec![0.0; w.max(h) + 1];
+
+    for y in 0..h {
+        let off = y * w;
+        for x in 0..w {
+            row_f[x] = if mask[off + x] { INF } else { 0.0 };
+        }
+        exact_edt_1d(&row_f, &mut row_out, &mut v, &mut z);
+        tmp[off..off + w].copy_from_slice(&row_out);
+    }
+
+    let mut out = vec![0.0; w * h];
+    let mut col_f = vec![0.0; h];
+    let mut col_out = vec![0.0; h];
+    for x in 0..w {
+        for y in 0..h {
+            col_f[y] = tmp[y * w + x];
+        }
+        exact_edt_1d(&col_f, &mut col_out, &mut v, &mut z);
+        for y in 0..h {
+            out[y * w + x] = col_out[y].sqrt();
+        }
+    }
+    out
+}
+
+/// Renders true Apple WWDC25 Clear 3D Liquid-Glass clock numerals using an exact 2D
+/// Euclidean Signed Distance Field per glyph pixel and 1:1 screen-space coordinates `(wx, wy)`
+/// so the background stays perfectly aligned and genuinely refracts along every curved bevel.
 #[allow(clippy::too_many_arguments)]
 fn draw_liquid_glass_clock_text(
     cr: &cairo::Context,
@@ -1591,69 +1647,262 @@ fn draw_liquid_glass_clock_text(
     x: f64,
     y: f64,
     max_w: f64,
-    approx_h: f64,
     font_desc: &str,
-    cached_blur: Option<&cairo::ImageSurface>,
+    screen_w: f64,
+    shift_x: f64,
+    cur_y: f64,
+    cur_scale: f64,
+    cached_bg_pixels: Option<&BgPixels>,
+    cached_clock: &mut Option<CachedGlassClock>,
     alpha: f64,
 ) {
-    if alpha <= 0.01 {
+    if alpha <= 0.01 || text.is_empty() {
         return;
     }
+
+    let (bg_w, bg_h) = cached_bg_pixels.map(|b| (b.w, b.h)).unwrap_or((0, 0));
+    let key = (
+        text.to_string(),
+        font_desc.to_string(),
+        bg_w,
+        bg_h,
+        shift_x.round() as i32,
+        cur_y.round() as i32,
+        (cur_scale * 1000.0).round() as i32,
+    );
+
+    if cached_clock.as_ref().is_some_and(|c| c.key == key) {
+        if let Some(c) = cached_clock.as_ref() {
+            cr.save().ok();
+            let _ = cr.set_source_surface(&c.surface, c.ink_x, c.ink_y);
+            let _ = cr.paint_with_alpha(alpha);
+            cr.restore().ok();
+        }
+        return;
+    }
+
     let layout = pangocairo::functions::create_layout(cr);
     layout.set_font_description(Some(&pango::FontDescription::from_string(font_desc)));
     layout.set_width((max_w * pango::SCALE as f64) as i32);
     layout.set_alignment(pango::Alignment::Center);
     layout.set_text(text);
 
-    // 1. Subtle 3D floating drop shadow underneath the glass numerals
-    for &(dy, a) in &[(6.0, 0.14), (2.5, 0.20)] {
-        cr.save().ok();
-        cr.move_to(x, y + dy);
-        cr.set_source_rgba(0.0, 0.0, 0.0, a * alpha);
-        pangocairo::functions::show_layout(cr, &layout);
-        cr.restore().ok();
+    let (ink_rect, _) = layout.pixel_extents();
+    let ink_w = ink_rect.width();
+    let ink_h = ink_rect.height();
+    if ink_w <= 0 || ink_h <= 0 {
+        return;
     }
 
-    // 2. Build glyph vector path for true optical refraction inside the numerals
-    cr.save().ok();
-    cr.move_to(x, y);
-    pangocairo::functions::layout_path(cr, &layout);
+    let pad = 20_i32;
+    let pad_f = pad as f64;
+    let sw = (ink_w + pad * 2) as usize;
+    let sh = (ink_h + pad * 2) as usize;
+    let ink_x0 = x + ink_rect.x() as f64;
+    let ink_y0 = y + ink_rect.y() as f64;
+    let surf_x = ink_x0 - pad_f;
+    let surf_y = ink_y0 - pad_f;
 
-    // Clip to numerals and render refracted 1.06x zoomed wallpaper + ultra-clean glass sheen
-    cr.save().ok();
-    cr.clip_preserve();
-    if let Some(blur) = cached_blur {
-        let cx = x + max_w * 0.5;
-        let cy = y + approx_h * 0.5;
-        cr.save().ok();
-        cr.translate(cx, cy);
-        cr.scale(1.06, 1.06);
-        cr.translate(-cx, -cy);
-        let _ = cr.set_source_surface(blur, 0.0, 0.0);
-        cr.source().set_filter(cairo::Filter::Bilinear);
-        let _ = cr.paint_with_alpha(0.88 * alpha);
-        cr.restore().ok();
+    let Ok(mut mask_surf) =
+        cairo::ImageSurface::create(cairo::Format::ARgb32, sw as i32, sh as i32)
+    else {
+        return;
+    };
+    if let Ok(cr_m) = cairo::Context::new(&mask_surf) {
+        cr_m.move_to(pad_f - ink_rect.x() as f64, pad_f - ink_rect.y() as f64);
+        cr_m.set_source_rgba(1.0, 1.0, 1.0, 1.0);
+        pangocairo::functions::show_layout(&cr_m, &layout);
     }
 
-    // Ultra-clean vertical liquid glass sheen (no milky haze)
-    let glass = cairo::LinearGradient::new(x, y, x, y + approx_h);
-    glass.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.22 * alpha);
-    glass.add_color_stop_rgba(0.50, 1.0, 1.0, 1.0, 0.08 * alpha);
-    glass.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.14 * alpha);
-    let _ = cr.set_source(&glass);
-    cr.rectangle(x, y, max_w, approx_h + 24.0);
-    let _ = cr.fill();
+    let mask_stride = mask_surf.stride() as usize;
+    let mut alpha_f = vec![0.0; sw * sh];
+    let mut inside = vec![false; sw * sh];
+    let mut outside = vec![false; sw * sh];
+    if let Ok(mask_bytes) = mask_surf.data() {
+        for py in 0..sh {
+            let row_m = py * mask_stride;
+            let row_i = py * sw;
+            for px in 0..sw {
+                let a = mask_bytes[row_m + px * 4 + 3] as f64 / 255.0;
+                alpha_f[row_i + px] = a;
+                let is_in = a >= 0.5;
+                inside[row_i + px] = is_in;
+                outside[row_i + px] = !is_in;
+            }
+        }
+    }
+
+    let d_in = exact_edt_2d(&inside, sw, sh);
+    let d_out = exact_edt_2d(&outside, sw, sh);
+    let mut sdf = vec![0.0; sw * sh];
+    for i in 0..(sw * sh) {
+        let base = if inside[i] { -d_in[i] } else { d_out[i] };
+        sdf[i] = base + (0.5 - alpha_f[i]);
+    }
+
+    // Separable 1-pass [0.25, 0.5, 0.25] smoothing strictly for butter-smooth curved normals.
+    let mut sdf_h = vec![0.0; sw * sh];
+    for py in 0..sh {
+        let off = py * sw;
+        for px in 0..sw {
+            let xl = px.saturating_sub(1);
+            let xr = (px + 1).min(sw - 1);
+            sdf_h[off + px] = 0.25 * sdf[off + xl] + 0.5 * sdf[off + px] + 0.25 * sdf[off + xr];
+        }
+    }
+    let mut sdf_smooth = vec![0.0; sw * sh];
+    for py in 0..sh {
+        let yu = py.saturating_sub(1) * sw;
+        let yc = py * sw;
+        let yd = (py + 1).min(sh - 1) * sw;
+        for px in 0..sw {
+            sdf_smooth[yc + px] =
+                0.25 * sdf_h[yu + px] + 0.5 * sdf_h[yc + px] + 0.25 * sdf_h[yd + px];
+        }
+    }
+
+    let Ok(mut out_surf) = cairo::ImageSurface::create(cairo::Format::ARgb32, sw as i32, sh as i32)
+    else {
+        return;
+    };
+
+    let bevel_px = 7.5_f64;
+    let max_throw = 34.0_f64;
+    let vol_w = 14.0_f64;
+    let l1_len = (0.64_f64 * 0.64 + 0.77 * 0.77).sqrt();
+    let l1x = -0.64 / l1_len;
+    let l1y = -0.77 / l1_len;
+    let l2_len = (0.60_f64 * 0.60 + 0.80 * 0.80).sqrt();
+    let l2x = 0.60 / l2_len;
+    let l2y = 0.80 / l2_len;
+
+    let throw_at = |ed: f64| -> f64 {
+        let ts = (1.0 - ed.max(0.0) / bevel_px).clamp(0.0, 1.0);
+        (ts * ts * (0.22 + 0.78 * ts.powf(1.8))) * max_throw
+    };
+
+    let out_stride = out_surf.stride() as usize;
+    if let Ok(mut data) = out_surf.data() {
+        for py in 0..sh {
+            let ly = surf_y + py as f64 + 0.5;
+            let wy = cur_y + ly * cur_scale;
+            let row_i = py * sw;
+            let row_o = py * out_stride;
+
+            for px in 0..sw {
+                let i = row_i + px;
+                let idx = row_o + px * 4;
+
+                // Soft feathered drop shadow offset (+2.5, +7.0)
+                let sh_a = if px >= 3 && py >= 7 {
+                    let d_sh = sdf[(py - 7) * sw + (px - 3)];
+                    let u_s = (1.0 - (d_sh + 2.0).max(0.0) / 18.0).clamp(0.0, 1.0);
+                    (u_s * u_s * (3.0 - 2.0 * u_s)) * 0.22
+                } else {
+                    0.0
+                };
+
+                let m = alpha_f[i];
+                if m <= 0.001 {
+                    data[idx] = 0;
+                    data[idx + 1] = 0;
+                    data[idx + 2] = 0;
+                    data[idx + 3] = (sh_a * 255.0 + 0.5) as u8;
+                    continue;
+                }
+
+                let xl = px.saturating_sub(1);
+                let xr = (px + 1).min(sw - 1);
+                let yu = py.saturating_sub(1);
+                let yd = (py + 1).min(sh - 1);
+                let gx = 0.5 * (sdf_smooth[row_i + xr] - sdf_smooth[row_i + xl]);
+                let gy = 0.5 * (sdf_smooth[yd * sw + px] - sdf_smooth[yu * sw + px]);
+                let glen = (gx * gx + gy * gy).sqrt().max(1e-6);
+                let nx = gx / glen;
+                let ny = gy / glen;
+
+                let lx = surf_x + px as f64 + 0.5;
+                let wx = screen_w * 0.5 + shift_x + (lx - screen_w * 0.5) * cur_scale;
+
+                let edge_dist = (-sdf[i]).max(0.0);
+                let t = (1.0 - edge_dist / bevel_px).clamp(0.0, 1.0);
+
+                // 3-tap radial supersampled refraction at exact screen coordinates (wx, wy);
+                // flat glyph interiors sample (wx, wy) directly with zero background shift.
+                let (mut cr_v, mut cg_v, mut cb_v) = if let Some(bg) = cached_bg_pixels {
+                    if t > 0.001 {
+                        let mut r_acc = 0.0;
+                        let mut g_acc = 0.0;
+                        let mut b_acc = 0.0;
+                        for &(off_ed, wt) in &[(-0.36, 0.25), (0.0, 0.50), (0.36, 0.25)] {
+                            let rm = throw_at(edge_dist + off_ed) * cur_scale;
+                            r_acc += wt
+                                * bg.sample_bilinear(wx - nx * rm * 0.975, wy - ny * rm * 0.975)
+                                    .0;
+                            g_acc += wt * bg.sample_bilinear(wx - nx * rm, wy - ny * rm).1;
+                            b_acc += wt
+                                * bg.sample_bilinear(wx - nx * rm * 1.025, wy - ny * rm * 1.025)
+                                    .2;
+                        }
+                        (r_acc, g_acc, b_acc)
+                    } else {
+                        bg.sample_bilinear(wx, wy)
+                    }
+                } else {
+                    (0.18, 0.20, 0.24)
+                };
+
+                let ndl1 = (nx * l1x + ny * l1y).max(0.0);
+                let ndl2 = (nx * l2x + ny * l2y).max(0.0);
+
+                // Bottom-right internal volume depth
+                let vt = (1.0 - edge_dist / vol_w).clamp(0.0, 1.0);
+                let v_slope = vt * vt * (3.0 - 2.0 * vt);
+                let inner_band = ((edge_dist - 0.8) / 2.0).clamp(0.0, 1.0);
+                let inner_shade = 1.0 - (0.16 * ndl2.powf(1.3)) * v_slope * inner_band;
+                cr_v *= inner_shade;
+                cg_v *= inner_shade;
+                cb_v *= inner_shade;
+
+                // Adaptive clear-glass reflection: crystal-clear on bright wallpapers, legible on dark.
+                let bg_lum = 0.299 * cr_v + 0.587 * cg_v + 0.114 * cb_v;
+                let lift = 0.02 + 0.18 * (1.0 - bg_lum).powi(2);
+                cr_v += (1.0 - cr_v) * lift;
+                cg_v += (1.0 - cg_v) * lift;
+                cb_v += (1.0 - cb_v) * lift;
+
+                // Anisotropic razor-thin 1.55px Fresnel rim + localized top-left corner kiss
+                let rs = ((1.55 - edge_dist) / 1.55).clamp(0.0, 1.0);
+                let rim_band = rs * rs * (3.0 - 2.0 * rs);
+                let aniso_rim = rim_band * (0.10 + 0.80 * ndl1.powf(1.6) + 0.58 * ndl2.powf(2.0));
+                let corner_kiss = ndl1.powf(4.5) * t.powf(2.0) * 0.24;
+                let spec_mix = (aniso_rim + corner_kiss).min(0.88);
+                cr_v = (cr_v + (1.0 - cr_v) * spec_mix).clamp(0.0, 1.0);
+                cg_v = (cg_v + (1.0 - cg_v) * spec_mix).clamp(0.0, 1.0);
+                cb_v = (cb_v + (1.0 - cb_v) * spec_mix).clamp(0.0, 1.0);
+
+                // Porter-Duff glass OVER shadow (premultiplied ARgb32)
+                let out_a = (m + sh_a * (1.0 - m)).clamp(0.0, 1.0);
+                data[idx] = (cb_v * m * 255.0 + 0.5) as u8;
+                data[idx + 1] = (cg_v * m * 255.0 + 0.5) as u8;
+                data[idx + 2] = (cr_v * m * 255.0 + 0.5) as u8;
+                data[idx + 3] = (out_a * 255.0 + 0.5) as u8;
+            }
+        }
+    }
+    out_surf.mark_dirty();
+
+    cr.save().ok();
+    let _ = cr.set_source_surface(&out_surf, surf_x, surf_y);
+    let _ = cr.paint_with_alpha(alpha);
     cr.restore().ok();
 
-    // 3. Anisotropic diagonal specular rim stroke along the glyph contour
-    let rim = cairo::LinearGradient::new(x, y, x + max_w * 0.3, y + approx_h);
-    rim.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.68 * alpha);
-    rim.add_color_stop_rgba(0.50, 0.94, 0.97, 1.0, 0.12 * alpha);
-    rim.add_color_stop_rgba(1.0, 1.0, 0.98, 0.96, 0.42 * alpha);
-    let _ = cr.set_source(&rim);
-    cr.set_line_width(1.15);
-    let _ = cr.stroke();
-    cr.restore().ok();
+    *cached_clock = Some(CachedGlassClock {
+        key,
+        ink_x: surf_x,
+        ink_y: surf_y,
+        surface: out_surf,
+    });
 }
 
 /// Renders authentic Apple WWDC25 Clear Liquid Glass (v7):
