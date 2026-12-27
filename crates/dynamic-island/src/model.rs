@@ -23,6 +23,20 @@ pub const TOTAL_DISMISS_MS: u64 = DISMISS_COLLAPSE_MS + DISMISS_ABSORB_MS;
 pub const MAX_VISIBLE_NOTIFICATIONS: usize = 4;
 pub const MAX_COLLECTED_DOTS: usize = 5;
 pub const COLLECTED_DOT_HOLD_MS: u64 = 20_000;
+pub const MAX_ACTIVITIES: usize = 4;
+pub const DEFAULT_ACTIVITY_TTL_MS: u64 = 90_000;
+pub const MIN_ACTIVITY_TTL_MS: u64 = 5_000;
+pub const MAX_ACTIVITY_TTL_MS: u64 = 3_600_000;
+pub const ACTIVITY_END_HOLD_MS: u64 = 2_400;
+pub const MAX_ACTIVITY_ID_CHARS: usize = 48;
+pub const MAX_ACTIVITY_TITLE_CHARS: usize = 64;
+pub const MAX_ACTIVITY_DETAIL_CHARS: usize = 140;
+pub const MAX_ACTIVITY_QUESTION_CHARS: usize = 140;
+pub const MAX_ACTIVITY_ACTION_CHARS: usize = 32;
+pub const MAX_ACTIVITY_ACTIONS: usize = 4;
+pub const DEFAULT_ACTIVITY_ASK_TIMEOUT_SECS: u64 = 60;
+pub const MIN_ACTIVITY_ASK_TIMEOUT_SECS: u64 = 1;
+pub const MAX_ACTIVITY_ASK_TIMEOUT_SECS: u64 = 300;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BatteryColorTier {
@@ -136,6 +150,87 @@ impl TimerSlot {
     pub fn is_finished(&self, now_ms: u64) -> bool {
         self.paused_remaining_ms.is_none() && now_ms >= self.ends_at_ms
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveActivityStatus {
+    Running,
+    Success,
+    Failure,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActivityQuestion {
+    pub seq: u64,
+    pub prompt: String,
+    pub actions: Vec<String>,
+    pub expires_at_ms: u64,
+    pub ephemeral_activity: bool,
+}
+
+impl ActivityQuestion {
+    pub fn remaining_secs(&self, now_ms: u64) -> u64 {
+        self.expires_at_ms.saturating_sub(now_ms).div_ceil(1_000)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveActivity {
+    pub id: String,
+    pub title: String,
+    pub detail: String,
+    pub progress: Option<u8>,
+    pub status: LiveActivityStatus,
+    pub question: Option<ActivityQuestion>,
+    pub started_at_ms: u64,
+    pub updated_at_ms: u64,
+    pub ttl_ms: u64,
+    pub expires_at_ms: u64,
+}
+
+impl LiveActivity {
+    pub fn progress_ratio(&self) -> Option<f64> {
+        self.progress.map(|p| (p.min(100) as f64) / 100.0)
+    }
+
+    pub fn elapsed_secs(&self, now_ms: u64) -> u64 {
+        now_ms.saturating_sub(self.started_at_ms) / 1_000
+    }
+}
+
+/// Sanitizes user/script-supplied plain text: replaces control characters/newlines with spaces,
+/// collapses leading/trailing whitespace, and truncates safely on a char boundary.
+pub fn sanitize_activity_text(raw: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut prev_space = true;
+    for ch in raw.chars() {
+        let mapped = if ch.is_control() { ' ' } else { ch };
+        if mapped.is_whitespace() {
+            if !prev_space && out.chars().count() < max_chars {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            if out.chars().count() >= max_chars {
+                break;
+            }
+            out.push(mapped);
+            prev_space = false;
+        }
+    }
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+/// Sanitizes an activity ID to safe printable slug characters (`a-zA-Z0-9._-`).
+pub fn sanitize_activity_id(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .take(MAX_ACTIVITY_ID_CHARS)
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -319,6 +414,7 @@ pub struct IslandState {
     pub sudo_prompt: Option<SudoPromptState>,
     pub fullscreen_active: bool,
     pub timer: Option<TimerSlot>,
+    pub activities: Vec<LiveActivity>,
     pub notifications: Vec<NotificationToast>,
     pub collected_notifications: Vec<CollectedNotification>,
     /// Persistent history of the last 25 notifications accessible from the expanded Idle Hub.
@@ -375,6 +471,329 @@ impl IslandState {
             + usize::from(self.osd.is_some())
             + usize::from(self.recording.is_some())
             + usize::from(self.timer.is_some())
+            + usize::from(!self.activities.is_empty())
+    }
+
+    /// Returns all active Live Activities in deterministic priority order:
+    /// active questions first, then running activities before completed ones,
+    /// then most recently updated first.
+    pub fn ordered_activities(&self) -> Vec<&LiveActivity> {
+        let mut list: Vec<&LiveActivity> = self.activities.iter().collect();
+        list.sort_by(|a, b| {
+            let a_q = a.question.is_some();
+            let b_q = b.question.is_some();
+            let a_run = a.status == LiveActivityStatus::Running;
+            let b_run = b.status == LiveActivityStatus::Running;
+            b_q.cmp(&a_q)
+                .then_with(|| b_run.cmp(&a_run))
+                .then_with(|| b.updated_at_ms.cmp(&a.updated_at_ms))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        list
+    }
+
+    /// Returns the highest-priority activity that currently has an interactive question prompt.
+    pub fn active_question_activity(&self) -> Option<&LiveActivity> {
+        self.ordered_activities()
+            .into_iter()
+            .find(|a| a.question.is_some())
+    }
+
+    /// Returns the highest-priority active Live Activity.
+    pub fn primary_activity(&self) -> Option<&LiveActivity> {
+        self.ordered_activities().first().copied()
+    }
+
+    /// Returns the second-highest-priority Live Activity (shown in the split bubble).
+    pub fn secondary_activity(&self) -> Option<&LiveActivity> {
+        self.ordered_activities().get(1).copied()
+    }
+
+    /// True when two or more Live Activities are active and should render in split-bubble view.
+    pub fn has_split_activities(&self) -> bool {
+        self.activities.len() >= 2
+    }
+
+    /// Promotes the given activity (e.g. clicked from the secondary split bubble) into the
+    /// primary notch slot.
+    pub fn promote_activity(&mut self, id: &str, now_ms: u64) {
+        let max_ts = self
+            .activities
+            .iter()
+            .map(|a| a.updated_at_ms)
+            .max()
+            .unwrap_or(now_ms);
+        let bumped = now_ms.max(max_ts.saturating_add(1));
+        if let Some(act) = self.activities.iter_mut().find(|a| a.id == id) {
+            act.updated_at_ms = bumped;
+            if act.status == LiveActivityStatus::Running {
+                act.expires_at_ms = now_ms.saturating_add(act.ttl_ms);
+            }
+        }
+    }
+
+    pub fn start_activity(
+        &mut self,
+        id: Option<String>,
+        title: String,
+        detail: Option<String>,
+        progress: Option<u8>,
+        ttl_secs: Option<u64>,
+        now_ms: u64,
+    ) -> Result<String, String> {
+        let clean_title = sanitize_activity_text(&title, MAX_ACTIVITY_TITLE_CHARS);
+        if clean_title.is_empty() {
+            return Err("activity title cannot be empty".into());
+        }
+        let clean_detail = detail
+            .as_deref()
+            .map(|d| sanitize_activity_text(d, MAX_ACTIVITY_DETAIL_CHARS))
+            .unwrap_or_default();
+        let clean_id = match id {
+            Some(raw) => {
+                let s = sanitize_activity_id(&raw);
+                if s.is_empty() {
+                    return Err(
+                        "activity id must contain ASCII letters, digits, '-', '_', or '.'".into(),
+                    );
+                }
+                s
+            }
+            None => {
+                self.next_seq = self.next_seq.wrapping_add(1);
+                format!("act-{}", self.next_seq)
+            }
+        };
+        let ttl_ms = ttl_secs
+            .map(|s| {
+                s.saturating_mul(1_000)
+                    .clamp(MIN_ACTIVITY_TTL_MS, MAX_ACTIVITY_TTL_MS)
+            })
+            .unwrap_or(DEFAULT_ACTIVITY_TTL_MS);
+        let progress = progress.map(|p| p.min(100));
+
+        if let Some(existing) = self.activities.iter_mut().find(|a| a.id == clean_id) {
+            existing.title = clean_title;
+            existing.detail = clean_detail;
+            existing.progress = progress;
+            existing.status = LiveActivityStatus::Running;
+            existing.updated_at_ms = now_ms;
+            existing.ttl_ms = ttl_ms;
+            existing.expires_at_ms = now_ms.saturating_add(ttl_ms);
+            return Ok(clean_id);
+        }
+
+        if self.activities.len() >= MAX_ACTIVITIES {
+            // Evict the oldest finished activity first, otherwise the stalest running one.
+            if let Some(idx) = self
+                .activities
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| a.status != LiveActivityStatus::Running)
+                .min_by_key(|(_, a)| a.updated_at_ms)
+                .map(|(i, _)| i)
+                .or_else(|| {
+                    self.activities
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(_, a)| a.updated_at_ms)
+                        .map(|(i, _)| i)
+                })
+            {
+                self.activities.remove(idx);
+            }
+        }
+
+        self.activities.push(LiveActivity {
+            id: clean_id.clone(),
+            title: clean_title,
+            detail: clean_detail,
+            progress,
+            status: LiveActivityStatus::Running,
+            question: None,
+            started_at_ms: now_ms,
+            updated_at_ms: now_ms,
+            ttl_ms,
+            expires_at_ms: now_ms.saturating_add(ttl_ms),
+        });
+        Ok(clean_id)
+    }
+
+    pub fn update_activity(
+        &mut self,
+        id: &str,
+        title: Option<String>,
+        detail: Option<String>,
+        progress: Option<u8>,
+        ttl_secs: Option<u64>,
+        now_ms: u64,
+    ) -> Result<(), String> {
+        let clean_id = sanitize_activity_id(id);
+        let Some(act) = self.activities.iter_mut().find(|a| a.id == clean_id) else {
+            return Err(format!("unknown activity '{id}'"));
+        };
+        if let Some(t) = title {
+            let ct = sanitize_activity_text(&t, MAX_ACTIVITY_TITLE_CHARS);
+            if !ct.is_empty() {
+                act.title = ct;
+            }
+        }
+        if let Some(d) = detail {
+            act.detail = sanitize_activity_text(&d, MAX_ACTIVITY_DETAIL_CHARS);
+        }
+        if let Some(p) = progress {
+            act.progress = Some(p.min(100));
+        }
+        if let Some(s) = ttl_secs {
+            act.ttl_ms = s
+                .saturating_mul(1_000)
+                .clamp(MIN_ACTIVITY_TTL_MS, MAX_ACTIVITY_TTL_MS);
+        }
+        act.status = LiveActivityStatus::Running;
+        act.updated_at_ms = now_ms;
+        act.expires_at_ms = now_ms.saturating_add(act.ttl_ms);
+        Ok(())
+    }
+
+    pub fn end_activity(
+        &mut self,
+        id: &str,
+        status: LiveActivityStatus,
+        detail: Option<String>,
+        now_ms: u64,
+    ) -> Result<(), String> {
+        let clean_id = sanitize_activity_id(id);
+        let Some(act) = self.activities.iter_mut().find(|a| a.id == clean_id) else {
+            return Err(format!("unknown activity '{id}'"));
+        };
+        act.status = status;
+        if status == LiveActivityStatus::Success && act.progress.is_some() {
+            act.progress = Some(100);
+        }
+        if let Some(d) = detail {
+            act.detail = sanitize_activity_text(&d, MAX_ACTIVITY_DETAIL_CHARS);
+        }
+        act.updated_at_ms = now_ms;
+        act.expires_at_ms = now_ms.saturating_add(ACTIVITY_END_HOLD_MS);
+        act.question = None;
+        Ok(())
+    }
+
+    /// Attaches an interactive plain-text question with action buttons to an activity.
+    /// If the activity does not yet exist, creates an ephemeral one that auto-removes when
+    /// answered or timed out. Returns `(clean_id, question_seq, clamped_timeout_secs)`.
+    pub fn ask_activity(
+        &mut self,
+        id: &str,
+        question: String,
+        actions: Vec<String>,
+        timeout_secs: Option<u64>,
+        now_ms: u64,
+    ) -> Result<(String, u64, u64), String> {
+        let clean_id = sanitize_activity_id(id);
+        if clean_id.is_empty() {
+            return Err("activity id must contain ASCII letters, digits, '-', '_', or '.'".into());
+        }
+        let clean_prompt = sanitize_activity_text(&question, MAX_ACTIVITY_QUESTION_CHARS);
+        if clean_prompt.is_empty() {
+            return Err("question cannot be empty".into());
+        }
+        let mut clean_actions: Vec<String> = Vec::new();
+        for raw in actions {
+            let a: String = sanitize_activity_id(&raw)
+                .chars()
+                .take(MAX_ACTIVITY_ACTION_CHARS)
+                .collect();
+            if !a.is_empty() && !clean_actions.contains(&a) {
+                clean_actions.push(a);
+                if clean_actions.len() >= MAX_ACTIVITY_ACTIONS {
+                    break;
+                }
+            }
+        }
+        if clean_actions.is_empty() {
+            return Err("at least one valid --action id is required".into());
+        }
+
+        let clamped_secs = timeout_secs
+            .unwrap_or(DEFAULT_ACTIVITY_ASK_TIMEOUT_SECS)
+            .clamp(MIN_ACTIVITY_ASK_TIMEOUT_SECS, MAX_ACTIVITY_ASK_TIMEOUT_SECS);
+        let timeout_ms = clamped_secs.saturating_mul(1_000);
+        let q_expires = now_ms.saturating_add(timeout_ms);
+        self.next_seq = self.next_seq.wrapping_add(1);
+        let q_seq = self.next_seq;
+
+        if let Some(existing) = self.activities.iter_mut().find(|a| a.id == clean_id) {
+            existing.question = Some(ActivityQuestion {
+                seq: q_seq,
+                prompt: clean_prompt,
+                actions: clean_actions,
+                expires_at_ms: q_expires,
+                ephemeral_activity: false,
+            });
+            existing.status = LiveActivityStatus::Running;
+            existing.updated_at_ms = now_ms;
+            existing.expires_at_ms = existing
+                .expires_at_ms
+                .max(q_expires.saturating_add(existing.ttl_ms));
+            return Ok((clean_id, q_seq, clamped_secs));
+        }
+
+        if self.activities.len() >= MAX_ACTIVITIES
+            && let Some(idx) = self
+                .activities
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| a.question.is_none())
+                .min_by_key(|(_, a)| a.updated_at_ms)
+                .map(|(i, _)| i)
+        {
+            self.activities.remove(idx);
+        }
+
+        self.activities.push(LiveActivity {
+            id: clean_id.clone(),
+            title: clean_id.clone(),
+            detail: String::new(),
+            progress: None,
+            status: LiveActivityStatus::Running,
+            question: Some(ActivityQuestion {
+                seq: q_seq,
+                prompt: clean_prompt,
+                actions: clean_actions,
+                expires_at_ms: q_expires,
+                ephemeral_activity: true,
+            }),
+            started_at_ms: now_ms,
+            updated_at_ms: now_ms,
+            ttl_ms: timeout_ms,
+            expires_at_ms: q_expires,
+        });
+        Ok((clean_id, q_seq, clamped_secs))
+    }
+
+    /// Clears a matching active question (after user clicks an action or on timeout).
+    /// Removes the activity as well if it was created ephemerally for that question.
+    pub fn resolve_activity_question(&mut self, id: &str, q_seq: u64, now_ms: u64) -> bool {
+        let Some(idx) = self
+            .activities
+            .iter()
+            .position(|a| a.id == id && a.question.as_ref().is_some_and(|q| q.seq == q_seq))
+        else {
+            return false;
+        };
+        let ephemeral = self.activities[idx]
+            .question
+            .as_ref()
+            .is_some_and(|q| q.ephemeral_activity);
+        self.activities[idx].question = None;
+        if ephemeral {
+            self.activities.remove(idx);
+        } else {
+            self.activities[idx].updated_at_ms = now_ms;
+            self.activities[idx].expires_at_ms = now_ms.saturating_add(self.activities[idx].ttl_ms);
+        }
+        true
     }
 
     pub fn start_timer(&mut self, secs: u64, label: String, now_ms: u64) {
@@ -507,7 +926,9 @@ impl IslandState {
             .as_ref()
             .is_some_and(|m| m.title == title && m.artist == artist);
         let prev_lyrics = if same_track {
-            self.persistent_media.as_ref().and_then(|m| m.lyrics.clone())
+            self.persistent_media
+                .as_ref()
+                .and_then(|m| m.lyrics.clone())
         } else {
             None
         };
@@ -621,7 +1042,9 @@ impl IslandState {
         accent_rgb: (f64, f64, f64),
         now_ms: u64,
     ) {
-        self.push_notification_with_path(app_name, app_icon, summary, body, None, accent_rgb, now_ms);
+        self.push_notification_with_path(
+            app_name, app_icon, summary, body, None, accent_rgb, now_ms,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -767,7 +1190,11 @@ impl IslandState {
                 recalled: false,
             },
         );
-        for extra in self.notifications.iter_mut().skip(MAX_VISIBLE_NOTIFICATIONS) {
+        for extra in self
+            .notifications
+            .iter_mut()
+            .skip(MAX_VISIBLE_NOTIFICATIONS)
+        {
             extra.retract_started_at_ms.get_or_insert(now_ms);
         }
         Some(seq)
@@ -852,6 +1279,7 @@ impl IslandState {
         self.notifications.clear();
         self.collected_notifications.clear();
         self.timer = None;
+        self.activities.clear();
         self.history_view_open = false;
         self.peek_open = false;
         self.peek_expanded = false;
@@ -861,6 +1289,24 @@ impl IslandState {
     }
 
     pub fn expire_at(&mut self, now_ms: u64) {
+        // Expire any timed-out interactive activity questions first.
+        for act in &mut self.activities {
+            if act
+                .question
+                .as_ref()
+                .is_some_and(|q| now_ms >= q.expires_at_ms)
+            {
+                let ephemeral = act.question.as_ref().is_some_and(|q| q.ephemeral_activity);
+                act.question = None;
+                if ephemeral {
+                    act.expires_at_ms = now_ms;
+                }
+            }
+        }
+        // Remove stale activities whose owner stopped sending updates, and finished activities
+        // whose brief completion badge has elapsed.
+        self.activities.retain(|a| now_ms < a.expires_at_ms);
+
         if let Some(t) = self.timer.as_ref()
             && t.is_finished(now_ms)
         {
@@ -978,7 +1424,8 @@ impl IslandState {
 
 pub fn extract_existing_path(text: &str) -> Option<String> {
     for token in text.split_whitespace() {
-        let trimmed = token.trim_matches(|c: char| matches!(c, '"' | '\'' | '(' | ')' | ',' | '.' | ';'));
+        let trimmed =
+            token.trim_matches(|c: char| matches!(c, '"' | '\'' | '(' | ')' | ',' | '.' | ';'));
         if trimmed.starts_with('/') && std::path::Path::new(trimmed).exists() {
             return Some(trimmed.to_string());
         }
@@ -1233,5 +1680,200 @@ mod tests {
         assert_eq!(battery_color_tier(40), BatteryColorTier::WarmAmber);
         assert_eq!(battery_color_tier(41), BatteryColorTier::VibrantEmerald);
         assert_eq!(battery_color_tier(100), BatteryColorTier::VibrantEmerald);
+    }
+
+    #[test]
+    fn live_activity_lifecycle_limits_and_stale_expiry() {
+        let mut state = IslandState::default();
+        let id = state
+            .start_activity(
+                Some("build".into()),
+                "Building\n<b>Rivet</b>".into(),
+                Some("Compiling".into()),
+                Some(0),
+                Some(10),
+                1_000,
+            )
+            .unwrap();
+        assert_eq!(id, "build");
+        assert_eq!(
+            state.primary_activity().unwrap().title,
+            "Building <b>Rivet</b>"
+        );
+        assert_eq!(state.primary_activity().unwrap().progress, Some(0));
+
+        // Update refreshes TTL and progress.
+        state
+            .update_activity("build", None, Some("Linking".into()), Some(40), None, 6_000)
+            .unwrap();
+        assert_eq!(state.primary_activity().unwrap().progress, Some(40));
+        assert_eq!(state.primary_activity().unwrap().detail, "Linking");
+        assert_eq!(state.primary_activity().unwrap().expires_at_ms, 16_000);
+
+        // Stale owner stops updating -> automatically removed after TTL.
+        state.expire_at(16_000);
+        assert!(state.activities.is_empty());
+
+        // End shows brief completion badge then removes cleanly.
+        state
+            .start_activity(
+                Some("deploy".into()),
+                "Deploying".into(),
+                None,
+                Some(50),
+                None,
+                20_000,
+            )
+            .unwrap();
+        state
+            .end_activity(
+                "deploy",
+                LiveActivityStatus::Success,
+                Some("Live".into()),
+                21_000,
+            )
+            .unwrap();
+        assert_eq!(
+            state.primary_activity().unwrap().status,
+            LiveActivityStatus::Success
+        );
+        assert_eq!(state.primary_activity().unwrap().progress, Some(100));
+        state.expire_at(21_000 + ACTIVITY_END_HOLD_MS);
+        assert!(state.activities.is_empty());
+
+        // Enforces MAX_ACTIVITIES cap.
+        for i in 0..=(MAX_ACTIVITIES + 2) {
+            state
+                .start_activity(
+                    Some(format!("job-{i}")),
+                    format!("Job {i}"),
+                    None,
+                    Some(10),
+                    None,
+                    30_000 + i as u64,
+                )
+                .unwrap();
+        }
+        assert_eq!(state.activities.len(), MAX_ACTIVITIES);
+    }
+
+    #[test]
+    fn multiple_activities_order_split_and_promote_cleanly() {
+        let mut state = IslandState::default();
+        state
+            .start_activity(
+                Some("a".into()),
+                "Build".into(),
+                None,
+                Some(20),
+                None,
+                1_000,
+            )
+            .unwrap();
+        assert!(!state.has_split_activities());
+        assert_eq!(state.primary_activity().unwrap().id, "a");
+        assert!(state.secondary_activity().is_none());
+
+        state
+            .start_activity(
+                Some("b".into()),
+                "Tests".into(),
+                None,
+                Some(60),
+                None,
+                2_000,
+            )
+            .unwrap();
+        assert!(state.has_split_activities());
+        // Most recently updated running activity is primary.
+        assert_eq!(state.primary_activity().unwrap().id, "b");
+        assert_eq!(state.secondary_activity().unwrap().id, "a");
+
+        // Clicking secondary bubble promotes "a" back to primary.
+        state.promote_activity("a", 2_500);
+        assert_eq!(state.primary_activity().unwrap().id, "a");
+        assert_eq!(state.secondary_activity().unwrap().id, "b");
+
+        // Completing "a" moves still-running "b" ahead of finished "a".
+        state
+            .end_activity("a", LiveActivityStatus::Success, None, 3_000)
+            .unwrap();
+        assert_eq!(state.primary_activity().unwrap().id, "b");
+        assert_eq!(state.secondary_activity().unwrap().id, "a");
+    }
+
+    #[test]
+    fn activity_question_takes_priority_sanitizes_and_expires() {
+        let mut state = IslandState::default();
+        state
+            .start_activity(
+                Some("build".into()),
+                "Build".into(),
+                None,
+                Some(30),
+                None,
+                1_000,
+            )
+            .unwrap();
+        state
+            .start_activity(
+                Some("tests".into()),
+                "Tests".into(),
+                None,
+                Some(80),
+                None,
+                2_000,
+            )
+            .unwrap();
+
+        // Attaching a question to older "build" immediately promotes it ahead of "tests".
+        let (id, seq, secs) = state
+            .ask_activity(
+                "build",
+                "Allow\nrm -rf?".into(),
+                vec![
+                    "allow".into(),
+                    "deny".into(),
+                    "allow".into(),
+                    "extra1".into(),
+                    "extra2".into(),
+                    "extra3".into(),
+                ],
+                Some(20),
+                3_000,
+            )
+            .unwrap();
+        assert_eq!(id, "build");
+        assert_eq!(secs, 20);
+        assert_eq!(state.primary_activity().unwrap().id, "build");
+        let q = state
+            .active_question_activity()
+            .unwrap()
+            .question
+            .as_ref()
+            .unwrap();
+        assert_eq!(q.prompt, "Allow rm -rf?");
+        assert_eq!(q.actions, vec!["allow", "deny", "extra1", "extra2"]);
+
+        // Resolving clears the question while keeping the persistent "build" activity alive.
+        assert!(state.resolve_activity_question("build", seq, 4_000));
+        assert!(state.active_question_activity().is_none());
+        assert!(state.activities.iter().any(|a| a.id == "build"));
+
+        // Asking on an unknown ID creates an ephemeral activity that disappears on timeout.
+        let (eph_id, _eph_seq, eph_secs) = state
+            .ask_activity(
+                "confirm",
+                "Deploy now?".into(),
+                vec!["yes".into(), "no".into()],
+                Some(5),
+                5_000,
+            )
+            .unwrap();
+        assert_eq!(eph_id, "confirm");
+        assert_eq!(eph_secs, 5);
+        assert!(state.activities.iter().any(|a| a.id == "confirm"));
+        state.expire_at(10_000);
+        assert!(!state.activities.iter().any(|a| a.id == "confirm"));
     }
 }

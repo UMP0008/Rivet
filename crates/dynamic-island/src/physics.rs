@@ -7,6 +7,9 @@ const TIME_SCALE: f64 = 1.0;
 pub const DOT_DIAMETER: f64 = 24.0;
 pub const NOTIF_CARD_W: f64 = 368.0;
 pub const NOTIF_CARD_H: f64 = 68.0;
+pub const SPLIT_BUBBLE_W: f64 = 142.0;
+pub const SPLIT_BUBBLE_H: f64 = 38.0;
+pub const SPLIT_BUBBLE_GAP: f64 = 12.0;
 const NOTIF_STACK_GAP: f64 = 10.0;
 
 #[derive(Clone, Copy, Debug)]
@@ -79,6 +82,10 @@ pub struct IslandRenderFrame {
     pub notch_h: f64,
     pub notch_alpha: f64,
     pub media_expand: f64,
+    pub activity_expand: f64,
+    pub activity_progress: f64,
+    pub split_presence: f64,
+    pub secondary_activity_progress: f64,
     pub peek_expand: f64,
     pub ws_presence: f64,
     pub ws_slide: f64,
@@ -100,6 +107,10 @@ pub struct IslandPhysics {
     notch_h: Spring,
     notch_alpha: f64,
     media_expand: Spring,
+    activity_expand: Spring,
+    activity_progress: Spring,
+    split_presence: Spring,
+    secondary_activity_progress: Spring,
     peek_expand: Spring,
     ws_presence: Spring,
     ws_slide: Spring,
@@ -128,6 +139,10 @@ impl IslandPhysics {
             notch_h: Spring::new(0.0),
             notch_alpha: 0.0,
             media_expand: Spring::new(0.0),
+            activity_expand: Spring::new(0.0),
+            activity_progress: Spring::new(0.0),
+            split_presence: Spring::new(0.0),
+            secondary_activity_progress: Spring::new(0.0),
             peek_expand: Spring::new(0.0),
             ws_presence: Spring::new(0.0),
             ws_slide: Spring::new(1.0),
@@ -162,18 +177,40 @@ impl IslandPhysics {
 
         let (target_w, target_h) = target_notch_size(state);
         let target_notch_alpha = if active { 1.0 } else { 0.0 };
-        let target_media_expand = if state.visible_media().is_some() && state.is_expanded_detail()
+        let target_media_expand = if state.visible_media().is_some() && state.is_expanded_detail() {
+            1.0
+        } else {
+            0.0
+        };
+        let target_activity_expand =
+            if state.primary_activity().is_some() && state.is_expanded_detail() {
+                1.0
+            } else {
+                0.0
+            };
+        let target_activity_progress = state
+            .primary_activity()
+            .and_then(|a| a.progress_ratio())
+            .unwrap_or(0.0);
+        let target_split = if state.has_split_activities()
+            && state.active_question_activity().is_none()
+            && state.sudo_prompt.is_none()
+            && !state.power_menu_open
         {
             1.0
         } else {
             0.0
         };
-        let target_peek_expand = if state.peek_open && state.peek_expanded && !state.has_main_activity()
-        {
-            1.0
-        } else {
-            0.0
-        };
+        let target_sec_progress = state
+            .secondary_activity()
+            .and_then(|a| a.progress_ratio())
+            .unwrap_or(0.0);
+        let target_peek_expand =
+            if state.peek_open && state.peek_expanded && !state.has_main_activity() {
+                1.0
+            } else {
+                0.0
+            };
         let target_ws = if state.workspace.is_some() { 1.0 } else { 0.0 };
         let target_ws_id = state
             .workspace
@@ -256,6 +293,10 @@ impl IslandPhysics {
             self.notch_h.snap(target_h);
             self.notch_alpha = target_notch_alpha;
             self.media_expand.snap(target_media_expand);
+            self.activity_expand.snap(target_activity_expand);
+            self.activity_progress.snap(target_activity_progress);
+            self.split_presence.snap(target_split);
+            self.secondary_activity_progress.snap(target_sec_progress);
             self.peek_expand.snap(target_peek_expand);
             self.ws_presence.snap(target_ws);
             self.ws_slide.snap(target_ws_id);
@@ -272,6 +313,10 @@ impl IslandPhysics {
                 notch_h: self.notch_h.pos,
                 notch_alpha: self.notch_alpha,
                 media_expand: self.media_expand.pos,
+                activity_expand: self.activity_expand.pos,
+                activity_progress: self.activity_progress.pos,
+                split_presence: self.split_presence.pos,
+                secondary_activity_progress: self.secondary_activity_progress.pos,
                 peek_expand: self.peek_expand.pos,
                 ws_presence: self.ws_presence.pos,
                 ws_slide: self.ws_slide.pos,
@@ -312,6 +357,10 @@ impl IslandPhysics {
                 notch_h: self.notch_h.pos,
                 notch_alpha: self.notch_alpha,
                 media_expand: self.media_expand.pos,
+                activity_expand: self.activity_expand.pos,
+                activity_progress: self.activity_progress.pos,
+                split_presence: self.split_presence.pos,
+                secondary_activity_progress: self.secondary_activity_progress.pos,
                 peek_expand: self.peek_expand.pos,
                 ws_presence: self.ws_presence.pos,
                 ws_slide: self.ws_slide.pos,
@@ -338,17 +387,25 @@ impl IslandPhysics {
             (self.notch_h.pos / 3.0).clamp(0.0, 1.0)
         };
         self.media_expand.step(target_media_expand, 330.0, 34.0, dt);
+        self.activity_expand
+            .step(target_activity_expand, 330.0, 34.0, dt);
+        self.activity_progress
+            .step(target_activity_progress, 180.0, 24.0, dt);
+        self.split_presence.step(target_split, 320.0, 31.0, dt);
+        self.secondary_activity_progress
+            .step(target_sec_progress, 180.0, 24.0, dt);
         self.peek_expand.step(target_peek_expand, 340.0, 31.5, dt);
         self.ws_presence.step(target_ws, 350.0, 34.5, dt);
         self.ws_slide.step(target_ws_id, 380.0, 29.5, dt);
-        self.charge_presence.step(target_charge_pres, 330.0, 34.0, dt);
+        self.charge_presence
+            .step(target_charge_pres, 330.0, 34.0, dt);
         self.osd_presence.step(target_osd_pres, 340.0, 34.5, dt);
         self.charge_fill.step(target_charge, 130.0, 21.0, dt);
         self.osd_fill.step(target_osd, 340.0, 34.5, dt);
 
         if state.peek_open {
-            self.clock_phase = (self.clock_phase + raw_dt * std::f64::consts::PI)
-                % (2.0 * std::f64::consts::PI);
+            self.clock_phase =
+                (self.clock_phase + raw_dt * std::f64::consts::PI) % (2.0 * std::f64::consts::PI);
         }
         let clock_pulse = if state.peek_open {
             0.52 + 0.48 * self.clock_phase.cos().abs()
@@ -387,6 +444,10 @@ impl IslandPhysics {
         let still_animating = !self.notch_w.is_settled(target_w)
             || !self.notch_h.is_settled(target_h)
             || (self.media_expand.pos - target_media_expand).abs() > 0.01
+            || (self.activity_expand.pos - target_activity_expand).abs() > 0.01
+            || (self.activity_progress.pos - target_activity_progress).abs() > 0.005
+            || (self.split_presence.pos - target_split).abs() > 0.01
+            || (self.secondary_activity_progress.pos - target_sec_progress).abs() > 0.005
             || (self.peek_expand.pos - target_peek_expand).abs() > 0.01
             || (self.ws_presence.pos - target_ws).abs() > 0.01
             || (self.ws_slide.pos - target_ws_id).abs() > 0.01
@@ -398,6 +459,7 @@ impl IslandPhysics {
             || state.workspace.is_some()
             || state.osd.is_some()
             || state.timer.is_some()
+            || !state.activities.is_empty()
             || state.peek_open
             || !state.notifications.is_empty()
             || state.visible_media().is_some_and(|m| m.playing);
@@ -409,6 +471,10 @@ impl IslandPhysics {
             notch_h: self.notch_h.pos.max(0.0),
             notch_alpha: self.notch_alpha,
             media_expand: self.media_expand.pos.clamp(0.0, 1.0),
+            activity_expand: self.activity_expand.pos.clamp(0.0, 1.0),
+            activity_progress: self.activity_progress.pos.clamp(0.0, 1.0),
+            split_presence: self.split_presence.pos.clamp(0.0, 1.0),
+            secondary_activity_progress: self.secondary_activity_progress.pos.clamp(0.0, 1.0),
             peek_expand: self.peek_expand.pos.clamp(0.0, 1.0),
             ws_presence: self.ws_presence.pos.clamp(0.0, 1.0),
             ws_slide: self.ws_slide.pos,
@@ -604,9 +670,12 @@ impl IslandPhysics {
                         NotificationPhase::CollapsingToDot => {
                             // Single continuous silky contraction curve directly into a perfect
                             // 24x24 circle (zero spring tail, zero mid-animation hitch).
-                            let (sw, sh, sr, sy) = anim
-                                .collapse_start
-                                .unwrap_or((NOTIF_CARD_W, card_h, 18.0, stack_y));
+                            let (sw, sh, sr, sy) = anim.collapse_start.unwrap_or((
+                                NOTIF_CARD_W,
+                                card_h,
+                                18.0,
+                                stack_y,
+                            ));
                             // Ease-in-out cubic: slight initial resistance, silky glide into sphere.
                             let ease = if u < 0.5 {
                                 4.0 * u * u * u
@@ -698,6 +767,24 @@ fn target_notch_size(state: &IslandState) -> (f64, f64) {
 
     let slots = state.active_slot_count();
 
+    // Top-priority interactive Live Activity question prompt (above timers, progress & media).
+    if state.active_question_activity().is_some() {
+        return (356.0, 96.0);
+    }
+
+    // Split-bubble Live Activities mode (2+ activities): priority over media.
+    // Primary activity owns the main notch; secondary activity floats in its detached bubble.
+    if state.has_split_activities()
+        && let Some(act) = state.primary_activity()
+    {
+        if state.is_expanded_detail() {
+            let has_detail = !act.detail.is_empty();
+            let h = if has_detail { 96.0 } else { 78.0 };
+            return (368.0, h);
+        }
+        return (248.0 + dots_w, 44.0);
+    }
+
     // Multi-slot integrated mode: compose ALL active triggers seamlessly inside one unified notch!
     if slots >= 2 {
         let mut total_w = 0.0;
@@ -719,6 +806,9 @@ fn target_notch_size(state: &IslandState) -> (f64, f64) {
         if state.timer.is_some() {
             total_w += 136.0;
         }
+        if !state.activities.is_empty() {
+            total_w += 168.0;
+        }
         total_w += dots_w;
 
         if let Some(media) = state.visible_media()
@@ -738,6 +828,15 @@ fn target_notch_size(state: &IslandState) -> (f64, f64) {
 
     if state.timer.is_some() {
         return (248.0 + dots_w, 46.0);
+    }
+
+    if let Some(act) = state.primary_activity() {
+        if state.is_expanded_detail() {
+            let has_detail = !act.detail.is_empty();
+            let h = if has_detail { 96.0 } else { 78.0 };
+            return (368.0, h);
+        }
+        return (268.0 + dots_w, 44.0);
     }
 
     if let Some(media) = state.visible_media() {
@@ -884,5 +983,64 @@ mod tests {
         let frame = phys.step(&state, 0, 1.0 / 60.0, AnimationMode::Off);
         assert!(!frame.visible);
         assert!(!frame.keep_ticking);
+    }
+
+    #[test]
+    fn live_activity_expands_on_hover() {
+        let mut state = IslandState::default();
+        state
+            .start_activity(
+                Some("build".into()),
+                "Building".into(),
+                Some("Compiling crates".into()),
+                Some(40),
+                None,
+                1_000,
+            )
+            .unwrap();
+        let (cw, ch) = target_notch_size(&state);
+        state.hovered = true;
+        let (ew, eh) = target_notch_size(&state);
+        assert!(ew > cw && eh > ch + 30.0);
+    }
+
+    #[test]
+    fn split_bubble_springs_open_for_two_activities_and_collapses_for_one() {
+        let mut state = IslandState::default();
+        state
+            .start_activity(
+                Some("a".into()),
+                "Build".into(),
+                None,
+                Some(25),
+                None,
+                1_000,
+            )
+            .unwrap();
+        state
+            .start_activity(
+                Some("b".into()),
+                "Tests".into(),
+                None,
+                Some(75),
+                None,
+                2_000,
+            )
+            .unwrap();
+
+        let mut phys = IslandPhysics::new();
+        let mut frame = phys.step(&state, 2_016, 1.0 / 60.0, AnimationMode::Full);
+        for step in 1..40 {
+            frame = phys.step(&state, 2_016 + step * 16, 1.0 / 60.0, AnimationMode::Full);
+        }
+        assert!(frame.split_presence > 0.9);
+        assert!(frame.secondary_activity_progress > 0.15);
+
+        // Remove second activity -> split bubble collapses back to 0.
+        state.activities.retain(|a| a.id == "b");
+        for step in 0..45 {
+            frame = phys.step(&state, 3_000 + step * 16, 1.0 / 60.0, AnimationMode::Full);
+        }
+        assert!(frame.split_presence < 0.05);
     }
 }

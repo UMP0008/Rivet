@@ -5,6 +5,7 @@ pub mod clipboard;
 pub mod compositor;
 pub mod connectivity;
 pub mod desktop;
+pub mod downloads;
 pub mod ipc_bus;
 pub mod lyrics;
 pub mod media;

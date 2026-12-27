@@ -7,7 +7,7 @@ use gtk::prelude::*;
 use rivet_app_finder::AppFinderSurface;
 use rivet_core::config::RivetConfig;
 use rivet_core::fluid::AnchorOrigin;
-use rivet_core::ipc::{IpcRequest, IpcResponse, RegionId};
+use rivet_core::ipc::{ActivityStatus, IpcRequest, IpcResponse, RegionId};
 use rivet_core::state::ThemeState;
 use rivet_desktop_widgets::DesktopWidgetsSurface;
 use rivet_dock::{DockAction, DockSurface};
@@ -15,8 +15,6 @@ use rivet_dynamic_island::DynamicIslandSurface;
 use rivet_lock_screen::LockScreenSurface;
 use rivet_overview::{OverviewAction, OverviewSurface, capture_workspace_thumbnails};
 use rivet_pet::PetOverlay;
-use rivet_system_controls::SystemControlsSurface;
-use rivet_wallpaper_switcher::WallpaperSwitcherSurface;
 use rivet_services::audio_viz::spawn_audio_visualizer;
 use rivet_services::compositor::{CompositorEvent, HyprlandBackend};
 use rivet_services::connectivity::{ConnectivityEvent, spawn_connectivity_watcher};
@@ -36,11 +34,13 @@ use rivet_services::system_controls::{
 };
 use rivet_services::touch::{TouchGesture, TouchPhase, TouchSignal, spawn_touch_monitor};
 use rivet_services::weather::spawn_weather_monitor;
+use rivet_system_controls::SystemControlsSurface;
 use rivet_ui::edge_trigger::spawn_edge_triggers_all_monitors;
 use rivet_ui::fluid_surface::{BackdropCatcher, OpenTriggerSource};
 use rivet_ui::osk::OnScreenKeyboard;
 use rivet_ui::tokens::{install_accent_css, install_base_css};
 use rivet_ui::touch_ripple::TouchRippleOverlay;
+use rivet_wallpaper_switcher::WallpaperSwitcherSurface;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -218,7 +218,9 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 IpcResponse::Ok
             }
             IpcRequest::OpenRegion(RegionId::SystemControls) => {
-                shell.system_controls.open(OpenTriggerSource::Shortcut, None);
+                shell
+                    .system_controls
+                    .open(OpenTriggerSource::Shortcut, None);
                 IpcResponse::Ok
             }
             IpcRequest::CloseRegion(RegionId::SystemControls) => {
@@ -386,6 +388,52 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 shell.dynamic_island.on_cancel_timer();
                 IpcResponse::Ok
             }
+            IpcRequest::ActivityStart {
+                id,
+                title,
+                detail,
+                progress,
+                ttl_secs,
+            } => match shell
+                .dynamic_island
+                .on_activity_start(id, title, detail, progress, ttl_secs)
+            {
+                Ok(_) => IpcResponse::Ok,
+                Err(message) => IpcResponse::Error { message },
+            },
+            IpcRequest::ActivityUpdate {
+                id,
+                title,
+                detail,
+                progress,
+                ttl_secs,
+            } => match shell
+                .dynamic_island
+                .on_activity_update(&id, title, detail, progress, ttl_secs)
+            {
+                Ok(()) => IpcResponse::Ok,
+                Err(message) => IpcResponse::Error { message },
+            },
+            IpcRequest::ActivityEnd { id, status, detail } => {
+                let model_status = match status {
+                    ActivityStatus::Success => {
+                        rivet_dynamic_island::model::LiveActivityStatus::Success
+                    }
+                    ActivityStatus::Failure => {
+                        rivet_dynamic_island::model::LiveActivityStatus::Failure
+                    }
+                };
+                match shell
+                    .dynamic_island
+                    .on_activity_end(&id, model_status, detail)
+                {
+                    Ok(()) => IpcResponse::Ok,
+                    Err(message) => IpcResponse::Error { message },
+                }
+            }
+            IpcRequest::ActivityAsk { .. } => IpcResponse::Error {
+                message: "activity ask must be handled asynchronously".into(),
+            },
             IpcRequest::SudoExec {
                 title,
                 program,
@@ -399,9 +447,8 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                         message: "invalid sudo program or arguments".into(),
                     };
                 }
-                let sanitize = |s: &str| -> String {
-                    s.chars().filter(|c| !c.is_control()).collect()
-                };
+                let sanitize =
+                    |s: &str| -> String { s.chars().filter(|c| !c.is_control()).collect() };
                 let safe_title = sanitize(&title);
                 let cmd_preview = if args.is_empty() {
                     format!("sudo {program}")
@@ -411,9 +458,10 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 let title_done = safe_title.clone();
                 let prog_exec = program.clone();
                 let args_exec = args.clone();
-                shell
-                    .dynamic_island
-                    .open_sudo_prompt(safe_title, cmd_preview, move |mut password| {
+                shell.dynamic_island.open_sudo_prompt(
+                    safe_title,
+                    cmd_preview,
+                    move |mut password| {
                         let title_c = title_done.clone();
                         let prog_c = prog_exec.clone();
                         let args_c = args_exec.clone();
@@ -512,7 +560,8 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                                 }
                             }
                         });
-                    });
+                    },
+                );
                 IpcResponse::Ok
             }
             IpcRequest::LockScreen => {
@@ -853,10 +902,8 @@ fn start_background_services(
                             if ov_open_rx.await.unwrap_or(true) {
                                 return;
                             }
-                            let (clients, active_ws) = tokio::join!(
-                                h.query_clients(),
-                                h.try_query_active_workspace_id(),
-                            );
+                            let (clients, active_ws) =
+                                tokio::join!(h.query_clients(), h.try_query_active_workspace_id(),);
                             let Some(ws_id) = active_ws else {
                                 return;
                             };
@@ -1036,11 +1083,7 @@ fn start_background_services(
                                     hypr_query.query_workspaces(),
                                     hypr_query.try_query_active_workspace_id(),
                                 );
-                                let active_ws = if id > 0 {
-                                    id
-                                } else {
-                                    queried_ws.unwrap_or(1)
-                                };
+                                let active_ws = if id > 0 { id } else { queried_ws.unwrap_or(1) };
                                 let has_fs = clients
                                     .iter()
                                     .any(|w| w.workspace_id == active_ws && w.fullscreen >= 2);
@@ -1147,10 +1190,8 @@ fn start_background_services(
                     with_island(|island| {
                         let tx = reply_tx_ui.clone();
                         island.set_notification_action_handler(move |id, action_key| {
-                            let _ = tx.try_send(NotificationReply::ActionInvoked {
-                                id,
-                                action_key,
-                            });
+                            let _ =
+                                tx.try_send(NotificationReply::ActionInvoked { id, action_key });
                         });
                     });
                 });
@@ -1190,6 +1231,50 @@ fn start_background_services(
 
             // 3b. Event-driven Wayland clipboard history watcher (`wl-paste --watch`).
             rivet_services::clipboard::spawn_clipboard_watcher();
+
+            // 3c. Event-driven browser & app download progress watcher (Unity LauncherEntry D-Bus).
+            {
+                let (dl_tx, mut dl_rx) = tokio::sync::mpsc::channel(32);
+                rivet_services::downloads::spawn_download_watcher(dl_tx);
+                tokio::spawn(async move {
+                    while let Some(ev) = dl_rx.recv().await {
+                        match ev {
+                            rivet_services::downloads::DownloadProgressEvent::Updated {
+                                id,
+                                title,
+                                detail,
+                                progress,
+                            } => {
+                                glib::MainContext::default().invoke(move || {
+                                    with_island(|island| {
+                                        let _ = island.on_activity_start(
+                                            Some(id),
+                                            title,
+                                            Some(detail),
+                                            Some(progress),
+                                            Some(45),
+                                        );
+                                    });
+                                });
+                            }
+                            rivet_services::downloads::DownloadProgressEvent::Finished {
+                                id,
+                                detail,
+                            } => {
+                                glib::MainContext::default().invoke(move || {
+                                    with_island(|island| {
+                                        let _ = island.on_activity_end(
+                                            &id,
+                                            rivet_dynamic_island::model::LiveActivityStatus::Success,
+                                            detail,
+                                        );
+                                    });
+                                });
+                            }
+                        }
+                    }
+                });
+            }
 
             // 4. Live MPRIS2 media watcher + on-demand PipeWire audio visualizer + synced lyrics.
             {
@@ -1254,7 +1339,8 @@ fn start_background_services(
                                         });
                                     } else if let Some((prev_p, prev_t)) = last_pos_ms {
                                         let expected = if playing {
-                                            prev_p.saturating_add(prev_t.elapsed().as_millis() as u64)
+                                            prev_p
+                                                .saturating_add(prev_t.elapsed().as_millis() as u64)
                                         } else {
                                             prev_p
                                         };
@@ -1419,6 +1505,72 @@ fn start_background_services(
             // 6. Unix control socket server for rivetctl.
             let serve_res = server
                 .serve(|req| async move {
+                    if let IpcRequest::ActivityAsk {
+                        id,
+                        question,
+                        actions,
+                        timeout_secs,
+                    } = req
+                    {
+                        let (setup_tx, setup_rx) =
+                            tokio::sync::oneshot::channel::<Result<(String, u64, u64), String>>();
+                        let (ans_tx, ans_rx) = tokio::sync::oneshot::channel::<String>();
+
+                        glib::MainContext::default().invoke(move || {
+                            let res = SHELL.with(|cell| {
+                                let borrow = cell.borrow();
+                                let Some(shell) = borrow.as_ref() else {
+                                    return Err("shell not initialized".into());
+                                };
+                                if shell.lock_screen.is_locked() {
+                                    return Err("shell is locked".into());
+                                }
+                                shell.dynamic_island.on_activity_ask(
+                                    &id,
+                                    question,
+                                    actions,
+                                    timeout_secs,
+                                    move |chosen| {
+                                        let _ = ans_tx.send(chosen);
+                                    },
+                                )
+                            });
+                            let _ = setup_tx.send(res);
+                        });
+
+                        let (clean_id, q_seq, clamped_secs) = match setup_rx.await {
+                            Ok(Ok(info)) => info,
+                            Ok(Err(message)) => return IpcResponse::Error { message },
+                            Err(_) => {
+                                return IpcResponse::Error {
+                                    message: "shell UI thread dropped activity ask".into(),
+                                };
+                            }
+                        };
+
+                        return match tokio::time::timeout(
+                            std::time::Duration::from_secs(clamped_secs),
+                            ans_rx,
+                        )
+                        .await
+                        {
+                            Ok(Ok(action)) => IpcResponse::ActivityAction { action },
+                            Ok(Err(_)) => IpcResponse::Error {
+                                message: "activity question cancelled".into(),
+                            },
+                            Err(_) => {
+                                glib::MainContext::default().invoke(move || {
+                                    with_island(|island| {
+                                        island.cancel_activity_question(&clean_id, q_seq);
+                                    });
+                                });
+                                IpcResponse::Error {
+                                    message: "activity question timed out".into(),
+                                }
+                            }
+                        };
+                    }
+
                     let (tx, rx) = tokio::sync::oneshot::channel();
                     glib::MainContext::default().invoke(move || {
                         let resp = handle_request_on_gtk_thread(req);
@@ -1600,10 +1752,12 @@ fn main() -> glib::ExitCode {
             if matches!(cmd, SystemControlCommand::ToggleScreenRecord) {
                 SHELL.with(|cell| {
                     if let Some(shell) = cell.borrow().as_ref() {
-                        let _ = shell.recorder_cmd_tx.try_send(RecordingCommand::ToggleScreen {
-                            region: false,
-                            with_audio: true,
-                        });
+                        let _ = shell
+                            .recorder_cmd_tx
+                            .try_send(RecordingCommand::ToggleScreen {
+                                region: false,
+                                with_audio: true,
+                            });
                     }
                 });
                 return;

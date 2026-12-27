@@ -131,6 +131,7 @@ install_core() {
     install -m 755 "${ROOT_DIR}/target/release/rivet-shell" "${BIN_DIR}/rivet-shell"
     install -m 755 "${ROOT_DIR}/target/release/rivetctl" "${BIN_DIR}/rivetctl"
     install -m 755 "${ROOT_DIR}/target/release/rivet-settings" "${BIN_DIR}/rivet-settings"
+    install -m 755 "${ROOT_DIR}/scripts/rivet-run" "${BIN_DIR}/rivet-run"
 
     printf '  %s==>%s Installing Rivet emblem, Settings desktop entry & file-manager actions...\n' "${C_ACCENT}" "${C_RESET}"
     install -m 644 "${ROOT_DIR}/assets/rivet-logo.png" "${ICON_DIR}/rivet.png"

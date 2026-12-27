@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+# rivet-run — Run any long-running command as a Rivet Dynamic Island Live Activity.
+# Works from fish, bash, and zsh. Preserves exact argv quoting and exit status.
+#
+# Usage:
+#   rivet-run [--title "Building"] [--id build] [--confirm "Run build?"] [--ttl 30] [--] <cmd> [args...]
+
+set -u
+
+usage() {
+    cat >&2 <<'EOF'
+Usage: rivet-run [OPTIONS] [--] <command> [args...]
+
+Options:
+  --title <text>      Card title in Dynamic Island (default: command name)
+  --id <slug>         Activity ID (default: run-<pid>)
+  --confirm <prompt>  Ask for confirmation in Dynamic Island before running
+  --ttl <secs>        Stale-activity timeout in seconds (default: 30)
+  -h, --help          Show this help message
+EOF
+}
+
+resolve_rivetctl() {
+    if [[ -n "${RIVETCTL:-}" && -x "${RIVETCTL}" ]]; then
+        printf '%s\n' "${RIVETCTL}"
+        return
+    fi
+    if command -v rivetctl >/dev/null 2>&1; then
+        command -v rivetctl
+        return
+    fi
+    if [[ -x "${HOME}/.local/bin/rivetctl" ]]; then
+        printf '%s\n' "${HOME}/.local/bin/rivetctl"
+        return
+    fi
+    local script_dir
+    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    if [[ -x "${script_dir}/../target/release/rivetctl" ]]; then
+        printf '%s\n' "${script_dir}/../target/release/rivetctl"
+        return
+    fi
+    if [[ -x "${script_dir}/../target/debug/rivetctl" ]]; then
+        printf '%s\n' "${script_dir}/../target/debug/rivetctl"
+        return
+    fi
+    return 1
+}
+
+title=""
+act_id="run-$$"
+confirm_prompt=""
+ttl_secs=30
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --title)
+            [[ $# -ge 2 ]] || { echo "rivet-run: missing value for --title" >&2; exit 2; }
+            title="$2"
+            shift 2
+            ;;
+        --id)
+            [[ $# -ge 2 ]] || { echo "rivet-run: missing value for --id" >&2; exit 2; }
+            act_id="$2"
+            shift 2
+            ;;
+        --confirm)
+            [[ $# -ge 2 ]] || { echo "rivet-run: missing value for --confirm" >&2; exit 2; }
+            confirm_prompt="$2"
+            shift 2
+            ;;
+        --ttl)
+            [[ $# -ge 2 ]] || { echo "rivet-run: missing value for --ttl" >&2; exit 2; }
+            ttl_secs="$2"
+            shift 2
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            echo "rivet-run: unknown option '$1' (use -- before command flags)" >&2
+            usage
+            exit 2
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
+if [[ $# -eq 0 ]]; then
+    usage
+    exit 2
+fi
+
+if [[ -z "${title}" ]]; then
+    title="$(basename "$1")"
+fi
+
+cmd_preview="$*"
+if (( ${#cmd_preview} > 110 )); then
+    cmd_preview="${cmd_preview:0:107}..."
+fi
+
+rivetctl_bin="$(resolve_rivetctl || true)"
+
+# If rivetctl isn't available, degrade gracefully and run the command directly.
+if [[ -z "${rivetctl_bin}" ]]; then
+    exec "$@"
+fi
+
+if [[ -n "${confirm_prompt}" ]]; then
+    choice="$("${rivetctl_bin}" activity ask "${act_id}" "${confirm_prompt}" --action allow --action deny)" || {
+        echo "rivet-run: confirmation cancelled or timed out" >&2
+        exit 125
+    }
+    if [[ "${choice}" != "allow" ]]; then
+        echo "rivet-run: denied (${choice})" >&2
+        exit 125
+    fi
+fi
+
+start_ts="$(date +%s)"
+"${rivetctl_bin}" activity start "${title}" --id "${act_id}" --detail "${cmd_preview}" --ttl "${ttl_secs}" >/dev/null 2>&1 || true
+
+heartbeat_pid=""
+(
+    while true; do
+        sleep 10
+        now_ts="$(date +%s)"
+        elapsed=$(( now_ts - start_ts ))
+        "${rivetctl_bin}" activity update "${act_id}" \
+            --detail "${cmd_preview} (${elapsed}s)" \
+            --ttl "${ttl_secs}" >/dev/null 2>&1 || true
+    done
+) &
+heartbeat_pid=$!
+
+ended=0
+cleanup() {
+    local rc="$1"
+    if [[ -n "${heartbeat_pid}" ]]; then
+        kill "${heartbeat_pid}" >/dev/null 2>&1 || true
+        wait "${heartbeat_pid}" >/dev/null 2>&1 || true
+        heartbeat_pid=""
+    fi
+    if (( ended == 0 )); then
+        ended=1
+        local end_ts elapsed status_word detail_msg
+        end_ts="$(date +%s)"
+        elapsed=$(( end_ts - start_ts ))
+        if (( rc == 0 )); then
+            status_word="success"
+            detail_msg="Finished in ${elapsed}s"
+        else
+            status_word="failure"
+            detail_msg="Exited ${rc} after ${elapsed}s"
+        fi
+        "${rivetctl_bin}" activity end "${act_id}" \
+            --status "${status_word}" \
+            --detail "${detail_msg}" >/dev/null 2>&1 || true
+    fi
+}
+
+trap 'cleanup 130; exit 130' INT
+trap 'cleanup 143; exit 143' TERM
+
+"$@"
+cmd_rc=$?
+cleanup "${cmd_rc}"
+exit "${cmd_rc}"

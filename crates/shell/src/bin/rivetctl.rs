@@ -1,4 +1,4 @@
-use rivet_core::ipc::{IpcRequest, IpcResponse, RegionId};
+use rivet_core::ipc::{ActivityStatus, IpcRequest, IpcResponse, RegionId};
 use rivet_services::ipc_bus::{default_socket_path, send_request};
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
@@ -56,6 +56,228 @@ fn parse_duration_secs(raw: &str) -> Result<u64, String> {
         return Err(format!("timer duration must be > 0 ('{raw}')"));
     }
     Ok(total)
+}
+
+fn parse_progress_pct(raw: &str) -> Result<u8, String> {
+    let val = raw
+        .parse::<u8>()
+        .map_err(|_| format!("invalid progress '{raw}' (expected 0..=100)"))?;
+    if val > 100 {
+        return Err(format!("progress '{val}' out of range (expected 0..=100)"));
+    }
+    Ok(val)
+}
+
+fn parse_activity_args(args: &[&str]) -> Result<IpcRequest, String> {
+    match args {
+        ["start", rest @ ..] => {
+            let mut title: Option<String> = None;
+            let mut id: Option<String> = None;
+            let mut detail: Option<String> = None;
+            let mut progress: Option<u8> = None;
+            let mut ttl_secs: Option<u64> = None;
+
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i] {
+                    "--id" => {
+                        i += 1;
+                        let val = rest
+                            .get(i)
+                            .ok_or_else(|| "missing value after --id".to_string())?;
+                        id = Some((*val).to_string());
+                    }
+                    "--progress" => {
+                        i += 1;
+                        let val = rest
+                            .get(i)
+                            .ok_or_else(|| "missing value after --progress".to_string())?;
+                        progress = Some(parse_progress_pct(val)?);
+                    }
+                    "--detail" => {
+                        i += 1;
+                        let val = rest
+                            .get(i)
+                            .ok_or_else(|| "missing value after --detail".to_string())?;
+                        detail = Some((*val).to_string());
+                    }
+                    "--ttl" => {
+                        i += 1;
+                        let val = rest
+                            .get(i)
+                            .ok_or_else(|| "missing value after --ttl".to_string())?;
+                        ttl_secs = Some(parse_duration_secs(val)?);
+                    }
+                    flag if flag.starts_with("--") => {
+                        return Err(format!("unknown flag '{flag}' for 'activity start'"));
+                    }
+                    pos => {
+                        if title.is_none() {
+                            title = Some((*pos).to_string());
+                        } else {
+                            return Err(format!("unexpected argument '{pos}' for 'activity start'"));
+                        }
+                    }
+                }
+                i += 1;
+            }
+
+            let title = title.ok_or_else(|| {
+                "usage: rivetctl activity start <title> [--id <id>] [--progress <0..100>] [--detail <text>] [--ttl <secs>]"
+                    .to_string()
+            })?;
+            Ok(IpcRequest::ActivityStart {
+                id,
+                title,
+                detail,
+                progress,
+                ttl_secs,
+            })
+        }
+        ["update", id, rest @ ..] => {
+            let mut title: Option<String> = None;
+            let mut detail: Option<String> = None;
+            let mut progress: Option<u8> = None;
+            let mut ttl_secs: Option<u64> = None;
+
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i] {
+                    "--title" => {
+                        i += 1;
+                        let val = rest
+                            .get(i)
+                            .ok_or_else(|| "missing value after --title".to_string())?;
+                        title = Some((*val).to_string());
+                    }
+                    "--detail" => {
+                        i += 1;
+                        let val = rest
+                            .get(i)
+                            .ok_or_else(|| "missing value after --detail".to_string())?;
+                        detail = Some((*val).to_string());
+                    }
+                    "--progress" => {
+                        i += 1;
+                        let val = rest
+                            .get(i)
+                            .ok_or_else(|| "missing value after --progress".to_string())?;
+                        progress = Some(parse_progress_pct(val)?);
+                    }
+                    "--ttl" => {
+                        i += 1;
+                        let val = rest
+                            .get(i)
+                            .ok_or_else(|| "missing value after --ttl".to_string())?;
+                        ttl_secs = Some(parse_duration_secs(val)?);
+                    }
+                    other => {
+                        return Err(format!("unknown argument '{other}' for 'activity update'"));
+                    }
+                }
+                i += 1;
+            }
+
+            Ok(IpcRequest::ActivityUpdate {
+                id: (*id).to_string(),
+                title,
+                detail,
+                progress,
+                ttl_secs,
+            })
+        }
+        ["end", id, rest @ ..] => {
+            let mut status = ActivityStatus::Success;
+            let mut detail: Option<String> = None;
+
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i] {
+                    "--status" => {
+                        i += 1;
+                        let val = rest
+                            .get(i)
+                            .ok_or_else(|| "missing value after --status".to_string())?;
+                        status = match *val {
+                            "success" | "ok" => ActivityStatus::Success,
+                            "failure" | "fail" | "error" => ActivityStatus::Failure,
+                            _ => {
+                                return Err(format!(
+                                    "invalid --status '{val}' (expected success|failure)"
+                                ));
+                            }
+                        };
+                    }
+                    "--detail" => {
+                        i += 1;
+                        let val = rest
+                            .get(i)
+                            .ok_or_else(|| "missing value after --detail".to_string())?;
+                        detail = Some((*val).to_string());
+                    }
+                    other => {
+                        return Err(format!("unknown argument '{other}' for 'activity end'"));
+                    }
+                }
+                i += 1;
+            }
+
+            Ok(IpcRequest::ActivityEnd {
+                id: (*id).to_string(),
+                status,
+                detail,
+            })
+        }
+        ["ask", id, question, rest @ ..] => {
+            let mut actions: Vec<String> = Vec::new();
+            let mut timeout_secs: Option<u64> = None;
+
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i] {
+                    "--action" => {
+                        i += 1;
+                        let val = rest
+                            .get(i)
+                            .ok_or_else(|| "missing value after --action".to_string())?;
+                        actions.push((*val).to_string());
+                    }
+                    "--timeout" => {
+                        i += 1;
+                        let val = rest
+                            .get(i)
+                            .ok_or_else(|| "missing value after --timeout".to_string())?;
+                        timeout_secs = Some(parse_duration_secs(val)?);
+                    }
+                    other => {
+                        return Err(format!("unknown argument '{other}' for 'activity ask'"));
+                    }
+                }
+                i += 1;
+            }
+
+            if actions.is_empty() {
+                return Err(
+                    "usage: rivetctl activity ask <id> <question> --action <id> [--action <id> ...] [--timeout <secs>]"
+                        .into(),
+                );
+            }
+            if actions.len() > 4 {
+                return Err("activity ask supports at most 4 --action buttons".into());
+            }
+
+            Ok(IpcRequest::ActivityAsk {
+                id: (*id).to_string(),
+                question: (*question).to_string(),
+                actions,
+                timeout_secs,
+            })
+        }
+        _ => Err(
+            "usage: rivetctl activity <start <title> [--id <id>] [--progress <0..100>] [--detail <text>]|update <id> [--progress <0..100>] [--detail <text>]|end <id> [--status success|failure]|ask <id> <question> --action <id> ... [--timeout <secs>]>"
+                .into(),
+        ),
+    }
 }
 
 pub fn parse_cli_args(args: &[&str]) -> Result<IpcRequest, String> {
@@ -149,8 +371,9 @@ pub fn parse_cli_args(args: &[&str]) -> Result<IpcRequest, String> {
             program: (*program).into(),
             args: rest.iter().map(|s| (*s).into()).collect(),
         }),
+        ["activity", rest @ ..] => parse_activity_args(rest),
         _ => Err(
-            "usage: rivetctl <ping|status|close-all|reload|lock|timer <dur> [label]|timer cancel|wallpaper set <path>|toggle <region>|open <region>|close <region>|notify <summary> [body]|island <charge <pct>|workspace <id> [name]|media <title> <artist>|clear>>"
+            "usage: rivetctl <ping|status|close-all|reload|lock|activity <start|update|end> ...|timer <dur> [label]|timer cancel|wallpaper set <path>|toggle <region>|open <region>|close <region>|notify <summary> [body]|island <charge <pct>|workspace <id> [name]|media <title> <artist>|clear>>"
                 .into(),
         ),
     }
@@ -188,6 +411,8 @@ async fn send_with_autostart(path: &Path, req: &IpcRequest) -> Result<IpcRespons
             | IpcRequest::IslandMedia { .. }
             | IpcRequest::StartTimer { .. }
             | IpcRequest::SudoExec { .. }
+            | IpcRequest::ActivityStart { .. }
+            | IpcRequest::ActivityAsk { .. }
     ) {
         spawn_shell_detached().map_err(|err| format!("failed to launch rivet-shell: {err}"))?;
         for _ in 0..16 {
@@ -237,6 +462,10 @@ fn main() -> ExitCode {
         Ok(IpcResponse::Ok) => ExitCode::SUCCESS,
         Ok(IpcResponse::Status { visible_regions }) => {
             println!("{visible_regions:?}");
+            ExitCode::SUCCESS
+        }
+        Ok(IpcResponse::ActivityAction { action }) => {
+            println!("{action}");
             ExitCode::SUCCESS
         }
         Ok(IpcResponse::Error { message }) => {
@@ -315,5 +544,79 @@ mod tests {
             IpcRequest::ReloadConfig
         );
         assert!(parse_cli_args(&["toggle", "unknown"]).is_err());
+    }
+
+    #[test]
+    fn parses_activity_start_update_and_end() {
+        assert_eq!(
+            parse_cli_args(&[
+                "activity",
+                "start",
+                "Building",
+                "--id",
+                "build",
+                "--progress",
+                "0"
+            ])
+            .unwrap(),
+            IpcRequest::ActivityStart {
+                id: Some("build".into()),
+                title: "Building".into(),
+                detail: None,
+                progress: Some(0),
+                ttl_secs: None,
+            }
+        );
+        assert_eq!(
+            parse_cli_args(&[
+                "activity",
+                "update",
+                "build",
+                "--progress",
+                "40",
+                "--detail",
+                "Compiling",
+            ])
+            .unwrap(),
+            IpcRequest::ActivityUpdate {
+                id: "build".into(),
+                title: None,
+                detail: Some("Compiling".into()),
+                progress: Some(40),
+                ttl_secs: None,
+            }
+        );
+        assert_eq!(
+            parse_cli_args(&["activity", "end", "build", "--status", "failure"]).unwrap(),
+            IpcRequest::ActivityEnd {
+                id: "build".into(),
+                status: ActivityStatus::Failure,
+                detail: None,
+            }
+        );
+        assert!(parse_cli_args(&["activity", "start", "X", "--progress", "105"]).is_err());
+        assert!(parse_cli_args(&["activity", "end", "build", "--status", "maybe"]).is_err());
+        assert_eq!(
+            parse_cli_args(&[
+                "activity",
+                "ask",
+                "build",
+                "Allow this command?",
+                "--action",
+                "allow",
+                "--action",
+                "deny",
+                "--timeout",
+                "30s",
+            ])
+            .unwrap(),
+            IpcRequest::ActivityAsk {
+                id: "build".into(),
+                question: "Allow this command?".into(),
+                actions: vec!["allow".into(), "deny".into()],
+                timeout_secs: Some(30),
+            }
+        );
+        assert!(parse_cli_args(&["activity", "ask", "build", "No actions?"]).is_err());
     }
 }

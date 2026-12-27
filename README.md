@@ -48,6 +48,7 @@
 - **Dynamic Island (`rivet-dynamic-island`):**
   - **Liquid Droplet Notifications (`org.freedesktop.Notifications`):** Viscous top-bezel / active-notch tear-off with elastic recoil, smooth contraction back into a circle, in-place `replaces_id` updates, `CloseNotification` support, **interactive D-Bus action buttons** (`ActionInvoked` / `NotificationClosed`), urgency badges, 2-line wrapped bodies, hover-pause timers, and right-click or `×` dismissal.
   - **Idle Hub, Notification History & Workspace Indicator:** Big animated Hero Clock (`Modern`, `Dual Tone`, `Editorial`, `24H Pro`) with live weather, Focus/DND toggle, battery pill, **Notification History drawer**, CPU & Memory circular-ring cards, Antigravity / Claude / Codex remaining-usage cards, and spring-sliding workspace pill-dots.
+  - **Live Activities (`rivetctl activity` & `rivet-run`):** Any script or build tool can stream real-time progress cards, split-bubble dual activities, and interactive confirmation prompts (`ask`) directly into the Dynamic Island.
   - **Live Media, Timers & Controls:** MPRIS2 playback with 5-band PipeWire visualizer and synced lyrics, **live Pomodoro / countdown timers** (`rivetctl timer 25m Focus` & Mira integration) with pause/cancel controls, hardware Fn-key OSDs, notch-integrated screen/voice recorder, and monochrome Notch Power Menu.
 - **Spatial Application Finder & Command Palette (`rivet-app-finder`):** 4-column Cairo OLED app grid with per-app dynamic accent colors, 60 fps damped scrolling, right-click pinning, plus built-in **inline calculator** (`=24*60` or bare math), **clipboard history** (`:clip` backed by `wl-paste --watch`), **Rivet commands** (`>timer 25m`, `>lock`, `>settings`), and **web search** (`?query`).
 - **Context-Aware Dock (`rivet-dock`):** Active app centered with extracted dominant icon accent, pinned favourites, click-to-minimize/restore, drag-to-reorder, and live window thumbnail previews on hover.
@@ -105,6 +106,36 @@ bind = SUPER ALT, W, exec, rivetctl toggle wallpaper-switcher
 bind = SUPER ALT, C, exec, rivetctl toggle system-controls
 bind = SUPER, L, exec, rivetctl lock
 ```
+
+## Live Activities
+
+Any local app or script can display live progress cards and interactive prompts in the Dynamic Island via `rivetctl activity` over the current-user-only (`0600` + `SO_PEERCRED`) Unix socket:
+
+```sh
+# Start, update, and finish a progress card (hover notch to expand)
+rivetctl activity start "Building" --id build --progress 0 --detail "Preparing"
+rivetctl activity update build --progress 40 --detail "Compiling"
+rivetctl activity end build --status success
+
+# Ask an interactive question (blocks until clicked, prints action id, non-zero on timeout)
+choice=$(rivetctl activity ask build "Allow this command?" --action allow --action deny --timeout 30)
+```
+
+In **fish**:
+```fish
+set choice (rivetctl activity ask build "Allow this command?" --action allow --action deny --timeout 30)
+```
+
+For long-running shell commands, wrap any command with `rivet-run` (installed to `~/.local/bin/rivet-run` or run directly from `./scripts/rivet-run`):
+
+```sh
+rivet-run --title "Release Build" -- cargo build --release
+rivet-run --title "Deploy" --confirm "Deploy to production?" -- ./deploy.sh
+```
+
+- **Automatic Browser & App Downloads:** Listens for `com.canonical.Unity.LauncherEntry` progress signals on D-Bus (Brave, Chromium, Firefox, Dolphin, Steam, torrent clients) and shows live download `%` + active filename/size from `~/Downloads` automatically.
+- **Priority & Split View:** Questions (`ask`) always take top priority, followed by timers & live progress activities, then media. Running two activities splits into a primary notch card and a detached secondary bubble (click the secondary bubble to swap).
+- **Safety & Reliability:** All fields are rendered strictly as plain text with length caps (max 4 concurrent activities, max 4 buttons), activities never execute commands (only return the chosen action ID), prompts are blocked while the lock screen is active, and stale activities auto-expire if their owner stops updating.
 
 ## Optional Setup
 

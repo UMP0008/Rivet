@@ -3,7 +3,10 @@ use crate::model::{
     CollectedNotification, IslandState, MediaSummary, NotificationPhase, NotificationToast,
     SudoPromptState, battery_color_tier, format_relative_age, format_time_mm_ss,
 };
-use crate::physics::{IslandPhysics, IslandRenderFrame, integrated_osd_width};
+use crate::physics::{
+    IslandPhysics, IslandRenderFrame, SPLIT_BUBBLE_GAP, SPLIT_BUBBLE_H, SPLIT_BUBBLE_W,
+    integrated_osd_width,
+};
 use gtk::cairo;
 use gtk::gdk;
 use gtk::gdk::prelude::GdkCairoContextExt;
@@ -78,6 +81,8 @@ struct HitRegions {
     recording_stop_btn: Option<RectF>,
     timer_pause_btn: Option<RectF>,
     timer_cancel_btn: Option<RectF>,
+    secondary_activity: Option<(String, RectF)>,
+    activity_ask_btns: Vec<(String, u64, String, RectF)>,
     hub_history_btn: Option<RectF>,
     hub_history_clear_btn: Option<RectF>,
     hub_history_items: Vec<(Option<String>, RectF)>,
@@ -88,7 +93,10 @@ impl HitRegions {
         self.collected_dots.iter().any(|(_, r)| r.contains(x, y))
             || self.clear_collected_btn.is_some_and(|r| r.contains(x, y))
             || self.notif_close_btns.iter().any(|(_, r)| r.contains(x, y))
-            || self.notif_actions.iter().any(|(_, _, _, r)| r.contains(x, y))
+            || self
+                .notif_actions
+                .iter()
+                .any(|(_, _, _, r)| r.contains(x, y))
             || self.notif_cards.iter().any(|(_, r)| r.contains(x, y))
             || self.media_prev.is_some_and(|r| r.contains(x, y))
             || self.media_play_pause.is_some_and(|r| r.contains(x, y))
@@ -107,6 +115,14 @@ impl HitRegions {
             || self.recording_stop_btn.is_some_and(|r| r.contains(x, y))
             || self.timer_pause_btn.is_some_and(|r| r.contains(x, y))
             || self.timer_cancel_btn.is_some_and(|r| r.contains(x, y))
+            || self
+                .secondary_activity
+                .as_ref()
+                .is_some_and(|(_, r)| r.contains(x, y))
+            || self
+                .activity_ask_btns
+                .iter()
+                .any(|(_, _, _, r)| r.contains(x, y))
             || self.hub_history_btn.is_some_and(|r| r.contains(x, y))
             || self.hub_history_clear_btn.is_some_and(|r| r.contains(x, y))
             || self.hub_history_items.iter().any(|(_, r)| r.contains(x, y))
@@ -121,6 +137,7 @@ type ClockStyleCallback = Rc<dyn Fn(ClockStyle)>;
 type PowerActionCallback = Rc<dyn Fn(PowerAction)>;
 type StopRecordingCallback = Rc<dyn Fn()>;
 type SudoSubmitCallback = Rc<dyn Fn(String)>;
+type ActivityAskResponder = Box<dyn FnOnce(String)>;
 
 struct IslandRuntime {
     epoch: Instant,
@@ -132,6 +149,7 @@ struct IslandRuntime {
     notch_cfg: NotchConfig,
     accent_cache: IconAccentCache,
     notif_icons: std::collections::HashMap<u64, Option<cairo::ImageSurface>>,
+    activity_ask_responders: std::collections::HashMap<(String, u64), ActivityAskResponder>,
     sys_sampler: SysResourceSampler,
     ai_usage_sampler: AiUsageSampler,
     hits: HitRegions,
@@ -244,6 +262,7 @@ impl DynamicIslandSurface {
             notch_cfg,
             accent_cache: IconAccentCache::default(),
             notif_icons: std::collections::HashMap::new(),
+            activity_ask_responders: std::collections::HashMap::new(),
             sys_sampler: SysResourceSampler::default(),
             ai_usage_sampler: AiUsageSampler::default(),
             hits: HitRegions::default(),
@@ -341,8 +360,7 @@ impl DynamicIslandSurface {
             let key = EventControllerKey::new();
             let h_esc = surface_handle.clone();
             key.connect_key_pressed(move |_, keyval, _, _| {
-                if keyval == gdk::Key::Escape
-                    && h_esc.runtime.borrow().state.sudo_prompt.is_some()
+                if keyval == gdk::Key::Escape && h_esc.runtime.borrow().state.sudo_prompt.is_some()
                 {
                     h_esc.close_sudo_prompt();
                     glib::Propagation::Stop
@@ -382,9 +400,11 @@ impl DynamicIslandSurface {
                 rt.pointer_cursor = clickable;
                 drop(rt);
                 if cursor_changed {
-                    handle
-                        .area
-                        .set_cursor_from_name(if clickable { Some("pointer") } else { None });
+                    handle.area.set_cursor_from_name(if clickable {
+                        Some("pointer")
+                    } else {
+                        None
+                    });
                 }
                 handle.wake();
             });
@@ -427,9 +447,11 @@ impl DynamicIslandSurface {
                     || (rt.state.peek_open && rt.state.peek_expanded);
                 drop(rt);
                 if cursor_changed {
-                    handle
-                        .area
-                        .set_cursor_from_name(if clickable { Some("pointer") } else { None });
+                    handle.area.set_cursor_from_name(if clickable {
+                        Some("pointer")
+                    } else {
+                        None
+                    });
                 }
                 if hover_changed || card_changed {
                     handle.wake();
@@ -498,18 +520,40 @@ impl DynamicIslandSurface {
                 let mut hub_action: Option<(HubCmdCallback, HubCommand)> = None;
                 let mut power_action: Option<(PowerActionCallback, PowerAction)> = None;
                 let mut stop_rec_action: Option<StopRecordingCallback> = None;
+                let mut ask_answer: Option<(ActivityAskResponder, String)> = None;
                 let mut notif_action: Option<(NotifActionCallback, u32, String)> = None;
                 {
                     let mut rt = handle.runtime.borrow_mut();
                     let now_ms = rt.now_ms();
 
-                    // 0a. Active Recording Stop / Live Timer controls in notch
-                    if rt.hits.recording_stop_btn.is_some_and(|r| r.contains(x, y)) {
+                    // 0a. Active Recording Stop / Live Timer / Activity Ask controls in notch
+                    if let Some((act_id, q_seq, action_id)) = rt
+                        .hits
+                        .activity_ask_btns
+                        .iter()
+                        .find(|(_, _, _, r)| r.contains(x, y))
+                        .map(|(id, seq, act, _)| (id.clone(), *seq, act.clone()))
+                    {
+                        if rt.state.resolve_activity_question(&act_id, q_seq, now_ms)
+                            && let Some(responder) =
+                                rt.activity_ask_responders.remove(&(act_id, q_seq))
+                        {
+                            ask_answer = Some((responder, action_id));
+                        }
+                    } else if rt.hits.recording_stop_btn.is_some_and(|r| r.contains(x, y)) {
                         stop_rec_action = rt.on_stop_recording.clone();
                     } else if rt.hits.timer_pause_btn.is_some_and(|r| r.contains(x, y)) {
                         rt.state.toggle_timer_pause(now_ms);
                     } else if rt.hits.timer_cancel_btn.is_some_and(|r| r.contains(x, y)) {
                         rt.state.cancel_timer();
+                    } else if let Some((act_id, _)) = rt
+                        .hits
+                        .secondary_activity
+                        .as_ref()
+                        .filter(|(_, r)| r.contains(x, y))
+                        .cloned()
+                    {
+                        rt.state.promote_activity(&act_id, now_ms);
                     }
                     // 0b. Notch Power Menu buttons (Lock / Sleep / Reboot / Shut Down)
                     else if rt.state.power_menu_open {
@@ -619,7 +663,8 @@ impl DynamicIslandSurface {
                     } else if let Some(bar) = rt.hits.hub_vol_bar
                         && bar.contains(x, y)
                     {
-                        let pct = (((x - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0) * 100.0).round() as u8;
+                        let pct =
+                            (((x - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0) * 100.0).round() as u8;
                         rt.state.ambient_volume_percent = pct;
                         rt.state.ambient_volume_muted = false;
                         if let Some(cb) = rt.on_hub_cmd.clone() {
@@ -628,7 +673,8 @@ impl DynamicIslandSurface {
                     } else if let Some(bar) = rt.hits.hub_bl_bar
                         && bar.contains(x, y)
                     {
-                        let pct = (((x - bar.x) / bar.w.max(1.0)).clamp(0.02, 1.0) * 100.0).round() as u8;
+                        let pct =
+                            (((x - bar.x) / bar.w.max(1.0)).clamp(0.02, 1.0) * 100.0).round() as u8;
                         rt.state.ambient_brightness_percent = pct;
                         if let Some(cb) = rt.on_hub_cmd.clone() {
                             hub_action = Some((cb, HubCommand::SetBrightness(pct)));
@@ -637,7 +683,11 @@ impl DynamicIslandSurface {
                         rt.state.dnd_enabled = !rt.state.dnd_enabled;
                     } else if rt.hits.hub_history_btn.is_some_and(|r| r.contains(x, y)) {
                         rt.state.history_view_open = !rt.state.history_view_open;
-                    } else if rt.hits.hub_history_clear_btn.is_some_and(|r| r.contains(x, y)) {
+                    } else if rt
+                        .hits
+                        .hub_history_clear_btn
+                        .is_some_and(|r| r.contains(x, y))
+                    {
                         rt.state.notification_history.clear();
                         rt.state.clear_collected();
                     } else if let Some((path, _)) = rt
@@ -693,7 +743,10 @@ impl DynamicIslandSurface {
                     // 5b. Clicking the clock or style pill in the expanded idle hub cycles modern clock styles!
                     else if rt.state.peek_open
                         && rt.state.peek_expanded
-                        && rt.hits.hub_clock_style_btn.is_some_and(|r| r.contains(x, y))
+                        && rt
+                            .hits
+                            .hub_clock_style_btn
+                            .is_some_and(|r| r.contains(x, y))
                     {
                         let next = rt.state.clock_style.next();
                         rt.state.clock_style = next;
@@ -705,7 +758,8 @@ impl DynamicIslandSurface {
                         }
                     }
                     // 6. Clicking idle peek notch expands/collapses the full Control & Activity Hub!
-                    else if rt.state.peek_open && rt.hits.notch.is_some_and(|r| r.contains(x, y)) {
+                    else if rt.state.peek_open && rt.hits.notch.is_some_and(|r| r.contains(x, y))
+                    {
                         rt.state.peek_expanded = !rt.state.peek_expanded;
                         if rt.state.peek_expanded {
                             // Prime CPU baseline immediately so first 1s refresh has an accurate delta.
@@ -735,6 +789,9 @@ impl DynamicIslandSurface {
                 }
                 if let Some((cb, act)) = power_action {
                     cb(act);
+                }
+                if let Some((responder, action_id)) = ask_answer {
+                    responder(action_id);
                 }
                 if let Some(cb) = stop_rec_action {
                     cb();
@@ -812,6 +869,103 @@ impl DynamicIslandSurface {
     pub fn on_cancel_timer(&self) {
         self.runtime.borrow_mut().state.cancel_timer();
         self.wake();
+    }
+
+    pub fn on_activity_start(
+        &self,
+        id: Option<String>,
+        title: String,
+        detail: Option<String>,
+        progress: Option<u8>,
+        ttl_secs: Option<u64>,
+    ) -> Result<String, String> {
+        let res = {
+            let mut rt = self.runtime.borrow_mut();
+            let now = rt.now_ms();
+            rt.state
+                .start_activity(id, title, detail, progress, ttl_secs, now)
+        };
+        if res.is_ok() {
+            self.wake();
+        }
+        res
+    }
+
+    pub fn on_activity_update(
+        &self,
+        id: &str,
+        title: Option<String>,
+        detail: Option<String>,
+        progress: Option<u8>,
+        ttl_secs: Option<u64>,
+    ) -> Result<(), String> {
+        let res = {
+            let mut rt = self.runtime.borrow_mut();
+            let now = rt.now_ms();
+            rt.state
+                .update_activity(id, title, detail, progress, ttl_secs, now)
+        };
+        if res.is_ok() {
+            self.wake();
+        }
+        res
+    }
+
+    pub fn on_activity_end(
+        &self,
+        id: &str,
+        status: crate::model::LiveActivityStatus,
+        detail: Option<String>,
+    ) -> Result<(), String> {
+        let res = {
+            let mut rt = self.runtime.borrow_mut();
+            let now = rt.now_ms();
+            rt.state.end_activity(id, status, detail, now)
+        };
+        if res.is_ok() {
+            self.wake();
+        }
+        res
+    }
+
+    pub fn on_activity_ask(
+        &self,
+        id: &str,
+        question: String,
+        actions: Vec<String>,
+        timeout_secs: Option<u64>,
+        on_answer: impl FnOnce(String) + 'static,
+    ) -> Result<(String, u64, u64), String> {
+        let res = {
+            let mut rt = self.runtime.borrow_mut();
+            let now = rt.now_ms();
+            let out = rt
+                .state
+                .ask_activity(id, question, actions, timeout_secs, now);
+            if let Ok((ref clean_id, q_seq, _)) = out {
+                rt.activity_ask_responders
+                    .retain(|(k_id, _), _| k_id != clean_id);
+                rt.activity_ask_responders
+                    .insert((clean_id.clone(), q_seq), Box::new(on_answer));
+            }
+            out
+        };
+        if res.is_ok() {
+            self.wake();
+        }
+        res
+    }
+
+    pub fn cancel_activity_question(&self, id: &str, q_seq: u64) {
+        let changed = {
+            let mut rt = self.runtime.borrow_mut();
+            let now = rt.now_ms();
+            rt.activity_ask_responders.remove(&(id.to_string(), q_seq));
+            rt.state.resolve_activity_question(id, q_seq, now)
+        };
+        if changed {
+            self.wake();
+        }
     }
 
     /// Expands the Dynamic Island into a secure AMOLED sudo password prompt.
@@ -1143,6 +1297,7 @@ impl DynamicIslandSurface {
         {
             let mut rt = self.runtime.borrow_mut();
             rt.state.clear_all();
+            rt.activity_ask_responders.clear();
         }
         self.wake();
     }
@@ -1211,6 +1366,14 @@ impl DynamicIslandSurface {
                 rt.last_tick_us = Some(now_us);
                 let now_ms = rt.epoch.elapsed().as_millis() as u64;
                 rt.state.expire_at(now_ms);
+                if !rt.activity_ask_responders.is_empty() {
+                    let active_acts = &rt.state.activities;
+                    rt.activity_ask_responders.retain(|(id, seq), _| {
+                        active_acts.iter().any(|a| {
+                            a.id == *id && a.question.as_ref().is_some_and(|q| q.seq == *seq)
+                        })
+                    });
+                }
                 if !rt.notif_icons.is_empty() {
                     let active_notifs = &rt.state.notifications;
                     rt.notif_icons
@@ -1229,6 +1392,15 @@ impl DynamicIslandSurface {
                     let nw = (frame.notch_w + 28.0).ceil() as i32;
                     let nh = (frame.notch_h + 6.0).ceil() as i32;
                     raw_rects.push((nx, 0, nw, nh));
+                    if frame.split_presence > 0.05 {
+                        let notch_right = cx + frame.notch_w * 0.5;
+                        let sx = (notch_right + SPLIT_BUBBLE_GAP * frame.split_presence - 4.0)
+                            .floor()
+                            .max(0.0) as i32;
+                        let sw = (SPLIT_BUBBLE_W + 8.0).ceil() as i32;
+                        let sh = (SPLIT_BUBBLE_H + 10.0).ceil() as i32;
+                        raw_rects.push((sx, 0, sw, sh));
+                    }
                 }
                 let mut hit_y = if frame.notch_h >= 4.0 {
                     frame.notch_h + 16.0
@@ -1398,7 +1570,16 @@ fn draw_notch_and_stack(
 
         if let Some(ref sudo) = state.sudo_prompt {
             let accent = state.theme_accent_rgb.unwrap_or((0.40, 0.68, 1.0));
-            draw_sudo_prompt_content(cr, notch_x, 0.0, notch_w, notch_h, sudo, accent, content_alpha);
+            draw_sudo_prompt_content(
+                cr,
+                notch_x,
+                0.0,
+                notch_w,
+                notch_h,
+                sudo,
+                accent,
+                content_alpha,
+            );
         } else if state.power_menu_open {
             draw_power_menu_content(
                 cr,
@@ -1410,6 +1591,41 @@ fn draw_notch_and_stack(
                 content_alpha,
                 pointer_xy,
                 hits,
+            );
+        } else if let Some(activity) = state.active_question_activity()
+            && let Some(ref question) = activity.question
+        {
+            let accent = state.theme_accent_rgb.unwrap_or((0.40, 0.68, 1.0));
+            draw_activity_question_content(
+                cr,
+                notch_x,
+                0.0,
+                notch_w,
+                notch_h,
+                now_ms,
+                activity,
+                question,
+                accent,
+                content_alpha,
+                pointer_xy,
+                hits,
+            );
+        } else if state.has_split_activities()
+            && let Some(activity) = state.primary_activity()
+        {
+            let accent = state.theme_accent_rgb.unwrap_or((0.40, 0.68, 1.0));
+            draw_activity_content(
+                cr,
+                notch_x,
+                0.0,
+                notch_w - dots_reserved_w,
+                notch_h,
+                now_ms,
+                activity,
+                frame.activity_expand,
+                frame.activity_progress,
+                accent,
+                content_alpha,
             );
         } else if slots >= 2 {
             draw_integrated_notch_slots(
@@ -1455,6 +1671,21 @@ fn draw_notch_and_stack(
                 content_alpha,
                 pointer_xy,
                 hits,
+            );
+        } else if let Some(activity) = state.primary_activity() {
+            let accent = state.theme_accent_rgb.unwrap_or((0.40, 0.68, 1.0));
+            draw_activity_content(
+                cr,
+                notch_x,
+                0.0,
+                notch_w - dots_reserved_w,
+                notch_h,
+                now_ms,
+                activity,
+                frame.activity_expand,
+                frame.activity_progress,
+                accent,
+                content_alpha,
             );
         } else if let Some(media) = state.visible_media() {
             draw_media_content(
@@ -1563,6 +1794,28 @@ fn draw_notch_and_stack(
         }
 
         cr.restore().ok();
+
+        // 2b. Detached secondary split bubble when 2+ Live Activities are active.
+        if frame.split_presence > 0.02
+            && let Some(sec) = state.secondary_activity()
+        {
+            let accent = state.theme_accent_rgb.unwrap_or((0.40, 0.68, 1.0));
+            let extra_count = state.activities.len().saturating_sub(2);
+            draw_split_activity_bubble(
+                cr,
+                notch_x + notch_w,
+                notch_h,
+                now_ms,
+                sec,
+                extra_count,
+                frame.split_presence,
+                frame.secondary_activity_progress,
+                accent,
+                frame.notch_alpha,
+                pointer_xy,
+                hits,
+            );
+        }
     }
 
     // 3. Dead-centered FIFO notification cards below the notch.
@@ -1632,7 +1885,14 @@ fn draw_notch_and_stack(
         // Single lightweight drop shadow pass (avoids double full-card alpha blend on CPU Cairo).
         if card_progress > 0.20 {
             let sh_a = card_progress * sa;
-            rounded_rect_path(cr, card_x - 1.5, card_y + 4.5, item.w + 3.0, item.h + 2.5, item.radius + 2.0);
+            rounded_rect_path(
+                cr,
+                card_x - 1.5,
+                card_y + 4.5,
+                item.w + 3.0,
+                item.h + 2.5,
+                item.radius + 2.0,
+            );
             cr.set_source_rgba(0.0, 0.0, 0.0, 0.30 * sh_a);
             let _ = cr.fill();
         }
@@ -1657,7 +1917,12 @@ fn draw_notch_and_stack(
 
             // Subtle top glass specular strip + soft icon backing tint.
             cr.rectangle(card_x, card_y, item.w, 1.5);
-            cr.set_source_rgba(1.0, 1.0, 1.0, (0.065 + 0.03 * item.hover) * card_progress * sa);
+            cr.set_source_rgba(
+                1.0,
+                1.0,
+                1.0,
+                (0.065 + 0.03 * item.hover) * card_progress * sa,
+            );
             let _ = cr.fill();
 
             if item.content_alpha > 0.03 && item.w > 150.0 && item.h > 42.0 {
@@ -1702,14 +1967,31 @@ fn draw_notch_and_stack(
             cr.restore().ok();
 
             // Crisp 1px inner glass rim border (brightens smoothly on hover; crimson for critical).
-            rounded_rect_path(cr, card_x + 0.5, card_y + 0.5, item.w - 1.0, item.h - 1.0, (item.radius - 0.5).max(1.0));
+            rounded_rect_path(
+                cr,
+                card_x + 0.5,
+                card_y + 0.5,
+                item.w - 1.0,
+                item.h - 1.0,
+                (item.radius - 0.5).max(1.0),
+            );
             if notif.urgency == NotificationUrgency::Critical {
-                cr.set_source_rgba(1.0, 0.32, 0.28, (0.48 + 0.28 * item.hover) * card_progress * sa);
+                cr.set_source_rgba(
+                    1.0,
+                    0.32,
+                    0.28,
+                    (0.48 + 0.28 * item.hover) * card_progress * sa,
+                );
             } else {
                 let rim_r = 1.0 - (1.0 - ar) * (0.28 * item.hover);
                 let rim_g = 1.0 - (1.0 - ag) * (0.28 * item.hover);
                 let rim_b = 1.0 - (1.0 - ab) * (0.28 * item.hover);
-                cr.set_source_rgba(rim_r, rim_g, rim_b, (0.11 + 0.14 * item.hover) * card_progress * sa);
+                cr.set_source_rgba(
+                    rim_r,
+                    rim_g,
+                    rim_b,
+                    (0.11 + 0.14 * item.hover) * card_progress * sa,
+                );
             }
             cr.set_line_width(1.0);
             let _ = cr.stroke();
@@ -1918,7 +2200,12 @@ fn draw_power_menu_content(
                 "Inter Medium 8.2"
             },
             pango::Alignment::Center,
-            (fg_r, fg_g, fg_b, if armed || hov { fg_a } else { 0.72 * alpha }),
+            (
+                fg_r,
+                fg_g,
+                fg_b,
+                if armed || hov { fg_a } else { 0.72 * alpha },
+            ),
         );
     }
 
@@ -1949,7 +2236,12 @@ fn draw_power_menu_content(
         close_r.w,
         "Inter Medium 11",
         pango::Alignment::Center,
-        (0.86, 0.87, 0.90, (if close_hov { 1.0 } else { 0.75 }) * alpha),
+        (
+            0.86,
+            0.87,
+            0.90,
+            (if close_hov { 1.0 } else { 0.75 }) * alpha,
+        ),
     );
 }
 
@@ -2040,12 +2332,20 @@ fn draw_integrated_notch_slots(
         0.0
     };
     let want_timer = if state.timer.is_some() { 136.0 } else { 0.0 };
-    let want_media = if state.visible_media().is_some() {
-        (avail_w - want_ws - want_charge - want_osd - want_rec - want_timer).max(160.0)
+    let want_activity = if state.primary_activity().is_some() {
+        168.0
     } else {
         0.0
     };
-    let want_sum = (want_ws + want_media + want_charge + want_osd + want_rec + want_timer).max(1.0);
+    let want_media = if state.visible_media().is_some() {
+        (avail_w - want_ws - want_charge - want_osd - want_rec - want_timer - want_activity)
+            .max(160.0)
+    } else {
+        0.0
+    };
+    let want_sum =
+        (want_ws + want_media + want_charge + want_osd + want_rec + want_timer + want_activity)
+            .max(1.0);
     let scale = (avail_w / want_sum).min(1.0);
 
     let ws_w = want_ws * scale;
@@ -2054,6 +2354,7 @@ fn draw_integrated_notch_slots(
     let osd_w = want_osd * scale;
     let rec_w = want_rec * scale;
     let timer_w = want_timer * scale;
+    let activity_w = want_activity * scale;
 
     let mut cur_x = x;
     let mut drew_any = false;
@@ -2082,19 +2383,31 @@ fn draw_integrated_notch_slots(
         }
         let accent = state.theme_accent_rgb.unwrap_or((0.40, 0.68, 1.0));
         draw_timer_content(
+            cr, cur_x, y, timer_w, row_h, now_ms, timer, accent, alpha, pointer_xy, hits,
+        );
+        cur_x += timer_w;
+        drew_any = true;
+    }
+
+    if let Some(activity) = state.primary_activity() {
+        if drew_any {
+            draw_slot_divider(cr, cur_x, y, row_h, alpha);
+        }
+        let accent = state.theme_accent_rgb.unwrap_or((0.40, 0.68, 1.0));
+        draw_activity_content(
             cr,
             cur_x,
             y,
-            timer_w,
+            activity_w,
             row_h,
             now_ms,
-            timer,
+            activity,
+            0.0,
+            frame.activity_progress,
             accent,
             alpha,
-            pointer_xy,
-            hits,
         );
-        cur_x += timer_w;
+        cur_x += activity_w;
         drew_any = true;
     }
 
@@ -2112,17 +2425,7 @@ fn draw_integrated_notch_slots(
         if drew_any {
             draw_slot_divider(cr, cur_x, y, row_h, alpha);
         }
-        draw_media_header_row(
-            cr,
-            cur_x,
-            y,
-            media_w,
-            row_h,
-            media,
-            frame,
-            0.0,
-            cache,
-        );
+        draw_media_header_row(cr, cur_x, y, media_w, row_h, media, frame, 0.0, cache);
         cur_x += media_w;
         drew_any = true;
     }
@@ -2872,7 +3175,12 @@ fn draw_notification_content(
     // Sleek vertical app-accent bar on the far left for instant visual identity.
     let bar_h = (h - 24.0).max(16.0);
     pill_path(cr, x + 5.5, y + (h - bar_h) * 0.5, 2.8, bar_h);
-    cr.set_source_rgba(accent_rgb.0, accent_rgb.1, accent_rgb.2, (0.82 + 0.18 * hover) * alpha);
+    cr.set_source_rgba(
+        accent_rgb.0,
+        accent_rgb.1,
+        accent_rgb.2,
+        (0.82 + 0.18 * hover) * alpha,
+    );
     let _ = cr.fill();
 
     // Real app icon rendered from pre-cached Cairo ImageSurface in a rounded squircle.
@@ -3156,6 +3464,515 @@ fn draw_notification_content(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn draw_activity_question_content(
+    cr: &cairo::Context,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    now_ms: u64,
+    activity: &crate::model::LiveActivity,
+    question: &crate::model::ActivityQuestion,
+    _accent: (f64, f64, f64),
+    alpha: f64,
+    pointer_xy: Option<(f64, f64)>,
+    hits: &mut HitRegions,
+) {
+    if alpha <= 0.02 || w < 120.0 || h < 68.0 {
+        return;
+    }
+
+    let pad_x = 18.0;
+    let inner_w = (w - pad_x * 2.0).max(80.0);
+
+    // Header row: minimal monochrome source label + subtle countdown.
+    let header_cy = y + 17.0;
+    let rem_str = format!("{}s", question.remaining_secs(now_ms));
+    let rem_w = 38.0;
+    draw_pango_label_centered_y(
+        cr,
+        &activity.title,
+        x + pad_x,
+        header_cy,
+        (inner_w - rem_w - 8.0).max(40.0),
+        "Inter Medium 8.8",
+        pango::Alignment::Left,
+        (1.0, 1.0, 1.0, 0.46 * alpha),
+    );
+    draw_pango_label_centered_y(
+        cr,
+        &rem_str,
+        x + w - pad_x - rem_w,
+        header_cy,
+        rem_w,
+        "Inter Medium 8.5",
+        pango::Alignment::Right,
+        (1.0, 1.0, 1.0, 0.34 * alpha),
+    );
+
+    // Plain-text question prompt (never parsed as markup).
+    draw_pango_text(
+        cr,
+        &question.prompt,
+        x + pad_x,
+        y + 28.0,
+        inner_w,
+        "Inter Medium 11",
+        pango::Alignment::Left,
+        (0.98, 0.98, 0.99, alpha),
+    );
+
+    // Compact right-aligned Apple-minimal pill buttons (secondary left, primary right).
+    let n = question.actions.len().max(1);
+    let gap = 7.0;
+    let btn_h = 27.0;
+    let btn_y = y + h - btn_h - 11.0;
+
+    let max_each = ((inner_w - gap * (n.saturating_sub(1) as f64)) / (n as f64)).max(54.0);
+    let widths: Vec<f64> = question
+        .actions
+        .iter()
+        .map(|a| {
+            let est = 28.0 + (a.chars().count() as f64) * 6.8;
+            est.clamp(68.0, max_each.min(116.0))
+        })
+        .collect();
+    let total_w: f64 = widths.iter().sum::<f64>() + gap * (n.saturating_sub(1) as f64);
+    let mut cur_x = x + w - pad_x - total_w;
+
+    // Primary (index 0) sits on the right in standard macOS/iOS order; secondary/cancel to its left.
+    for (idx, (action_id, &btn_w)) in question.actions.iter().zip(widths.iter()).enumerate().rev() {
+        let rect = RectF {
+            x: cur_x,
+            y: btn_y,
+            w: btn_w,
+            h: btn_h,
+        };
+        hits.activity_ask_btns
+            .push((activity.id.clone(), question.seq, action_id.clone(), rect));
+
+        let hovered = pointer_xy.is_some_and(|(px, py)| rect.contains(px, py));
+        let lower = action_id.to_ascii_lowercase();
+        let is_destructive = matches!(
+            lower.as_str(),
+            "deny" | "reject" | "cancel" | "no" | "abort" | "delete" | "stop"
+        );
+        let is_primary = idx == 0 && !is_destructive;
+
+        let mut chars = action_id.chars();
+        let display_label = match chars.next() {
+            Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+            None => action_id.clone(),
+        };
+
+        cr.save().ok();
+        pill_path(cr, cur_x, btn_y, btn_w, btn_h);
+        if is_primary {
+            let v = if hovered { 0.88 } else { 0.97 };
+            cr.set_source_rgba(v, v, v, alpha);
+            let _ = cr.fill();
+        } else {
+            let fill_a = if hovered { 0.20 } else { 0.11 };
+            cr.set_source_rgba(1.0, 1.0, 1.0, fill_a * alpha);
+            let _ = cr.fill();
+        }
+        cr.restore().ok();
+
+        let label_rgba = if is_primary {
+            (0.03, 0.03, 0.04, alpha)
+        } else if is_destructive && hovered {
+            (1.0, 0.36, 0.32, alpha)
+        } else {
+            (0.92, 0.92, 0.94, alpha)
+        };
+        draw_pango_label_centered_y(
+            cr,
+            &display_label,
+            cur_x + 6.0,
+            btn_y + btn_h * 0.5,
+            (btn_w - 12.0).max(24.0),
+            "Inter SemiBold 9.5",
+            pango::Alignment::Center,
+            label_rgba,
+        );
+
+        cur_x += btn_w + gap;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_split_activity_bubble(
+    cr: &cairo::Context,
+    notch_right_x: f64,
+    notch_h: f64,
+    now_ms: u64,
+    activity: &crate::model::LiveActivity,
+    extra_count: usize,
+    split_presence: f64,
+    smooth_progress: f64,
+    accent: (f64, f64, f64),
+    notch_alpha: f64,
+    pointer_xy: Option<(f64, f64)>,
+    hits: &mut HitRegions,
+) {
+    let p = split_presence.clamp(0.0, 1.0);
+    let alpha = p * notch_alpha;
+    if alpha <= 0.02 {
+        return;
+    }
+
+    let bw = SPLIT_BUBBLE_W * (0.45 + 0.55 * p);
+    let bh = SPLIT_BUBBLE_H.min(notch_h.max(34.0));
+    let by = ((notch_h.min(46.0) - bh) * 0.5).max(3.0);
+    let bx = (notch_right_x - bw * (1.0 - p) + SPLIT_BUBBLE_GAP * p).round();
+
+    let rect = RectF {
+        x: bx,
+        y: by,
+        w: bw,
+        h: bh,
+    };
+    let hovered = pointer_xy.is_some_and(|(px, py)| rect.contains(px, py));
+    if p > 0.35 {
+        hits.secondary_activity = Some((activity.id.clone(), rect));
+    }
+
+    // Subtle horizontal metaball neck while separating from / merging back into the main notch.
+    if p > 0.05 && p < 0.88 {
+        let bridge_strength = (1.0 - ((p - 0.35).abs() / 0.53).min(1.0)).max(0.0);
+        if bridge_strength > 0.02 {
+            let cy = by + bh * 0.5;
+            let neck_h = (bh * 0.42 * bridge_strength).max(4.0);
+            let x0 = notch_right_x - 8.0;
+            let x1 = bx + 10.0;
+            if x1 > x0 {
+                cr.save().ok();
+                cr.move_to(x0, cy - neck_h);
+                cr.curve_to(
+                    (x0 + x1) * 0.5,
+                    cy - neck_h * 0.45,
+                    (x0 + x1) * 0.5,
+                    cy - neck_h * 0.45,
+                    x1,
+                    cy - neck_h,
+                );
+                cr.line_to(x1, cy + neck_h);
+                cr.curve_to(
+                    (x0 + x1) * 0.5,
+                    cy + neck_h * 0.45,
+                    (x0 + x1) * 0.5,
+                    cy + neck_h * 0.45,
+                    x0,
+                    cy + neck_h,
+                );
+                cr.close_path();
+                cr.set_source_rgba(0.0, 0.0, 0.0, notch_alpha);
+                let _ = cr.fill();
+                cr.restore().ok();
+            }
+        }
+    }
+
+    // Detached AMOLED black pill bubble.
+    cr.save().ok();
+    pill_path(cr, bx, by, bw, bh);
+    cr.set_source_rgba(0.0, 0.0, 0.0, alpha);
+    let _ = cr.fill();
+
+    // Crisp hairline border (brightens slightly on hover to invite click-to-swap).
+    pill_path(cr, bx + 0.5, by + 0.5, bw - 1.0, bh - 1.0);
+    cr.set_line_width(1.0);
+    cr.set_source_rgba(1.0, 1.0, 1.0, (if hovered { 0.24 } else { 0.10 }) * alpha);
+    let _ = cr.stroke();
+
+    pill_path(cr, bx, by, bw, bh);
+    cr.clip();
+
+    let status_rgb = match activity.status {
+        crate::model::LiveActivityStatus::Running => accent,
+        crate::model::LiveActivityStatus::Success => (0.196, 0.843, 0.294),
+        crate::model::LiveActivityStatus::Failure => (1.0, 0.271, 0.227),
+    };
+
+    let cy = by + bh * 0.5;
+    let ring_r = 7.5;
+    let ring_cx = bx + 18.0;
+
+    // Progress ring / status icon.
+    cr.save().ok();
+    match activity.status {
+        crate::model::LiveActivityStatus::Running => {
+            cr.set_line_width(2.0);
+            cr.arc(ring_cx, cy, ring_r, 0.0, 2.0 * PI);
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.16 * alpha);
+            let _ = cr.stroke();
+            cr.set_line_cap(cairo::LineCap::Round);
+            if activity.progress.is_some() {
+                let start_a = -PI * 0.5;
+                let sweep = 2.0 * PI * smooth_progress.clamp(0.0, 1.0);
+                cr.arc(ring_cx, cy, ring_r, start_a, start_a + sweep.max(0.12));
+            } else {
+                let spin = (now_ms as f64 / 1000.0) * 3.4;
+                cr.arc(ring_cx, cy, ring_r, spin, spin + PI * 0.85);
+            }
+            cr.set_source_rgba(status_rgb.0, status_rgb.1, status_rgb.2, 0.98 * alpha);
+            let _ = cr.stroke();
+        }
+        crate::model::LiveActivityStatus::Success => {
+            cr.arc(ring_cx, cy, ring_r, 0.0, 2.0 * PI);
+            cr.set_source_rgba(status_rgb.0, status_rgb.1, status_rgb.2, 0.22 * alpha);
+            let _ = cr.fill();
+            cr.set_line_width(1.8);
+            cr.set_line_cap(cairo::LineCap::Round);
+            cr.set_source_rgba(status_rgb.0, status_rgb.1, status_rgb.2, 0.98 * alpha);
+            cr.move_to(ring_cx - 3.0, cy + 0.2);
+            cr.line_to(ring_cx - 0.8, cy + 2.5);
+            cr.line_to(ring_cx + 3.4, cy - 2.4);
+            let _ = cr.stroke();
+        }
+        crate::model::LiveActivityStatus::Failure => {
+            cr.arc(ring_cx, cy, ring_r, 0.0, 2.0 * PI);
+            cr.set_source_rgba(status_rgb.0, status_rgb.1, status_rgb.2, 0.22 * alpha);
+            let _ = cr.fill();
+            cr.set_line_width(1.8);
+            cr.set_line_cap(cairo::LineCap::Round);
+            cr.set_source_rgba(status_rgb.0, status_rgb.1, status_rgb.2, 0.98 * alpha);
+            cr.move_to(ring_cx - 2.6, cy - 2.6);
+            cr.line_to(ring_cx + 2.6, cy + 2.6);
+            cr.move_to(ring_cx + 2.6, cy - 2.6);
+            cr.line_to(ring_cx - 2.6, cy + 2.6);
+            let _ = cr.stroke();
+        }
+    }
+    cr.restore().ok();
+
+    let content_alpha = ((p - 0.30) / 0.70).clamp(0.0, 1.0) * notch_alpha;
+    if content_alpha > 0.02 {
+        let right_txt = if extra_count > 0 {
+            format!("+{extra_count}")
+        } else if let Some(pct) = activity.progress {
+            format!("{pct}%")
+        } else {
+            match activity.status {
+                crate::model::LiveActivityStatus::Success => "✓".into(),
+                crate::model::LiveActivityStatus::Failure => "×".into(),
+                crate::model::LiveActivityStatus::Running => {
+                    format!("{}s", activity.elapsed_secs(now_ms))
+                }
+            }
+        };
+        let badge_w = 34.0;
+        let text_x = ring_cx + ring_r + 8.0;
+        let title_w = (bw - (text_x - bx) - badge_w - 10.0).max(20.0);
+        draw_pango_label_centered_y(
+            cr,
+            &activity.title,
+            text_x,
+            cy,
+            title_w,
+            "Inter Medium 9.2",
+            pango::Alignment::Left,
+            (0.95, 0.97, 1.0, content_alpha),
+        );
+        draw_pango_label_centered_y(
+            cr,
+            &right_txt,
+            bx + bw - badge_w - 10.0,
+            cy,
+            badge_w,
+            "Inter Bold 8.8",
+            pango::Alignment::Right,
+            (0.74, 0.78, 0.86, content_alpha),
+        );
+    }
+
+    cr.restore().ok();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_activity_content(
+    cr: &cairo::Context,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    now_ms: u64,
+    activity: &crate::model::LiveActivity,
+    expand: f64,
+    smooth_progress: f64,
+    accent: (f64, f64, f64),
+    alpha: f64,
+) {
+    if alpha <= 0.02 || w < 64.0 {
+        return;
+    }
+
+    let status_rgb = match activity.status {
+        crate::model::LiveActivityStatus::Running => accent,
+        crate::model::LiveActivityStatus::Success => (0.196, 0.843, 0.294), // #32D74B
+        crate::model::LiveActivityStatus::Failure => (1.0, 0.271, 0.227),   // #FF453A
+    };
+
+    let elapsed_secs = activity.elapsed_secs(now_ms);
+    let right_badge = match activity.status {
+        crate::model::LiveActivityStatus::Success => "Done".to_string(),
+        crate::model::LiveActivityStatus::Failure => "Failed".to_string(),
+        crate::model::LiveActivityStatus::Running => {
+            if let Some(pct) = activity.progress {
+                format!("{pct}%")
+            } else if elapsed_secs >= 60 {
+                format!("{}m {:02}s", elapsed_secs / 60, elapsed_secs % 60)
+            } else {
+                format!("{elapsed_secs}s")
+            }
+        }
+    };
+
+    let header_h = if expand > 0.25 { 42.0 } else { h };
+    let cy = y + header_h * 0.5;
+    let ring_r = 8.5;
+    let ring_cx = x + 21.0;
+
+    // Left status ring / icon.
+    cr.save().ok();
+    match activity.status {
+        crate::model::LiveActivityStatus::Running => {
+            cr.set_line_width(2.2);
+            cr.arc(ring_cx, cy, ring_r, 0.0, 2.0 * PI);
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.16 * alpha);
+            let _ = cr.stroke();
+            cr.set_line_cap(cairo::LineCap::Round);
+            if activity.progress.is_some() {
+                let start_a = -PI * 0.5;
+                let sweep = 2.0 * PI * smooth_progress.clamp(0.0, 1.0);
+                cr.arc(ring_cx, cy, ring_r, start_a, start_a + sweep.max(0.12));
+            } else {
+                let spin = (now_ms as f64 / 1000.0) * 3.4;
+                cr.arc(ring_cx, cy, ring_r, spin, spin + PI * 0.85);
+            }
+            cr.set_source_rgba(status_rgb.0, status_rgb.1, status_rgb.2, 0.98 * alpha);
+            let _ = cr.stroke();
+        }
+        crate::model::LiveActivityStatus::Success => {
+            cr.arc(ring_cx, cy, ring_r, 0.0, 2.0 * PI);
+            cr.set_source_rgba(status_rgb.0, status_rgb.1, status_rgb.2, 0.22 * alpha);
+            let _ = cr.fill();
+            cr.set_line_width(2.0);
+            cr.set_line_cap(cairo::LineCap::Round);
+            cr.set_line_join(cairo::LineJoin::Round);
+            cr.set_source_rgba(status_rgb.0, status_rgb.1, status_rgb.2, 0.98 * alpha);
+            cr.move_to(ring_cx - 3.6, cy + 0.3);
+            cr.line_to(ring_cx - 1.0, cy + 3.0);
+            cr.line_to(ring_cx + 4.0, cy - 2.8);
+            let _ = cr.stroke();
+        }
+        crate::model::LiveActivityStatus::Failure => {
+            cr.arc(ring_cx, cy, ring_r, 0.0, 2.0 * PI);
+            cr.set_source_rgba(status_rgb.0, status_rgb.1, status_rgb.2, 0.22 * alpha);
+            let _ = cr.fill();
+            cr.set_line_width(2.0);
+            cr.set_line_cap(cairo::LineCap::Round);
+            cr.set_source_rgba(status_rgb.0, status_rgb.1, status_rgb.2, 0.98 * alpha);
+            cr.move_to(ring_cx - 3.2, cy - 3.2);
+            cr.line_to(ring_cx + 3.2, cy + 3.2);
+            cr.move_to(ring_cx + 3.2, cy - 3.2);
+            cr.line_to(ring_cx - 3.2, cy + 3.2);
+            let _ = cr.stroke();
+        }
+    }
+    cr.restore().ok();
+
+    let badge_w = 54.0;
+    let text_x = ring_cx + ring_r + 10.0;
+    let title_w = (w - (text_x - x) - badge_w - 14.0).max(32.0);
+
+    // Header title (strictly plain text via Pango set_text).
+    draw_pango_label_centered_y(
+        cr,
+        &activity.title,
+        text_x,
+        cy,
+        title_w,
+        "Inter SemiBold 10.5",
+        pango::Alignment::Left,
+        (0.98, 0.99, 1.0, alpha),
+    );
+
+    // Right status / percentage readout.
+    let badge_rgba = match activity.status {
+        crate::model::LiveActivityStatus::Running => (0.76, 0.80, 0.88, alpha),
+        _ => (status_rgb.0, status_rgb.1, status_rgb.2, alpha),
+    };
+    draw_pango_label_centered_y(
+        cr,
+        &right_badge,
+        x + w - badge_w - 14.0,
+        cy,
+        badge_w,
+        "Inter Bold 10",
+        pango::Alignment::Right,
+        badge_rgba,
+    );
+
+    // Expanded hover detail + smooth progress bar.
+    if expand > 0.20 && h >= 64.0 {
+        let exp_alpha = ((expand - 0.20) / 0.80).clamp(0.0, 1.0) * alpha;
+        let pad_x = 16.0;
+        let inner_w = (w - pad_x * 2.0).max(40.0);
+
+        if !activity.detail.is_empty() {
+            draw_pango_text(
+                cr,
+                &activity.detail,
+                x + pad_x,
+                y + 42.0,
+                inner_w,
+                "Inter Medium 9",
+                pango::Alignment::Left,
+                (0.68, 0.71, 0.78, exp_alpha),
+            );
+        }
+
+        let bar_h = 5.5;
+        let bar_y = y + h - 18.0;
+        let bar_x = x + pad_x;
+
+        // Track
+        cr.save().ok();
+        rounded_rect_path(cr, bar_x, bar_y, inner_w, bar_h, bar_h * 0.5);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.14 * exp_alpha);
+        let _ = cr.fill();
+
+        // Fill (determinate progress or smooth indeterminate glider)
+        if activity.progress.is_some()
+            || activity.status != crate::model::LiveActivityStatus::Running
+        {
+            let ratio = match activity.status {
+                crate::model::LiveActivityStatus::Success => 1.0,
+                crate::model::LiveActivityStatus::Failure => smooth_progress.clamp(0.08, 1.0),
+                crate::model::LiveActivityStatus::Running => smooth_progress.clamp(0.0, 1.0),
+            };
+            let fill_w = (inner_w * ratio).max(if ratio > 0.0 { bar_h } else { 0.0 });
+            if fill_w > 0.5 {
+                rounded_rect_path(cr, bar_x, bar_y, fill_w, bar_h, bar_h * 0.5);
+                cr.set_source_rgba(status_rgb.0, status_rgb.1, status_rgb.2, 0.95 * exp_alpha);
+                let _ = cr.fill();
+            }
+        } else {
+            let phase = ((now_ms as f64 / 1400.0) % 1.0).clamp(0.0, 1.0);
+            let seg_w = inner_w * 0.34;
+            let travel = inner_w - seg_w;
+            let eased = 0.5 - 0.5 * (phase * 2.0 * PI).cos();
+            let seg_x = bar_x + travel * eased;
+            rounded_rect_path(cr, seg_x, bar_y, seg_w, bar_h, bar_h * 0.5);
+            cr.set_source_rgba(status_rgb.0, status_rgb.1, status_rgb.2, 0.90 * exp_alpha);
+            let _ = cr.fill();
+        }
+        cr.restore().ok();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_timer_content(
     cr: &cairo::Context,
     x: f64,
@@ -3400,9 +4217,8 @@ fn draw_peek_hub_notch(
         return;
     }
     let accent = state.theme_accent_rgb.unwrap_or((0.40, 0.68, 1.0));
-    let clock_rgb = ACTIVE_NOTCH_CFG.with(|c| {
-        parse_hex_rgb(&c.borrow().clock_color, (0.99, 0.99, 1.0))
-    });
+    let clock_rgb =
+        ACTIVE_NOTCH_CFG.with(|c| parse_hex_rgb(&c.borrow().clock_color, (0.99, 0.99, 1.0)));
 
     let now_dt = glib::DateTime::now_local().ok();
     let hour_12 = now_dt
@@ -3555,7 +4371,12 @@ fn draw_peek_hub_notch(
                     left_x + tw + 3.0,
                     clock_y + 7.5,
                     "Inter SemiBold 10.5",
-                    (accent.0, accent.1, accent.2, (0.65 + 0.35 * clock_pulse) * compact_alpha),
+                    (
+                        accent.0,
+                        accent.1,
+                        accent.2,
+                        (0.65 + 0.35 * clock_pulse) * compact_alpha,
+                    ),
                 );
             }
         }
@@ -3582,7 +4403,14 @@ fn draw_peek_hub_notch(
             pill_path(cr, pill_x, pill_y, pill_w, pill_h);
             cr.set_source_rgba(1.0, 1.0, 1.0, 0.075 * compact_alpha);
             let _ = cr.fill();
-            draw_weather_icon(cr, pill_x + 22.0, pill_y + pill_h * 0.5, 9.2, wx.kind, compact_alpha);
+            draw_weather_icon(
+                cr,
+                pill_x + 22.0,
+                pill_y + pill_h * 0.5,
+                9.2,
+                wx.kind,
+                compact_alpha,
+            );
             draw_pango_label_centered_y(
                 cr,
                 &wx.temp,
@@ -3757,7 +4585,12 @@ fn draw_peek_hub_notch(
                     inner_x + tw + 4.0,
                     clock_top + 17.0,
                     "Inter SemiBold 14.5",
-                    (accent.0, accent.1, accent.2, (0.65 + 0.35 * clock_pulse) * d_alpha),
+                    (
+                        accent.0,
+                        accent.1,
+                        accent.2,
+                        (0.65 + 0.35 * clock_pulse) * d_alpha,
+                    ),
                 );
             }
         }
@@ -3896,9 +4729,19 @@ fn draw_peek_hub_notch(
         let dnd_hov = pointer_xy.is_some_and(|(px, py)| dnd_rect.contains(px, py));
         pill_path(cr, p2_x, pill_y, p_w, pill_h);
         if state.dnd_enabled {
-            cr.set_source_rgba(accent.0, accent.1, accent.2, (if dnd_hov { 0.42 } else { 0.30 }) * d_alpha);
+            cr.set_source_rgba(
+                accent.0,
+                accent.1,
+                accent.2,
+                (if dnd_hov { 0.42 } else { 0.30 }) * d_alpha,
+            );
         } else {
-            cr.set_source_rgba(1.0, 1.0, 1.0, (if dnd_hov { 0.13 } else { 0.065 }) * d_alpha);
+            cr.set_source_rgba(
+                1.0,
+                1.0,
+                1.0,
+                (if dnd_hov { 0.13 } else { 0.065 }) * d_alpha,
+            );
         }
         let _ = cr.fill();
 
@@ -4372,14 +5215,7 @@ fn draw_one_ui_resource_card(
     );
 }
 
-fn draw_weather_icon(
-    cr: &cairo::Context,
-    cx: f64,
-    cy: f64,
-    r: f64,
-    kind: WeatherKind,
-    alpha: f64,
-) {
+fn draw_weather_icon(cr: &cairo::Context, cx: f64, cy: f64, r: f64, kind: WeatherKind, alpha: f64) {
     cr.save().ok();
     cr.set_line_cap(cairo::LineCap::Round);
     match kind {
@@ -4643,7 +5479,13 @@ fn pill_path(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64) {
 }
 
 #[allow(dead_code)]
-fn draw_lightning_bolt(cr: &cairo::Context, cx: f64, cy: f64, size: f64, rgba: (f64, f64, f64, f64)) {
+fn draw_lightning_bolt(
+    cr: &cairo::Context,
+    cx: f64,
+    cy: f64,
+    size: f64,
+    rgba: (f64, f64, f64, f64),
+) {
     let s = size * 0.5;
     cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
     cr.new_path();
@@ -4708,7 +5550,10 @@ fn draw_osd_content(
     }
 
     match kind {
-        OsdKind::Volume | OsdKind::Brightness | OsdKind::KeyboardBacklight | OsdKind::HingeAngle => {
+        OsdKind::Volume
+        | OsdKind::Brightness
+        | OsdKind::KeyboardBacklight
+        | OsdKind::HingeAngle => {
             let label_w = if kind == OsdKind::HingeAngle {
                 86.0
             } else {
@@ -4785,14 +5630,7 @@ fn draw_osd_content(
     }
 }
 
-fn draw_speaker_icon(
-    cr: &cairo::Context,
-    cx: f64,
-    cy: f64,
-    muted: bool,
-    percent: u8,
-    alpha: f64,
-) {
+fn draw_speaker_icon(cr: &cairo::Context, cx: f64, cy: f64, muted: bool, percent: u8, alpha: f64) {
     let color = if muted {
         (1.0, 0.271, 0.227, alpha)
     } else {
