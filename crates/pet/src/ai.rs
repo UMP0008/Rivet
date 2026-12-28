@@ -78,6 +78,16 @@ pub struct CompanionAiConfig {
     pub kokoro_pitch: f32,
     /// Optional custom command for `tts_mode = "script"` (receives text on stdin, args: voice, out.wav, speed, pitch).
     pub tts_script: String,
+    /// Enable continuous low-CPU PipeWire wake-word & voice listening for Mira.
+    pub voice_enabled: bool,
+    /// Case-insensitive wake phrases that activate Mira (e.g. `["hey mira", "mira"]`).
+    pub wake_words: Vec<String>,
+    /// Groq Whisper STT model used for voice recognition.
+    pub stt_model: String,
+    /// Minimum RMS microphone energy floor for voice activity detection (`0.005..0.15`).
+    pub vad_threshold: f32,
+    /// Seconds Mira stays actively listening after hearing a standalone wake word.
+    pub listen_timeout_secs: u64,
 }
 
 impl Default for CompanionAiConfig {
@@ -96,6 +106,11 @@ impl Default for CompanionAiConfig {
             kokoro_speed: 1.05,
             kokoro_pitch: 2.5,
             tts_script: String::new(),
+            voice_enabled: true,
+            wake_words: vec!["hey mira".into(), "mira".into()],
+            stt_model: "whisper-large-v3-turbo".into(),
+            vad_threshold: 0.018,
+            listen_timeout_secs: 9,
         }
     }
 }
@@ -157,6 +172,13 @@ kokoro_speed = 1.05
 kokoro_pitch = 2.5
 # Optional executable script when tts_mode = \"script\" (args: <voice> <output.wav>, text on stdin)
 tts_script = \"\"
+
+# --- Wake Word & Voice Listening (PipeWire + Groq Whisper) ---
+voice_enabled = true
+wake_words = [\"hey mira\", \"mira\"]
+stt_model = \"whisper-large-v3-turbo\"
+vad_threshold = 0.018
+listen_timeout_secs = 9
 ";
             let _ = std::fs::write(&path, template);
             #[cfg(unix)]

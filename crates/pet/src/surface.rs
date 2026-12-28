@@ -5,6 +5,7 @@ use crate::ai::{
 use crate::assets::CompanionAssets;
 use crate::model::{BlinkController, PetMood, PetState};
 use crate::render::{character_draw_box, draw_pet};
+use crate::voice::{VoiceController, VoiceEvent, VoicePhase};
 use gtk::glib;
 use gtk::prelude::*;
 use std::cell::{Cell, RefCell};
@@ -52,8 +53,13 @@ struct Runtime {
     happy_until: Option<Instant>,
     ai_mood: Option<(PetMood, Instant)>,
     ai_busy: bool,
+    ai_busy_flag: Arc<AtomicBool>,
     ai_speaking: Arc<AtomicBool>,
     ai_rx: Option<mpsc::Receiver<AiResponseMsg>>,
+    voice: VoiceController,
+    voice_rx: mpsc::Receiver<VoiceEvent>,
+    voice_phase: VoicePhase,
+    voice_level: f64,
     chat_history: ChatHistory,
     history_cursor: Option<usize>,
     preview_mood: Option<PetMood>,
@@ -84,8 +90,14 @@ impl PetOverlay {
         install_chat_css();
         let state = PetState::load();
         let assets = CompanionAssets::load();
-        // Ensure config template exists so the user can drop in their Groq key / Kokoro voice easily.
-        let _ = CompanionAiConfig::load_or_create();
+        let ai_cfg = CompanionAiConfig::load_or_create();
+        let ai_speaking = Arc::new(AtomicBool::new(false));
+        let ai_busy_flag = Arc::new(AtomicBool::new(false));
+        let (voice, voice_rx) = VoiceController::start(
+            state.enabled && ai_cfg.voice_enabled,
+            ai_speaking.clone(),
+            ai_busy_flag.clone(),
+        );
 
         let window = gtk::ApplicationWindow::builder()
             .application(app)
@@ -146,8 +158,13 @@ impl PetOverlay {
             happy_until: None,
             ai_mood: None,
             ai_busy: false,
-            ai_speaking: Arc::new(AtomicBool::new(false)),
+            ai_busy_flag,
+            ai_speaking,
             ai_rx: None,
+            voice,
+            voice_rx,
+            voice_phase: VoicePhase::Off,
+            voice_level: 0.0,
             chat_history: ChatHistory::load(),
             history_cursor: None,
             preview_mood: None,
@@ -216,6 +233,11 @@ impl PetOverlay {
                 let blink = r.blink.update(t, suppress_blink);
 
                 let speech = r.speech.as_ref().map(|(s, _)| s.as_str());
+                let listening_level = if r.voice_phase == VoicePhase::Listening && !r.chat_open {
+                    Some(r.voice_level)
+                } else {
+                    None
+                };
                 draw_pet(
                     cr,
                     w as f64,
@@ -234,6 +256,7 @@ impl PetOverlay {
                     r.accent,
                     speech,
                     heart_alpha,
+                    listening_level,
                 );
             });
         }
@@ -438,6 +461,8 @@ impl PetOverlay {
             r.state.enabled = true;
             r.state.save();
             r.window.set_visible(true);
+            let voice_on = CompanionAiConfig::load_or_create().voice_enabled;
+            r.voice.set_enabled(voice_on);
             r.canvas.queue_draw();
         }
         self.ensure_timer();
@@ -448,6 +473,8 @@ impl PetOverlay {
         let mut r = self.rt.borrow_mut();
         r.state.enabled = false;
         r.state.save();
+        r.voice.set_enabled(false);
+        r.voice_phase = VoicePhase::Off;
         r.window.set_visible(false);
     }
 
@@ -508,10 +535,64 @@ impl PetOverlay {
         let cursor_active_ticks = Rc::new(Cell::new(0u8));
         // Adaptive animation loop: 30 fps when active/vibing/cursor-moving, ~10 fps when idle-breathing.
         glib::timeout_add_local(Duration::from_millis(33), move || {
+            let mut voice_prompt: Option<String> = None;
             let enabled = {
                 let mut r = rt.borrow_mut();
                 if r.state.enabled {
                     r.tick_count = r.tick_count.wrapping_add(1);
+
+                    // Drain wake-word & listening voice events
+                    while let Ok(ev) = r.voice_rx.try_recv() {
+                        let now = Instant::now();
+                        match ev {
+                            VoiceEvent::Phase(p) => {
+                                r.voice_phase = p;
+                                match p {
+                                    VoicePhase::Listening => {
+                                        r.last_interaction = now;
+                                        r.ai_mood =
+                                            Some((PetMood::Curious, now + Duration::from_secs(10)));
+                                        r.speech = Some((
+                                            "Listening...".into(),
+                                            now + Duration::from_secs(10),
+                                        ));
+                                    }
+                                    VoicePhase::Transcribing => {
+                                        r.last_interaction = now;
+                                        r.speech =
+                                            Some(("...".into(), now + Duration::from_secs(6)));
+                                    }
+                                    VoicePhase::Standby | VoicePhase::Off => {
+                                        r.voice_level = 0.0;
+                                        if r.speech
+                                            .as_ref()
+                                            .is_some_and(|(s, _)| s == "Listening..." || s == "...")
+                                        {
+                                            r.speech = None;
+                                        }
+                                    }
+                                }
+                            }
+                            VoiceEvent::Level(lvl) => {
+                                r.voice_level = r.voice_level * 0.50 + (lvl as f64) * 0.50;
+                            }
+                            VoiceEvent::WakeHeard => {
+                                r.last_interaction = now;
+                                r.ai_mood =
+                                    Some((PetMood::Surprised, now + Duration::from_millis(1200)));
+                                r.speech =
+                                    Some(("Hm? Listening~".into(), now + Duration::from_secs(9)));
+                            }
+                            VoiceEvent::Transcript(text) => {
+                                if !r.ai_busy && !text.trim().is_empty() {
+                                    voice_prompt = Some(text);
+                                }
+                            }
+                            VoiceEvent::Error(err) => {
+                                r.speech = Some((err, now + Duration::from_secs(4)));
+                            }
+                        }
+                    }
 
                     // Smooth audio energy decay calibrated for 30 fps
                     r.bass *= 0.893;
@@ -551,6 +632,7 @@ impl PetOverlay {
                         match rx.try_recv() {
                             Ok((user_msg, result, cfg)) => {
                                 r.ai_busy = false;
+                                r.ai_busy_flag.store(false, Ordering::Relaxed);
                                 let now = Instant::now();
                                 r.last_interaction = now;
                                 match result {
@@ -589,6 +671,7 @@ impl PetOverlay {
                             }
                             Err(mpsc::TryRecvError::Disconnected) => {
                                 r.ai_busy = false;
+                                r.ai_busy_flag.store(false, Ordering::Relaxed);
                             }
                         }
                     }
@@ -637,6 +720,7 @@ impl PetOverlay {
                         || active_mood.is_some()
                         || r.happy_until.is_some()
                         || r.speech.is_some()
+                        || r.voice_phase == VoicePhase::Listening
                         || cursor_active_ticks.get() > 0;
                     if high_rate || r.tick_count.is_multiple_of(3) {
                         r.canvas.queue_draw();
@@ -646,6 +730,9 @@ impl PetOverlay {
                     false
                 }
             };
+            if let Some(prompt) = voice_prompt {
+                send_ai_prompt(rt.clone(), prompt);
+            }
             if !enabled {
                 running.set(false);
                 glib::ControlFlow::Break
@@ -691,9 +778,30 @@ fn handle_slash_command(rt: &Rc<RefCell<Runtime>>, input: &str) -> bool {
         }
         "/help" => {
             r.speech = Some((
-                "/open /play /search /ws /vol /shot /mood /clear".into(),
+                "/listen /voice /open /play /search /ws /vol /shot /mood /clear".into(),
                 now + Duration::from_secs(6),
             ));
+        }
+        "/listen" => {
+            r.voice.trigger_listen();
+            r.ai_mood = Some((PetMood::Curious, now + Duration::from_secs(10)));
+            r.speech = Some(("Listening...".into(), now + Duration::from_secs(10)));
+        }
+        "/voice" => {
+            let next = if arg.eq_ignore_ascii_case("on") {
+                true
+            } else if arg.eq_ignore_ascii_case("off") {
+                false
+            } else {
+                !r.voice.is_enabled()
+            };
+            r.voice.set_enabled(next);
+            let msg = if next {
+                "Wake word on, say \"Hey Mira\"~"
+            } else {
+                "Voice listening paused~"
+            };
+            r.speech = Some((msg.into(), now + Duration::from_secs(4)));
         }
         "/mood" => {
             if arg.is_empty() || arg.eq_ignore_ascii_case("auto") {
@@ -757,6 +865,7 @@ fn send_ai_prompt(rt: Rc<RefCell<Runtime>>, user_message: String) {
             return;
         }
         r.ai_busy = true;
+        r.ai_busy_flag.store(true, Ordering::Relaxed);
         r.ai_rx = Some(rx);
         r.last_interaction = Instant::now();
         r.ai_mood = Some((PetMood::Curious, Instant::now() + Duration::from_secs(12)));

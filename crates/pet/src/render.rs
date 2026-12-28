@@ -52,6 +52,7 @@ pub fn draw_pet(
     accent: (u8, u8, u8),
     speech: Option<&str>,
     heart_alpha: f64,
+    listening_level: Option<f64>,
 ) {
     let ar = accent.0 as f64 / 255.0;
     let ag = accent.1 as f64 / 255.0;
@@ -206,6 +207,48 @@ pub fn draw_pet(
         let text_y = by + (bh - ink_h as f64) * 0.5;
         cr.move_to(text_x, text_y);
         pangocairo::functions::show_layout(cr, &layout);
+    }
+
+    // Compact live voice-listening waveform pill at bottom center when Mira is actively listening
+    if let Some(level) = listening_level {
+        let pill_w = 84.0;
+        let pill_h = 22.0;
+        let px = (w - pill_w) * 0.5;
+        let py = h - pill_h - 8.0;
+
+        rounded_rect(cr, px, py, pill_w, pill_h, pill_h * 0.5);
+        cr.set_source_rgba(0.04, 0.04, 0.07, 0.92);
+        let _ = cr.fill();
+
+        rounded_rect(
+            cr,
+            px + 0.5,
+            py + 0.5,
+            pill_w - 1.0,
+            pill_h - 1.0,
+            (pill_h - 1.0) * 0.5,
+        );
+        cr.set_source_rgba(ar, ag, ab, 0.72);
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
+
+        // 5 smooth reactive equalizer bars
+        let bar_w = 2.6;
+        let bar_gap = 4.2;
+        let total_bars_w = 5.0 * bar_w + 4.0 * bar_gap;
+        let start_x = px + (pill_w - total_bars_w) * 0.5;
+        let cy = py + pill_h * 0.5;
+        let amp = level.clamp(0.08, 1.0);
+        let phases = [0.0_f64, 1.1, 2.2, 3.3, 4.4];
+        let weights = [0.55_f64, 0.85, 1.0, 0.85, 0.55];
+        for i in 0..5 {
+            let wave = 0.55 + 0.45 * (t * 8.5 + phases[i]).sin();
+            let bh = (3.0 + 10.5 * amp * weights[i] * wave).clamp(3.0, 14.0);
+            let bx = start_x + i as f64 * (bar_w + bar_gap);
+            rounded_rect(cr, bx, cy - bh * 0.5, bar_w, bh, bar_w * 0.5);
+            cr.set_source_rgba(ar, ag, ab, 0.95);
+            let _ = cr.fill();
+        }
     }
 }
 
