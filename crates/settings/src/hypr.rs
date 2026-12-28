@@ -852,13 +852,21 @@ pub struct BatteryDetails {
 
 pub fn read_battery_details() -> BatteryDetails {
     let base = Path::new("/sys/class/power_supply");
-    let bat_dir = fs::read_dir(base).ok().and_then(|rd| {
-        rd.flatten().map(|e| e.path()).find(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("BAT"))
+    let mut bats: Vec<std::path::PathBuf> = fs::read_dir(base)
+        .ok()
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("BAT"))
+                })
+                .collect()
         })
-    });
+        .unwrap_or_default();
+    bats.sort();
+    let bat_dir = bats.into_iter().next();
 
     let Some(dir) = bat_dir else {
         return BatteryDetails {

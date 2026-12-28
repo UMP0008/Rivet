@@ -25,7 +25,7 @@ use rivet_services::notifications::{
     NotificationEvent, NotificationReply, NotificationServerStatus, spawn_notification_server,
 };
 use rivet_services::osd::{OsdEvent, OsdKind, spawn_osd_watchers};
-use rivet_services::power::{PowerEvent, spawn_upower_watcher};
+use rivet_services::power::{PowerEvent, read_sysfs_battery, spawn_upower_watcher};
 use rivet_services::recorder::{
     RecordingCommand, RecordingEvent, RecordingKind, format_duration, spawn_recorder_worker,
 };
@@ -369,7 +369,7 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 IpcResponse::Ok
             }
             IpcRequest::IslandCharge { percent, plugged } => {
-                shell.dynamic_island.on_charging(percent, plugged);
+                shell.dynamic_island.preview_charging(percent, plugged);
                 IpcResponse::Ok
             }
             IpcRequest::IslandMedia { title, artist } => {
@@ -1614,6 +1614,12 @@ fn main() -> glib::ExitCode {
         let system_controls = SystemControlsSurface::mount(app, config.clone(), backdrop.clone());
         let lock_screen = LockScreenSurface::new(app);
         let desktop_widgets = DesktopWidgetsSurface::mount(app);
+        if let Some(bat) = read_sysfs_battery() {
+            dynamic_island.set_ambient_battery(bat.percent, bat.charging);
+            system_controls.set_battery(bat.percent, bat.charging);
+            lock_screen.set_battery(bat.percent, bat.charging);
+            desktop_widgets.set_battery(bat.percent, bat.charging);
+        }
         let touch_ripple = TouchRippleOverlay::mount(app);
         let osk = OnScreenKeyboard::mount(app);
         dynamic_island.set_clock_style(theme_state.clock_style);

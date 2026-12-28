@@ -1014,6 +1014,13 @@ impl IslandState {
         let clamped = percent.min(100);
         self.ambient_battery_percent = Some(clamped);
         self.ambient_battery_plugged = plugged;
+        self.preview_charging(clamped, plugged, now_ms)
+    }
+
+    /// Plays the charging wave toast without overwriting the real ambient battery reading
+    /// (used for simulated `rivetctl island charge` previews).
+    pub fn preview_charging(&mut self, percent: u8, plugged: bool, now_ms: u64) -> bool {
+        let clamped = percent.min(100);
         let already_charging = self.charging.as_ref().is_some_and(|c| c.plugged);
         let message = if !plugged {
             format!("On battery · {clamped}%")

@@ -1252,6 +1252,19 @@ impl DynamicIslandSurface {
         self.wake();
     }
 
+    /// Plays a simulated charging wave without altering the real ambient battery reading.
+    pub fn preview_charging(&self, percent: u8, plugged: bool) {
+        {
+            let mut rt = self.runtime.borrow_mut();
+            let now = rt.now_ms();
+            let should_shake = rt.state.preview_charging(percent, plugged, now);
+            if should_shake {
+                rt.physics.trigger_charge_shake();
+            }
+        }
+        self.wake();
+    }
+
     pub fn on_media(&self, title: String, artist: String) {
         {
             let mut rt = self.runtime.borrow_mut();
