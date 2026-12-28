@@ -109,7 +109,7 @@ impl Default for CompanionAiConfig {
             voice_enabled: true,
             wake_words: vec!["hey mira".into(), "mira".into()],
             stt_model: "whisper-large-v3-turbo".into(),
-            vad_threshold: 0.018,
+            vad_threshold: 0.010,
             listen_timeout_secs: 9,
         }
     }
@@ -177,7 +177,7 @@ tts_script = \"\"
 voice_enabled = true
 wake_words = [\"hey mira\", \"mira\"]
 stt_model = \"whisper-large-v3-turbo\"
-vad_threshold = 0.018
+vad_threshold = 0.010
 listen_timeout_secs = 9
 ";
             let _ = std::fs::write(&path, template);

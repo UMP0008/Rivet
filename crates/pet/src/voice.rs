@@ -13,10 +13,11 @@ use std::time::{Duration, Instant};
 const SAMPLE_RATE: u32 = 16_000;
 const FRAME_SAMPLES: usize = 800; // 50 ms at 16 kHz mono
 const FRAME_BYTES: usize = FRAME_SAMPLES * 2; // s16le
-const PRE_BUFFER_FRAMES: usize = 7; // 350 ms pre-roll so wake word onset is never clipped
-const SPEECH_START_FRAMES: usize = 3; // 150 ms above threshold to trigger capture
-const SILENCE_END_FRAMES: usize = 14; // 700 ms silence ends utterance
-const MIN_UTTERANCE_SAMPLES: usize = (SAMPLE_RATE as usize * 280) / 1000; // 280 ms
+const PRE_BUFFER_FRAMES: usize = 8; // 400 ms pre-roll so wake word onset is never clipped
+const SPEECH_START_FRAMES: usize = 2; // 100 ms above threshold to trigger capture
+const STANDBY_SILENCE_END_FRAMES: usize = 10; // 500 ms silence snaps wake-word detection fast
+const LISTENING_SILENCE_END_FRAMES: usize = 14; // 700 ms silence ends spoken command
+const MIN_UTTERANCE_SAMPLES: usize = (SAMPLE_RATE as usize * 220) / 1000; // 220 ms
 const MAX_STANDBY_SAMPLES: usize = SAMPLE_RATE as usize * 6; // 6 s
 const MAX_LISTENING_SAMPLES: usize = SAMPLE_RATE as usize * 10; // 10 s
 
@@ -245,8 +246,8 @@ fn voice_worker_loop(
         }
         let rms = (sum_sq / FRAME_SAMPLES as f64).sqrt() as f32;
 
-        let base_thresh = cfg.vad_threshold.clamp(0.005, 0.15);
-        let eff_thresh = base_thresh.max(noise_floor * 2.4).clamp(0.008, 0.25);
+        let base_thresh = cfg.vad_threshold.clamp(0.004, 0.15);
+        let eff_thresh = base_thresh.max(noise_floor * 2.0).clamp(0.005, 0.20);
 
         if active_listen_until.is_some() {
             let norm_level = ((rms / (eff_thresh * 3.2)).clamp(0.0, 1.0)).powf(0.75);
@@ -270,7 +271,7 @@ fn voice_worker_loop(
                 }
             } else {
                 above_streak = 0;
-                noise_floor = (noise_floor * 0.96 + rms * 0.04).clamp(0.002, 0.06);
+                noise_floor = (noise_floor * 0.96 + rms * 0.04).clamp(0.0015, 0.025);
                 pre_ring.push(samples);
                 if pre_ring.len() > PRE_BUFFER_FRAMES {
                     pre_ring.remove(0);
@@ -285,13 +286,18 @@ fn voice_worker_loop(
             }
 
             let is_listening = active_listen_until.is_some();
+            let silence_end = if is_listening {
+                LISTENING_SILENCE_END_FRAMES
+            } else {
+                STANDBY_SILENCE_END_FRAMES
+            };
             let max_samples = if is_listening {
                 MAX_LISTENING_SAMPLES
             } else {
                 MAX_STANDBY_SAMPLES
             };
 
-            if quiet_streak >= SILENCE_END_FRAMES || speech_buf.len() >= max_samples {
+            if quiet_streak >= silence_end || speech_buf.len() >= max_samples {
                 in_speech = false;
                 above_streak = 0;
                 quiet_streak = 0;
@@ -329,13 +335,26 @@ fn voice_worker_loop(
                         }
 
                         if is_listening {
-                            active_listen_until = None;
-                            set_phase(&tx, &mut phase, VoicePhase::Standby);
-                            // Strip wake word if the user repeated it while already listening.
-                            let final_cmd = extract_wake_command(cleaned, &live_cfg.wake_words)
-                                .filter(|rest| !rest.is_empty())
-                                .unwrap_or_else(|| cleaned.to_string());
-                            let _ = tx.send(VoiceEvent::Transcript(final_cmd));
+                            // If the user repeated just the wake word while already listening,
+                            // extend the listening window instead of sending "mira" to the LLM.
+                            match extract_wake_command(cleaned, &live_cfg.wake_words) {
+                                Some(rest) if rest.is_empty() => {
+                                    let secs = live_cfg.listen_timeout_secs.clamp(3, 30);
+                                    active_listen_until =
+                                        Some(Instant::now() + Duration::from_secs(secs));
+                                    set_phase(&tx, &mut phase, VoicePhase::Listening);
+                                }
+                                Some(rest) => {
+                                    active_listen_until = None;
+                                    set_phase(&tx, &mut phase, VoicePhase::Standby);
+                                    let _ = tx.send(VoiceEvent::Transcript(rest));
+                                }
+                                None => {
+                                    active_listen_until = None;
+                                    set_phase(&tx, &mut phase, VoicePhase::Standby);
+                                    let _ = tx.send(VoiceEvent::Transcript(cleaned.to_string()));
+                                }
+                            }
                         } else if let Some(rest) =
                             extract_wake_command(cleaned, &live_cfg.wake_words)
                         {
@@ -414,11 +433,14 @@ fn transcribe_groq_whisper(
     } else {
         cfg.stt_model.trim()
     };
-    let hint = if cfg.wake_words.is_empty() {
-        "Hey Mira, Mira".to_string()
-    } else {
-        cfg.wake_words.join(", ")
-    };
+    // Single non-repeating hint prevents Whisper from echoing "mira, mira, mira".
+    let hint = cfg
+        .wake_words
+        .first()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Mira")
+        .to_string();
     let file_arg = format!("file=@{}", tmp_path.display());
 
     let output = Command::new("curl")
@@ -522,37 +544,65 @@ pub fn extract_wake_command(transcript: &str, wake_words: &[String]) -> Option<S
     // Longest phrase first so "hey mira" matches before "mira".
     candidates.sort_by_key(|c| std::cmp::Reverse(c.len()));
 
-    // Map each original word to its normalized lowercase token + byte span in `transcript`.
-    let tokens = tokenize_with_spans(transcript);
-    if tokens.is_empty() {
+    let mut current = transcript;
+    let mut matched_any = false;
+
+    // Repeatedly strip wake words at the start so "Hey Mira, mira, mira" yields "" (enter Listening)
+    // instead of forwarding "mira, mira" to the LLM as a command.
+    loop {
+        let tokens = tokenize_with_spans(current);
+        if tokens.is_empty() {
+            break;
+        }
+        let max_start = if matched_any { 0 } else { 2 };
+        let mut found_end: Option<usize> = None;
+
+        'search: for cand in &candidates {
+            let cand_words: Vec<&str> = cand.split_whitespace().collect();
+            if cand_words.is_empty() || cand_words.len() > tokens.len() {
+                continue;
+            }
+            let limit = (tokens.len() - cand_words.len()).min(max_start);
+            for start in 0..=limit {
+                let matched = cand_words
+                    .iter()
+                    .enumerate()
+                    .all(|(i, w)| tokens[start + i].0 == *w);
+                if matched {
+                    found_end = Some(tokens[start + cand_words.len() - 1].2);
+                    break 'search;
+                }
+            }
+        }
+
+        if let Some(end_byte) = found_end {
+            matched_any = true;
+            current = current[end_byte..]
+                .trim_start_matches(|c: char| {
+                    c.is_whitespace() || matches!(c, ',' | '.' | '!' | '?' | ':' | ';')
+                })
+                .trim();
+        } else {
+            break;
+        }
+    }
+
+    if !matched_any {
         return None;
     }
 
-    for cand in &candidates {
-        let cand_words: Vec<&str> = cand.split_whitespace().collect();
-        if cand_words.is_empty() || cand_words.len() > tokens.len() {
-            continue;
-        }
-        // Only check near the start of the utterance (first 3 tokens) to avoid mid-sentence
-        // false positives.
-        let max_start = (tokens.len() - cand_words.len()).min(2);
-        for start in 0..=max_start {
-            let matched = cand_words
-                .iter()
-                .enumerate()
-                .all(|(i, w)| tokens[start + i].0 == *w);
-            if matched {
-                let end_byte = tokens[start + cand_words.len() - 1].2;
-                let rest = transcript[end_byte..]
-                    .trim_start_matches(|c: char| {
-                        c.is_whitespace() || matches!(c, ',' | '.' | '!' | '?' | ':' | ';')
-                    })
-                    .trim();
-                return Some(rest.to_string());
-            }
-        }
+    // Treat tiny filler-only remainders after a wake word as standalone wake (enter Listening).
+    let norm_rest = normalize_phrase(current);
+    if norm_rest.is_empty()
+        || matches!(
+            norm_rest.as_str(),
+            "hey" | "hi" | "uh" | "um" | "ok" | "okay"
+        )
+    {
+        Some(String::new())
+    } else {
+        Some(current.to_string())
     }
-    None
 }
 
 fn normalize_phrase(s: &str) -> String {
@@ -616,6 +666,15 @@ mod tests {
         assert_eq!(
             extract_wake_command("Hey Meera, play some jazz", &words),
             Some("play some jazz".into())
+        );
+        assert_eq!(
+            extract_wake_command("Hey Mira, mira, mira", &words),
+            Some("".into())
+        );
+        assert_eq!(extract_wake_command("mira, mira", &words), Some("".into()));
+        assert_eq!(
+            extract_wake_command("Hey Mira, Mira, open terminal", &words),
+            Some("open terminal".into())
         );
     }
 
