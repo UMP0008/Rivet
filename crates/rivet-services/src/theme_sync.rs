@@ -194,49 +194,59 @@ pub fn render_gtk_css(pal: &RivetPalette) -> String {
     let [rr, rg, rb] = pal.bg_rail_rgb;
     let [sr, sg, sb] = pal.bg_surface_rgb;
     let op = pal.opacity;
-    let glass_op = (op - 0.14).clamp(0.56, 0.80);
+    // Clear optical Apple WWDC25 Liquid Glass: luminous transparency + crisp Fresnel sheen
+    // matching the lockscreen media player, with zero layout or icon-box changes.
+    let clear_op = (op - 0.48).clamp(0.24, 0.48);
+    let sidebar_op = (clear_op - 0.08).clamp(0.18, 0.40);
+    let card_op = (clear_op - 0.04).clamp(0.20, 0.44);
+    let popover_op = (op - 0.24).clamp(0.54, 0.78);
     format!(
-        "/* Generated automatically by Rivet System-Wide Apple Liquid Glass Theming */\n\
+        "/* Generated automatically by Rivet System-Wide Apple Clear Liquid Glass Theming */\n\
          @define-color accent_color {accent};\n\
          @define-color accent_bg_color {accent};\n\
          @define-color accent_fg_color {accent_fg};\n\
-         @define-color window_bg_color rgba({vr}, {vg}, {vb}, {glass_op:.2});\n\
+         @define-color window_bg_color rgba({vr}, {vg}, {vb}, {clear_op:.2});\n\
          @define-color window_fg_color {fg_primary};\n\
-         @define-color view_bg_color rgba({vr}, {vg}, {vb}, {glass_op:.2});\n\
+         @define-color view_bg_color rgba({vr}, {vg}, {vb}, {clear_op:.2});\n\
          @define-color view_fg_color {fg_primary};\n\
-         @define-color headerbar_bg_color rgba({rr}, {rg}, {rb}, {glass_op:.2});\n\
+         @define-color headerbar_bg_color rgba({rr}, {rg}, {rb}, {sidebar_op:.2});\n\
          @define-color headerbar_fg_color {fg_primary};\n\
          @define-color headerbar_border_color transparent;\n\
-         @define-color headerbar_backdrop_color rgba({vr}, {vg}, {vb}, {glass_op:.2});\n\
+         @define-color headerbar_backdrop_color rgba({vr}, {vg}, {vb}, {sidebar_op:.2});\n\
          @define-color headerbar_shade_color transparent;\n\
-         @define-color sidebar_bg_color rgba({rr}, {rg}, {rb}, {glass_op:.2});\n\
+         @define-color sidebar_bg_color rgba({rr}, {rg}, {rb}, {sidebar_op:.2});\n\
          @define-color sidebar_fg_color {fg_primary};\n\
-         @define-color sidebar_backdrop_color rgba({vr}, {vg}, {vb}, {glass_op:.2});\n\
+         @define-color sidebar_backdrop_color rgba({vr}, {vg}, {vb}, {sidebar_op:.2});\n\
          @define-color sidebar_shade_color transparent;\n\
-         @define-color card_bg_color rgba({sr}, {sg}, {sb}, {glass_op:.2});\n\
+         @define-color card_bg_color rgba({sr}, {sg}, {sb}, {card_op:.2});\n\
          @define-color card_fg_color {fg_primary};\n\
          @define-color card_shade_color transparent;\n\
-         @define-color popover_bg_color rgba({sr}, {sg}, {sb}, {op:.2});\n\
+         @define-color popover_bg_color rgba({sr}, {sg}, {sb}, {popover_op:.2});\n\
          @define-color popover_fg_color {fg_primary};\n\
-         @define-color dialog_bg_color rgba({sr}, {sg}, {sb}, {op:.2});\n\
+         @define-color dialog_bg_color rgba({sr}, {sg}, {sb}, {popover_op:.2});\n\
          @define-color dialog_fg_color {fg_primary};\n\
-         @define-color shade_color rgba(0, 0, 0, 0.28);\n\n\
-         /* Calm macOS-inspired Liquid Glass: seamless chrome, floating popovers, zero icon boxes */\n\
+         @define-color shade_color rgba(0, 0, 0, 0.16);\n\n\
+         /* Clear Optical Liquid Glass: seamless chrome, luminous Fresnel rim, zero icon boxes */\n\
          headerbar {{\n\
              background-color: transparent;\n\
              border: none;\n\
              box-shadow: none;\n\
          }}\n\
+         .navigation-sidebar, .sidebar-pane {{\n\
+             background-image: linear-gradient(165deg, rgba(255, 255, 255, 0.09) 0%, rgba(255, 255, 255, 0.01) 46%, rgba(0, 0, 0, 0.08) 100%);\n\
+         }}\n\
          popover > contents, menu, .menu {{\n\
-             background-color: rgba({sr}, {sg}, {sb}, {op:.2});\n\
+             background-image: linear-gradient(155deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.02) 42%, rgba(0, 0, 0, 0.10) 100%);\n\
+             background-color: rgba({sr}, {sg}, {sb}, {popover_op:.2});\n\
              border-radius: 16px;\n\
-             border: 1px solid rgba(255, 255, 255, 0.10);\n\
-             box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.14), 0 12px 32px rgba(0, 0, 0, 0.30);\n\
+             border: 1px solid rgba(255, 255, 255, 0.24);\n\
+             box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.32), inset 0 -1px 0 0 rgba(255, 255, 255, 0.08), 0 12px 28px rgba(0, 0, 0, 0.22);\n\
          }}\n\
          .card, .boxed-list {{\n\
-             background-color: rgba(255, 255, 255, 0.05);\n\
-             border: 1px solid rgba(255, 255, 255, 0.07);\n\
-             box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.08);\n\
+             background-image: linear-gradient(160deg, rgba(255, 255, 255, 0.10) 0%, rgba(255, 255, 255, 0.02) 52%, rgba(0, 0, 0, 0.06) 100%);\n\
+             background-color: rgba(255, 255, 255, 0.06);\n\
+             border: 1px solid rgba(255, 255, 255, 0.18);\n\
+             box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.24), inset 0 -1px 0 0 rgba(255, 255, 255, 0.06);\n\
          }}\n\
          windowcontrols button {{\n\
              border: none;\n\
@@ -293,10 +303,10 @@ fn apply_qt_and_kde(
 pub fn render_qt_qss(pal: &RivetPalette) -> String {
     let [vr, vg, vb] = pal.bg_void_rgb;
     let [sr, sg, sb] = pal.bg_surface_rgb;
-    let bg_a = ((pal.opacity - 0.10).clamp(0.58, 0.86) * 255.0).round() as u8;
-    let surf_a = ((pal.opacity - 0.04).clamp(0.68, 0.92) * 255.0).round() as u8;
+    let bg_a = ((pal.opacity - 0.48).clamp(0.24, 0.48) * 255.0).round() as u8;
+    let surf_a = ((pal.opacity - 0.24).clamp(0.54, 0.78) * 255.0).round() as u8;
     format!(
-        "/* Generated automatically by Rivet Apple Liquid Glass Theming */\n\
+        "/* Generated automatically by Rivet Apple Clear Liquid Glass Theming */\n\
          QMainWindow, QDialog {{\n\
              background-color: rgba({vr}, {vg}, {vb}, {bg_a});\n\
              color: {fg};\n\
@@ -304,7 +314,7 @@ pub fn render_qt_qss(pal: &RivetPalette) -> String {
          QMenu, QToolTip {{\n\
              background-color: rgba({sr}, {sg}, {sb}, {surf_a});\n\
              color: {fg};\n\
-             border: 1px solid rgba(255, 255, 255, 34);\n\
+             border: 1px solid rgba(255, 255, 255, 62);\n\
              border-radius: 12px;\n\
              padding: 4px;\n\
          }}\n\
@@ -595,8 +605,8 @@ fn apply_hyprland_colors(config_dir: &Path, pal: &RivetPalette) -> Result<(), St
          $rivet_accent = rgb({acc})\n\
          $rivet_accent_hover = rgb({acc_h})\n\
          $rivet_opacity = {op:.2}\n\
-         $rivet_glass_border_active = rgba(ffffff44) rgba(ffffff10) rgba(ffffff0a) rgba(ffffff2a) 45deg\n\
-         $rivet_glass_border_inactive = rgba(ffffff18) rgba(ffffff06) 45deg\n",
+         $rivet_glass_border_active = rgba(ffffff78) rgba(ffffff1a) rgba(ffffff12) rgba(ffffff4a) 45deg\n\
+         $rivet_glass_border_inactive = rgba(ffffff2e) rgba(ffffff0c) rgba(ffffff1e) 45deg\n",
         bg = strip_hash(&pal.bg_void),
         surf = strip_hash(&pal.bg_surface),
         fg = strip_hash(&pal.fg_primary),
@@ -725,7 +735,8 @@ mod tests {
         let gtk = render_gtk_css(&pal);
         assert!(gtk.contains("@define-color accent_color #d97745;"));
         assert!(gtk.contains("rgba("));
-        assert!(gtk.contains("0.84)"));
+        assert!(gtk.contains("0.36)"));
+        assert!(gtk.contains("0.60)"));
 
         let qt = render_qt_color_scheme(&pal);
         assert!(qt.contains("[ColorScheme]"));
