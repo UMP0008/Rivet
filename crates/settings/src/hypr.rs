@@ -254,8 +254,39 @@ pub fn update_hyprland_local_var(var_name: &str, value: &str) {
 }
 
 pub fn hyprctl_keyword(key: &str, value: &str) {
+    if key == "monitor" || !key.contains(':') {
+        let _ = Command::new("/usr/bin/hyprctl")
+            .args(["reload", "config-only"])
+            .spawn();
+        return;
+    }
+
+    let lua_val = match value.trim() {
+        "true" => "true".to_string(),
+        "false" => "false".to_string(),
+        v if v.parse::<f64>().is_ok() => v.to_string(),
+        v => {
+            let escaped = v.replace('\\', "\\\\").replace('"', "\\\"");
+            format!("\"{escaped}\"")
+        }
+    };
+
+    let segments: Vec<String> = key
+        .split(':')
+        .map(|s| s.replace('-', "_"))
+        .filter(|s| !s.is_empty())
+        .collect();
+    if segments.is_empty() {
+        return;
+    }
+
+    let mut expr = lua_val;
+    for seg in segments.into_iter().rev() {
+        expr = format!("{{ {seg} = {expr} }}");
+    }
+    let lua_expr = format!("hl.config({expr})");
     let _ = Command::new("/usr/bin/hyprctl")
-        .args(["keyword", key, value])
+        .args(["eval", &lua_expr])
         .spawn();
 }
 
@@ -338,6 +369,41 @@ pub fn apply_shadows(enabled: bool) {
 
 pub fn apply_hypr_animations(enabled: bool) {
     hyprctl_keyword("animations:enabled", if enabled { "true" } else { "false" });
+}
+
+/// Applies Hyprland 0.57.2 GPU curved-edge optical refraction (`BLUR_ACRYLIC`) live
+/// and persists key lens parameters in `~/.config/hypr/hyprland.lua`.
+pub fn apply_liquid_glass_compositor(
+    preset: rivet_core::config::GlassMaterialPreset,
+    refraction_scale: f64,
+    specular_scale: f64,
+) {
+    use rivet_core::config::GlassMaterialPreset;
+    let refr_mul = refraction_scale.clamp(0.0, 1.6);
+    let _spec_mul = specular_scale.clamp(0.2, 1.6);
+    let (base_refr, base_bulb, base_clarity, blur_size, aberration) = match preset {
+        GlassMaterialPreset::Clear => (28.0, 38.0, 0.06, 7, 0.016),
+        GlassMaterialPreset::Balanced => (22.0, 34.0, 0.03, 9, 0.012),
+        GlassMaterialPreset::Frosted => (14.0, 28.0, 0.0, 11, 0.006),
+    };
+    let refraction = (base_refr * refr_mul).clamp(0.0, 48.0);
+    let bulb = (base_bulb * (0.75 + 0.25 * refr_mul)).clamp(8.0, 64.0);
+    let clarity = base_clarity;
+
+    // Hyprland 0.57.2 Lua mode accepts `hyprctl eval 'hl.config(...)'` for live updates.
+    // Keep `new_optimizations = false` so popups blur parent window icons rather than only wallpaper cache.
+    let lua_expr = format!(
+        "hl.config({{ decoration = {{ blur = {{ variant = 8, size = {blur_size}, passes = 3, new_optimizations = false, popups = true, popups_ignorealpha = 0.26, acrylic = {{ refraction = {refraction:.1}, bulb = {bulb:.1}, clarity = {clarity:.2}, aberration = {aberration:.3} }} }} }} }})"
+    );
+    let _ = Command::new("/usr/bin/hyprctl")
+        .args(["eval", &lua_expr])
+        .spawn();
+
+    update_hyprland_lua_key("size", &blur_size.to_string());
+    update_hyprland_lua_key("refraction", &format!("{refraction:.1}"));
+    update_hyprland_lua_key("bulb", &format!("{bulb:.1}"));
+    update_hyprland_lua_key("clarity", &format!("{clarity:.2}"));
+    update_hyprland_lua_key("aberration", &format!("{aberration:.3}"));
 }
 
 pub fn apply_touch_transform(transform: u8) {

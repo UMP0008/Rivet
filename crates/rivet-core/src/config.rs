@@ -11,6 +11,15 @@ pub enum AnimationMode {
     Off,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GlassMaterialPreset {
+    #[default]
+    Clear,
+    Balanced,
+    Frosted,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ThemeConfig {
@@ -21,6 +30,9 @@ pub struct ThemeConfig {
     pub panel_opacity: f64,
     pub system_theme_sync: bool,
     pub system_opacity: f64,
+    pub glass_preset: GlassMaterialPreset,
+    pub glass_refraction: f64,
+    pub glass_specular: f64,
     pub sync_gtk: bool,
     pub sync_qt: bool,
     pub sync_terminals: bool,
@@ -38,6 +50,9 @@ impl Default for ThemeConfig {
             panel_opacity: 0.96,
             system_theme_sync: true,
             system_opacity: 0.86,
+            glass_preset: GlassMaterialPreset::Clear,
+            glass_refraction: 1.0,
+            glass_specular: 1.0,
             sync_gtk: true,
             sync_qt: true,
             sync_terminals: true,
@@ -258,6 +273,9 @@ impl RivetConfig {
         self.edge_dwell_ms = self.edge_dwell_ms.clamp(20, 1000);
         self.theme.corner_radius = self.theme.corner_radius.clamp(0.0, 32.0);
         self.theme.panel_opacity = self.theme.panel_opacity.clamp(0.5, 1.0);
+        self.theme.system_opacity = self.theme.system_opacity.clamp(0.60, 0.98);
+        self.theme.glass_refraction = self.theme.glass_refraction.clamp(0.0, 1.6);
+        self.theme.glass_specular = self.theme.glass_specular.clamp(0.2, 1.6);
         self.notch.clock_size_scale = self.notch.clock_size_scale.clamp(0.75, 1.4);
         self.notch.visualizer_sensitivity = self.notch.visualizer_sensitivity.clamp(0.4, 2.5);
         self.notch.notification_dot_timeout_secs =
@@ -406,5 +424,26 @@ mod tests {
             decoded_glass.lock_screen.style,
             LockScreenStyle::LiquidGlass
         );
+    }
+
+    #[test]
+    fn theme_glass_material_roundtrips_and_defaults() {
+        let (legacy, warn) = RivetConfig::parse_or_default("[theme]\nsystem_opacity = 0.88\n");
+        assert!(warn.is_none());
+        assert_eq!(legacy.theme.glass_preset, GlassMaterialPreset::Clear);
+        assert!((legacy.theme.glass_refraction - 1.0).abs() < 1e-6);
+        assert!((legacy.theme.glass_specular - 1.0).abs() < 1e-6);
+
+        let mut custom = legacy;
+        custom.theme.glass_preset = GlassMaterialPreset::Balanced;
+        custom.theme.glass_refraction = 1.35;
+        custom.theme.glass_specular = 0.85;
+        custom.clamp_values();
+        let encoded = toml::to_string(&custom).expect("serialize theme config");
+        let (decoded, warn2) = RivetConfig::parse_or_default(&encoded);
+        assert!(warn2.is_none());
+        assert_eq!(decoded.theme.glass_preset, GlassMaterialPreset::Balanced);
+        assert!((decoded.theme.glass_refraction - 1.35).abs() < 1e-6);
+        assert!((decoded.theme.glass_specular - 0.85).abs() < 1e-6);
     }
 }

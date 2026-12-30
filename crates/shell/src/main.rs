@@ -347,9 +347,10 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 shell.wallpaper_switcher.reload_config(&fresh);
                 shell.lock_screen.reload_config(&fresh);
                 shell.desktop_widgets.reload_layout();
-                rivet_services::theme_sync::sync_system_themes_async(
+                rivet_services::theme_sync::sync_system_themes_with_motion_async(
                     fresh.theme.clone(),
                     ThemeState::load().accent_rgb,
+                    fresh.animation_mode,
                 );
                 *shell.config.borrow_mut() = fresh;
                 IpcResponse::Ok
@@ -618,9 +619,11 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                     shell.desktop_widgets.set_accent_rgb(rgb);
                     shell.pet.set_accent(rgb);
                     shell.touch_ripple.set_accent_rgb(rgb);
-                    rivet_services::theme_sync::sync_system_themes_async(
-                        shell.config.borrow().theme.clone(),
+                    let shell_cfg = shell.config.borrow();
+                    rivet_services::theme_sync::sync_system_themes_with_motion_async(
+                        shell_cfg.theme.clone(),
                         Some(rgb),
+                        shell_cfg.animation_mode,
                     );
                 }
                 shell
@@ -1637,10 +1640,13 @@ fn main() -> glib::ExitCode {
             desktop_widgets.set_accent_rgb(rgb);
             touch_ripple.set_accent_rgb(rgb);
         }
-        rivet_services::theme_sync::sync_system_themes_async(
-            config.borrow().theme.clone(),
+        let init_cfg = config.borrow();
+        rivet_services::theme_sync::sync_system_themes_with_motion_async(
+            init_cfg.theme.clone(),
             theme_state.accent_rgb,
+            init_cfg.animation_mode,
         );
+        drop(init_cfg);
 
         dynamic_island.set_clock_style_handler(|style| {
             let mut saved = ThemeState::load();
@@ -1672,9 +1678,11 @@ fn main() -> glib::ExitCode {
                 saved.active_wallpaper = wall_path;
                 saved.accent_rgb = Some(accent_rgb);
                 let _ = saved.save();
-                rivet_services::theme_sync::sync_system_themes_async(
-                    RivetConfig::load().theme,
+                let fresh_cfg = RivetConfig::load();
+                rivet_services::theme_sync::sync_system_themes_with_motion_async(
+                    fresh_cfg.theme,
                     Some(accent_rgb),
+                    fresh_cfg.animation_mode,
                 );
             },
         );

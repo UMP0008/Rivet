@@ -9,7 +9,9 @@ use gtk::{
     PasswordEntry, ProgressBar, Scale, ScrolledWindow, Separator, Stack, StackTransitionType,
     StringList, Switch,
 };
-use rivet_core::config::{AnimationMode, LockScreenStyle, RivetConfig, parse_hex_rgb};
+use rivet_core::config::{
+    AnimationMode, GlassMaterialPreset, LockScreenStyle, RivetConfig, parse_hex_rgb,
+};
 use rivet_core::state::{ClockStyle, ThemeState};
 use rivet_desktop_widgets::model::{DesktopWidgetKind, DesktopWidgetsLayout, WidgetAlign};
 use std::cell::{Cell, RefCell};
@@ -965,19 +967,110 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
     ));
 
     targets_box.append(&row_sep());
+    let preset_row = setting_row(
+        "Liquid Glass Style",
+        "Controls optical clarity of right-click menus, selections, and glass controls",
+    );
+    let preset_tray = GtkBox::new(Orientation::Horizontal, 2);
+    preset_tray.add_css_class("seg-tray");
+    let glass_presets = [
+        ("Clear", GlassMaterialPreset::Clear),
+        ("Balanced", GlassMaterialPreset::Balanced),
+        ("Frosted", GlassMaterialPreset::Frosted),
+    ];
+    let gp_widgets: Rc<RefCell<Vec<(GlassMaterialPreset, Button)>>> =
+        Rc::new(RefCell::new(Vec::new()));
+    let cur_gp = ctx.cfg.borrow().theme.glass_preset;
+    for (label, gp) in glass_presets {
+        let b = Button::with_label(label);
+        b.add_css_class("seg-btn");
+        if cur_gp == gp {
+            b.add_css_class("active");
+        }
+        let ctx_gp = ctx.clone();
+        let gpw = gp_widgets.clone();
+        b.connect_clicked(move |_| {
+            let (refr, spec) = {
+                let mut c = ctx_gp.cfg.borrow_mut();
+                c.theme.glass_preset = gp;
+                (c.theme.glass_refraction, c.theme.glass_specular)
+            };
+            for (k, btn) in gpw.borrow().iter() {
+                if *k == gp {
+                    btn.add_css_class("active");
+                } else {
+                    btn.remove_css_class("active");
+                }
+            }
+            hypr::apply_liquid_glass_compositor(gp, refr, spec);
+            ctx_gp.save_and_reload("Liquid Glass style updated");
+        });
+        gp_widgets.borrow_mut().push((gp, b.clone()));
+        preset_tray.append(&b);
+    }
+    preset_row.append(&preset_tray);
+    targets_box.append(&preset_row);
+
+    targets_box.append(&row_sep());
+    let cur_refr = (ctx.cfg.borrow().theme.glass_refraction * 100.0).round();
+    let ctx_refr = ctx.clone();
+    targets_box.append(&slider_row(
+        "Optical Edge Refraction",
+        "Curved-lens distortion along the edge of menus and translucent windows",
+        0.0,
+        150.0,
+        5.0,
+        cur_refr,
+        "%",
+        move |v| {
+            let refr = (v / 100.0).clamp(0.0, 1.6);
+            let (gp, spec) = {
+                let mut c = ctx_refr.cfg.borrow_mut();
+                c.theme.glass_refraction = refr;
+                (c.theme.glass_preset, c.theme.glass_specular)
+            };
+            hypr::apply_liquid_glass_compositor(gp, refr, spec);
+            ctx_refr.save_and_reload("Optical refraction updated");
+        },
+    ));
+
+    targets_box.append(&row_sep());
+    let cur_spec = (ctx.cfg.borrow().theme.glass_specular * 100.0).round();
+    let ctx_spec = ctx.clone();
+    targets_box.append(&slider_row(
+        "Fresnel Rim Highlights",
+        "Intensity of directional top-left catchlights and glass edge rims",
+        20.0,
+        150.0,
+        5.0,
+        cur_spec,
+        "%",
+        move |v| {
+            let spec = (v / 100.0).clamp(0.2, 1.6);
+            let (gp, refr) = {
+                let mut c = ctx_spec.cfg.borrow_mut();
+                c.theme.glass_specular = spec;
+                (c.theme.glass_preset, c.theme.glass_refraction)
+            };
+            hypr::apply_liquid_glass_compositor(gp, refr, spec);
+            ctx_spec.save_and_reload("Fresnel rim highlights updated");
+        },
+    ));
+
+    targets_box.append(&row_sep());
     let cur_sop = (ctx.cfg.borrow().theme.system_opacity * 100.0).round();
     let ctx_sop = ctx.clone();
     targets_box.append(&slider_row(
-        "App & Terminal Transparency",
-        "Background opacity for GTK windows, Kitty, and Foot terminals",
-        60.0,
-        100.0,
-        2.0,
+        "Window Base Opacity",
+        "Keeps main windows grounded while menus, selections, and controls stay clear glass",
+        65.0,
+        96.0,
+        1.0,
         cur_sop,
         "%",
         move |v| {
-            ctx_sop.cfg.borrow_mut().theme.system_opacity = (v / 100.0).clamp(0.60, 1.0);
-            ctx_sop.save_and_reload("System transparency updated");
+            ctx_sop.cfg.borrow_mut().theme.system_opacity = (v / 100.0).clamp(0.60, 0.98);
+            ctx_sop.save_and_reload("Window base opacity updated");
         },
     ));
 
