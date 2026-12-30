@@ -382,18 +382,18 @@ pub fn apply_liquid_glass_compositor(
     let refr_mul = refraction_scale.clamp(0.0, 1.6);
     let _spec_mul = specular_scale.clamp(0.2, 1.6);
     let (base_refr, base_bulb, base_clarity, blur_size, aberration) = match preset {
-        GlassMaterialPreset::Clear => (28.0, 38.0, 0.06, 7, 0.016),
-        GlassMaterialPreset::Balanced => (22.0, 34.0, 0.03, 9, 0.012),
-        GlassMaterialPreset::Frosted => (14.0, 28.0, 0.0, 11, 0.006),
+        GlassMaterialPreset::Clear => (48.0, 48.0, 0.72, 4, 0.036),
+        GlassMaterialPreset::Balanced => (34.0, 42.0, 0.48, 5, 0.024),
+        GlassMaterialPreset::Frosted => (22.0, 34.0, 0.18, 7, 0.012),
     };
-    let refraction = (base_refr * refr_mul).clamp(0.0, 48.0);
-    let bulb = (base_bulb * (0.75 + 0.25 * refr_mul)).clamp(8.0, 64.0);
+    let refraction = (base_refr * refr_mul).clamp(0.0, 64.0);
+    let bulb = (base_bulb * (0.75 + 0.25 * refr_mul)).clamp(8.0, 72.0);
     let clarity = base_clarity;
 
     // Hyprland 0.57.2 Lua mode accepts `hyprctl eval 'hl.config(...)'` for live updates.
-    // Keep `new_optimizations = false` so popups blur parent window icons rather than only wallpaper cache.
+    // Keep `new_optimizations = false` so popups refract parent window content cleanly.
     let lua_expr = format!(
-        "hl.config({{ decoration = {{ blur = {{ variant = 8, size = {blur_size}, passes = 3, new_optimizations = false, popups = true, popups_ignorealpha = 0.26, acrylic = {{ refraction = {refraction:.1}, bulb = {bulb:.1}, clarity = {clarity:.2}, aberration = {aberration:.3} }} }} }} }})"
+        "hl.config({{ decoration = {{ blur = {{ variant = 8, size = {blur_size}, passes = 2, ignore_opacity = true, new_optimizations = false, contrast = 1.08, brightness = 1.06, vibrancy = 0.36, vibrancy_darkness = 0.0, popups = true, popups_ignorealpha = 0.10, acrylic = {{ refraction = {refraction:.1}, bulb = {bulb:.1}, clarity = {clarity:.2}, aberration = {aberration:.3}, tint = \"rgba(ffffff0c)\" }} }} }} }})"
     );
     let _ = Command::new("/usr/bin/hyprctl")
         .args(["eval", &lua_expr])
