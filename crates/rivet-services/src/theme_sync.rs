@@ -508,6 +508,8 @@ pub fn render_gtk4_css(pal: &RivetPalette) -> String {
          scale > trough {{\n\
              background-color: rgba(255, 255, 255, 0.10);\n\
              border: none;\n\
+             min-height: 4px;\n\
+             min-width: 4px;\n\
              border-radius: 999px;\n\
              box-shadow: inset 0 1px 2px 0 rgba(0, 0, 0, 0.36);\n\
          }}\n\
@@ -518,15 +520,23 @@ pub fn render_gtk4_css(pal: &RivetPalette) -> String {
          }}\n\
          scale > trough > slider {{\n\
              backdrop-filter: blur(1px) contrast(1.14) saturate(1.60) brightness(1.12);\n\
-             background-color: rgba(255, 255, 255, 0.12);\n\
-             background-image: radial-gradient(90% 90% at 38% 34%, rgba(255, 255, 255, {d_hi:.2}) 0%, rgba(255, 255, 255, 0.02) 48%, rgba({ar}, {ag}, {ab}, {d_rim:.2}) 86%, rgba(0, 0, 0, 0.24) 100%);\n\
+             background-color: rgba(255, 255, 255, 0.14);\n\
+             background-image: radial-gradient(88% 82% at 38% 28%, rgba(255, 255, 255, 0.42) 0%, rgba(255, 255, 255, 0.04) 48%, rgba({ar}, {ag}, {ab}, 0.24) 84%, rgba(0, 0, 0, 0.22) 100%);\n\
              border: none;\n\
+             min-width: 14px;\n\
+             min-height: 12px;\n\
+             margin: -4px 0px;\n\
              border-radius: 999px;\n\
-             box-shadow: inset 0 0 6px -1px rgba({ar}, {ag}, {ab}, {knob_tir:.2}), inset 0 3px 5px -2px rgba(255, 255, 255, {d_inset:.2}), inset 0 -3px 5px -2px rgba(0, 0, 0, 0.46), 0 3px 8px rgba(0, 0, 0, 0.52);\n\
+             box-shadow: inset 0 0 4px -1px rgba({ar}, {ag}, {ab}, {knob_tir:.2}), inset 0 2px 3px -1px rgba(255, 255, 255, 0.48), inset 0 -2px 3px -1px rgba(0, 0, 0, 0.42), 0 2px 6px rgba(0, 0, 0, 0.48);\n\
          {t_knob}\
          }}\n\
+         scale.vertical > trough > slider {{\n\
+             min-width: 12px;\n\
+             min-height: 14px;\n\
+             margin: 0px -4px;\n\
+         }}\n\
          scale > trough > slider:hover, scale > trough > slider:active {{\n\
-             transform: scale(1.08);\n\
+             transform: scale(1.12);\n\
          }}\n\
          checkbutton > check:checked, checkbutton > radio:checked {{\n\
              background-color: rgba({ar}, {ag}, {ab}, 0.84);\n\
@@ -680,12 +690,34 @@ pub fn render_gtk3_css(pal: &RivetPalette) -> String {
              background-color: rgba({ar}, {ag}, {ab}, 0.72);\n\
              border: none;\n\
          }}\n\
-         switch slider, scale slider {{\n\
+         switch slider {{\n\
              background-color: rgba(255, 255, 255, 0.12);\n\
              background-image: radial-gradient(90% 90% at 38% 34%, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0.02) 48%, rgba(255, 255, 255, 0.16) 86%, rgba(0, 0, 0, 0.24) 100%);\n\
              border: none;\n\
              border-radius: 999px;\n\
              box-shadow: inset 0 3px 5px -2px rgba(255, 255, 255, 0.34), inset 0 -3px 5px -2px rgba(0, 0, 0, 0.48), 0 3px 8px rgba(0, 0, 0, 0.52);\n\
+         }}\n\
+         scale trough {{\n\
+             background-color: rgba(255, 255, 255, 0.10);\n\
+             border: none;\n\
+             min-height: 4px;\n\
+             min-width: 4px;\n\
+             border-radius: 999px;\n\
+             box-shadow: inset 0 1px 2px 0 rgba(0, 0, 0, 0.36);\n\
+         }}\n\
+         scale highlight {{\n\
+             background-color: rgba({ar}, {ag}, {ab}, 0.86);\n\
+             border-radius: 999px;\n\
+         }}\n\
+         scale slider {{\n\
+             background-color: rgba(255, 255, 255, 0.14);\n\
+             background-image: radial-gradient(88% 82% at 38% 28%, rgba(255, 255, 255, 0.42) 0%, rgba(255, 255, 255, 0.04) 48%, rgba({ar}, {ag}, {ab}, 0.24) 84%, rgba(0, 0, 0, 0.22) 100%);\n\
+             border: none;\n\
+             min-width: 14px;\n\
+             min-height: 12px;\n\
+             margin: -4px 0px;\n\
+             border-radius: 999px;\n\
+             box-shadow: inset 0 2px 3px -1px rgba(255, 255, 255, 0.48), inset 0 -2px 3px -1px rgba(0, 0, 0, 0.42), 0 2px 6px rgba(0, 0, 0, 0.48);\n\
          }}\n\
          notebook > header > tabs > tab:checked {{\n\
              border-radius: 9px;\n\
@@ -825,7 +857,7 @@ pub fn render_qt_qss(pal: &RivetPalette) -> String {
          }}\n\
          QSlider::groove:horizontal {{\n\
              background: rgba(255, 255, 255, 26);\n\
-             height: 5px;\n\
+             height: 4px;\n\
              border-radius: 2px;\n\
          }}\n\
          QSlider::sub-page:horizontal {{\n\
@@ -833,12 +865,29 @@ pub fn render_qt_qss(pal: &RivetPalette) -> String {
              border-radius: 2px;\n\
          }}\n\
          QSlider::handle:horizontal {{\n\
-             background: qradialgradient(cx:0.32, cy:0.26, radius:0.85, stop:0 rgba(255, 255, 255, 250), stop:0.6 rgba(224, 232, 246, 210), stop:1 rgba(162, 170, 192, 185));\n\
-             border: 1px solid rgba(255, 255, 255, 145);\n\
-             width: 16px;\n\
-             height: 16px;\n\
-             margin: -6px 0;\n\
-             border-radius: 8px;\n\
+             background: qradialgradient(cx:0.38, cy:0.28, radius:0.86, stop:0 rgba(255, 255, 255, 195), stop:0.48 rgba(255, 255, 255, 22), stop:0.86 rgba(220, 230, 248, 95), stop:1 rgba(0, 0, 0, 62));\n\
+             border: none;\n\
+             width: 14px;\n\
+             height: 12px;\n\
+             margin: -4px 0;\n\
+             border-radius: 6px;\n\
+         }}\n\
+         QSlider::groove:vertical {{\n\
+             background: rgba(255, 255, 255, 26);\n\
+             width: 4px;\n\
+             border-radius: 2px;\n\
+         }}\n\
+         QSlider::add-page:vertical {{\n\
+             background: {accent};\n\
+             border-radius: 2px;\n\
+         }}\n\
+         QSlider::handle:vertical {{\n\
+             background: qradialgradient(cx:0.38, cy:0.28, radius:0.86, stop:0 rgba(255, 255, 255, 195), stop:0.48 rgba(255, 255, 255, 22), stop:0.86 rgba(220, 230, 248, 95), stop:1 rgba(0, 0, 0, 62));\n\
+             border: none;\n\
+             width: 12px;\n\
+             height: 14px;\n\
+             margin: 0 -4px;\n\
+             border-radius: 6px;\n\
          }}\n\
          QToolButton {{\n\
              background-color: transparent;\n\
@@ -1250,12 +1299,16 @@ mod tests {
         assert!(gtk4.contains("gridview > child:selected"));
         assert!(gtk4.contains("@keyframes rivetGlassBloom"));
         assert!(gtk4.contains("backdrop-filter:"));
+        assert!(gtk4.contains("min-width: 14px;"));
+        assert!(gtk4.contains("min-height: 12px;"));
         assert!(!gtk4.contains("window.csd"));
         assert!(!gtk4.contains("@media"));
 
         let gtk3 = render_gtk3_css(&pal);
         assert!(gtk3.contains("@define-color accent_color #d97745;"));
         assert!(gtk3.contains("menuitem:hover"));
+        assert!(gtk3.contains("min-width: 14px;"));
+        assert!(gtk3.contains("min-height: 12px;"));
         assert!(!gtk3.contains("gridview"));
         assert!(!gtk3.contains("transform:"));
         assert!(!gtk3.contains("backdrop-filter"));
@@ -1263,6 +1316,8 @@ mod tests {
         let qss = render_qt_qss(&pal);
         assert!(qss.contains("QMenu::item:selected"));
         assert!(qss.contains("QListView::item:selected"));
+        assert!(qss.contains("QSlider::handle:horizontal"));
+        assert!(qss.contains("width: 14px;"));
 
         let qt = render_qt_color_scheme(&pal);
         assert!(qt.contains("[ColorScheme]"));

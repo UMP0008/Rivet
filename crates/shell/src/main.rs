@@ -1,4 +1,5 @@
 mod anime_space;
+mod desktop_menu;
 mod welcome;
 
 use gtk::Application;
@@ -57,6 +58,7 @@ struct ShellState {
     wallpaper_switcher: WallpaperSwitcherSurface,
     lock_screen: LockScreenSurface,
     desktop_widgets: DesktopWidgetsSurface,
+    desktop_menu: desktop_menu::DesktopMenuSurface,
     welcome: welcome::WelcomeSurface,
     pet: PetOverlay,
     anime_space: anime_space::AnimeSpaceSurface,
@@ -333,6 +335,7 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 shell.wallpaper_switcher.close();
                 shell.welcome.close();
                 shell.anime_space.close();
+                shell.desktop_menu.close();
                 shell.dynamic_island.clear();
                 IpcResponse::Ok
             }
@@ -347,6 +350,7 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 shell.wallpaper_switcher.reload_config(&fresh);
                 shell.lock_screen.reload_config(&fresh);
                 shell.desktop_widgets.reload_layout();
+                shell.desktop_menu.reload_config(&fresh);
                 rivet_services::theme_sync::sync_system_themes_with_motion_async(
                     fresh.theme.clone(),
                     ThemeState::load().accent_rgb,
@@ -617,6 +621,7 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                     shell.system_controls.set_accent_rgb(rgb);
                     shell.lock_screen.set_accent_rgb(rgb);
                     shell.desktop_widgets.set_accent_rgb(rgb);
+                    shell.desktop_menu.set_accent_rgb(rgb);
                     shell.pet.set_accent(rgb);
                     shell.touch_ripple.set_accent_rgb(rgb);
                     let shell_cfg = shell.config.borrow();
@@ -628,6 +633,9 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 }
                 shell
                     .lock_screen
+                    .set_wallpaper(Some(std::path::PathBuf::from(&path)));
+                shell
+                    .desktop_menu
                     .set_wallpaper(Some(std::path::PathBuf::from(&path)));
 
                 let mut saved = ThemeState::load();
@@ -1617,6 +1625,52 @@ fn main() -> glib::ExitCode {
         let system_controls = SystemControlsSurface::mount(app, config.clone(), backdrop.clone());
         let lock_screen = LockScreenSurface::new(app);
         let desktop_widgets = DesktopWidgetsSurface::mount(app);
+        let finder_for_dm = app_finder.clone();
+        let widgets_for_dm = desktop_widgets.clone();
+        let lock_for_dm = lock_screen.clone();
+        let desktop_menu = desktop_menu::DesktopMenuSurface::mount(
+            app,
+            config.clone(),
+            move |action| match action {
+                desktop_menu::DesktopMenuAction::OpenTerminal => {
+                    let term = desktop_menu::load_hypr_program("terminal", "kitty");
+                    let _ = std::process::Command::new(term).spawn();
+                }
+                desktop_menu::DesktopMenuAction::OpenFiles => {
+                    let fm = desktop_menu::load_hypr_program("fileManager", "nautilus");
+                    let _ = std::process::Command::new(fm).spawn();
+                }
+                desktop_menu::DesktopMenuAction::OpenAppFinder => {
+                    finder_for_dm.toggle(None);
+                }
+                desktop_menu::DesktopMenuAction::OpenWallpapers => {
+                    SHELL.with(|cell| {
+                        if let Some(shell) = cell.borrow().as_ref() {
+                            shell.wallpaper_switcher.toggle(None);
+                        }
+                    });
+                }
+                desktop_menu::DesktopMenuAction::EditWidgets => {
+                    widgets_for_dm.toggle_edit_mode();
+                }
+                desktop_menu::DesktopMenuAction::ToggleWorkspaceMode => {
+                    let _ = std::process::Command::new("/usr/bin/hyprctl")
+                        .args(["eval", "_G.rivetToggleWorkspaceMode(true)"])
+                        .spawn();
+                }
+                desktop_menu::DesktopMenuAction::OpenSettings => {
+                    let settings_bin = std::env::current_exe()
+                        .ok()
+                        .and_then(|p| p.parent().map(|d| d.join("rivet-settings")))
+                        .filter(|p| p.is_file())
+                        .unwrap_or_else(|| std::path::PathBuf::from("rivet-settings"));
+                    let _ = std::process::Command::new(settings_bin).spawn();
+                }
+                desktop_menu::DesktopMenuAction::LockScreen => {
+                    lock_for_dm.lock();
+                }
+            },
+        );
         if let Some(bat) = read_sysfs_battery() {
             dynamic_island.set_ambient_battery(bat.percent, bat.charging);
             system_controls.set_battery(bat.percent, bat.charging);
@@ -1628,6 +1682,7 @@ fn main() -> glib::ExitCode {
         dynamic_island.set_clock_style(theme_state.clock_style);
         if let Some(ref saved_wall) = theme_state.active_wallpaper {
             lock_screen.set_wallpaper(Some(std::path::PathBuf::from(saved_wall)));
+            desktop_menu.set_wallpaper(Some(std::path::PathBuf::from(saved_wall)));
             rivet_services::wallpaper::restore_wallpaper_on_startup(std::path::Path::new(
                 saved_wall,
             ));
@@ -1638,6 +1693,7 @@ fn main() -> glib::ExitCode {
             system_controls.set_accent_rgb(rgb);
             lock_screen.set_accent_rgb(rgb);
             desktop_widgets.set_accent_rgb(rgb);
+            desktop_menu.set_accent_rgb(rgb);
             touch_ripple.set_accent_rgb(rgb);
         }
         let init_cfg = config.borrow();
@@ -1659,6 +1715,7 @@ fn main() -> glib::ExitCode {
         let controls_for_accent = system_controls.clone();
         let lock_for_accent = lock_screen.clone();
         let dw_for_accent = desktop_widgets.clone();
+        let dm_for_accent = desktop_menu.clone();
         let touch_for_accent = touch_ripple.clone();
         let wallpaper_switcher = WallpaperSwitcherSurface::mount(
             app,
@@ -1672,7 +1729,9 @@ fn main() -> glib::ExitCode {
                 controls_for_accent.set_accent_rgb(accent_rgb);
                 lock_for_accent.set_accent_rgb(accent_rgb);
                 dw_for_accent.set_accent_rgb(accent_rgb);
+                dm_for_accent.set_accent_rgb(accent_rgb);
                 lock_for_accent.set_wallpaper(wall_path.as_ref().map(std::path::PathBuf::from));
+                dm_for_accent.set_wallpaper(wall_path.as_ref().map(std::path::PathBuf::from));
                 touch_for_accent.set_accent_rgb(accent_rgb);
                 let mut saved = ThemeState::load();
                 saved.active_wallpaper = wall_path;
@@ -1890,6 +1949,7 @@ fn main() -> glib::ExitCode {
                 wallpaper_switcher,
                 lock_screen,
                 desktop_widgets,
+                desktop_menu,
                 welcome,
                 pet,
                 anime_space,
