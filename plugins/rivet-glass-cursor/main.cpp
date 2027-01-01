@@ -12,6 +12,7 @@
 #include <hyprland/src/pointer/PointerManager.hpp>
 #include <hyprland/src/render/Context.hpp>
 #include <hyprland/src/render/Framebuffer.hpp>
+#include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/render/Texture.hpp>
 #include <hyprland/src/render/pass/PassElement.hpp>
 #include <hyprland/src/render/pass/TexPassElement.hpp>
@@ -430,8 +431,10 @@ class CGlassCursorPassElement : public IPassElement {
             return {};
         }
 
-        // Project cursor quad through Hyprland's exact active projection matrix
-        Mat3x3 proj = ctx.m_data.targetProjection.projectBox(scaledBox, HYPRUTILS_TRANSFORM_NORMAL, 0.0f);
+        // Project cursor quad through Hyprland's exact active target projection
+        Mat3x3 proj = g_pHyprRenderer
+            ? g_pHyprRenderer->projectBoxToTarget(ctx, scaledBox)
+            : ctx.m_data.targetProjection.projectBox(scaledBox, HYPRUTILS_TRANSFORM_NORMAL, 0.0f);
         auto m = proj.getMatrix();
 
         auto projectUv = [&](float u, float v) -> std::pair<float, float> {
@@ -558,6 +561,23 @@ class CGlassCursorPassElement : public IPassElement {
         glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(verts), verts);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
+        static bool s_loggedDraw = false;
+        if (!s_loggedDraw) {
+            s_loggedDraw = true;
+            GLenum err = glGetError();
+            if (FILE* f = std::fopen("/tmp/rivet-glass-cursor.log", "a")) {
+                std::fprintf(
+                    f,
+                    "DRAW ok: tex=%u size=(%.1f,%.1f) vp=(%d,%d,%d,%d) ndc=[(%.3f,%.3f)-(%.3f,%.3f)] cap=(%d,%d,%d,%d) glErr=0x%x\n",
+                    tex->m_texID, tex->m_size.x, tex->m_size.y,
+                    vp[0], vp[1], vp[2], vp[3],
+                    nx00, ny00, nx11, ny11,
+                    capX, capY, capW, capH, err
+                );
+                std::fclose(f);
+            }
+        }
+
         // Restore GL state cleanly
         glBindVertexArray(static_cast<GLuint>(prevVao));
         glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(prevVbo));
@@ -603,19 +623,51 @@ void hkRenderSoftwareCursorsFor(
 ) {
     auto orig = reinterpret_cast<RenderSoftwareCursorsFn>(g_pRenderCursorsHook->m_original);
 
+    static bool s_loggedEntry = false;
+    if (!s_loggedEntry) {
+        s_loggedEntry = true;
+        if (FILE* f = std::fopen("/tmp/rivet-glass-cursor.log", "a")) {
+            std::fprintf(f, "HOOK ENTRY: pMon=%p pass=%p screencopy=%d force=%d\n",
+                static_cast<void*>(pMonitor.get()), static_cast<void*>(ctx.m_currentPass),
+                screencopy ? 1 : 0, forceRender ? 1 : 0);
+            std::fclose(f);
+        }
+    }
+
     // Advance spring click animation; only schedule next frame while spring is moving
     bool stillAnimating = g_spring.step(std::chrono::steady_clock::now());
     if (stillAnimating && pMonitor) {
         thisptr->damageCursor(pMonitor, false);
     }
 
-    // Fallback safely on screencopy, missing monitor, or missing render pass
-    if (screencopy || !pMonitor || !ctx.m_currentPass) {
+    // Fallback safely on screencopy or missing monitor
+    Render::CRenderPass* targetPass = ctx.m_currentPass ? ctx.m_currentPass : &ctx.m_pass;
+    if (screencopy || !pMonitor || !targetPass) {
         orig(thisptr, ctx, pMonitor, now, damage, overridePos, screencopy, forceRender);
         return;
     }
 
     auto tex = thisptr->getCurrentCursorTexture();
+    static bool s_loggedHook = false;
+    if (!s_loggedHook) {
+        s_loggedHook = true;
+        if (FILE* f = std::fopen("/tmp/rivet-glass-cursor.log", "a")) {
+            std::fprintf(
+                f,
+                "HOOK called: m_currentPass=%p tex=%u size=(%.1f,%.1f) pos=(%.1f,%.1f) monPos=(%.1f,%.1f) scale=%.2f\n",
+                static_cast<void*>(ctx.m_currentPass),
+                tex ? tex->m_texID : 0u,
+                tex ? tex->m_size.x : 0.0,
+                tex ? tex->m_size.y : 0.0,
+                thisptr->position().x,
+                thisptr->position().y,
+                pMonitor->m_position.x,
+                pMonitor->m_position.y,
+                pMonitor->m_scale
+            );
+            std::fclose(f);
+        }
+    }
     if (!tex || tex->m_texID == 0 || tex->m_size.x < 1.0 || tex->m_size.y < 1.0) {
         orig(thisptr, ctx, pMonitor, now, damage, overridePos, screencopy, forceRender);
         return;
@@ -662,7 +714,7 @@ void hkRenderSoftwareCursorsFor(
         logicalBox.h * monScale
     };
 
-    ctx.m_currentPass->add(makeUnique<CGlassCursorPassElement>(tex, logicalBox, scaledBox, monScale, press));
+    targetPass->add(makeUnique<CGlassCursorPassElement>(tex, logicalBox, scaledBox, monScale, press));
 }
 
 void damageAllMonitorCursors() {
@@ -724,6 +776,13 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     if (Pointer::mgr()) {
         Pointer::mgr()->lockSoftwareAll();
         damageAllMonitorCursors();
+    }
+
+    if (FILE* f = std::fopen("/tmp/rivet-glass-cursor.log", "a")) {
+        std::fprintf(f, "PLUGIN_INIT ok: matches=%zu addr=%p monitors=%zu\n",
+            matches.size(), matches[0].address,
+            State::monitorState() ? State::monitorState()->monitors().size() : 0ul);
+        std::fclose(f);
     }
 
     return {"rivet-glass-cursor", "Real-time refracting Liquid Glass cursor with spring click animation", "Rivet", "0.1.0"};

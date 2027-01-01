@@ -14,7 +14,7 @@ if [[ -z "${HYPR_CFLAGS}" ]]; then
 fi
 
 echo "Building rivet-glass-cursor.so..."
-g++ -shared -fPIC -O2 -std=c++23 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers \
+g++ -shared -fPIC -fno-gnu-unique -O2 -std=c++23 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers \
   -DWLR_USE_UNSTABLE \
   ${HYPR_CFLAGS} \
   "${SCRIPT_DIR}/main.cpp" \
@@ -25,6 +25,15 @@ mv -f "${TMP_SO}" "${OUT_SO}"
 echo "Installed ${OUT_SO}"
 
 if [[ "${1:-}" == "--reload" ]]; then
-  hyprctl plugin unload "${OUT_SO}" >/dev/null 2>&1 || true
-  hyprctl plugin load "${OUT_SO}"
+  # Unload any previously loaded rivet-glass-cursor*.so
+  for loaded in "${OUT_DIR}"/rivet-glass-cursor*.so; do
+    [[ -e "${loaded}" ]] || continue
+    hyprctl plugin unload "${loaded}" >/dev/null 2>&1 || true
+  done
+  # Load from a unique build path so glibc never serves a stale NODELETE cache entry
+  RUN_SO="${OUT_DIR}/rivet-glass-cursor-live.so"
+  rm -f "${OUT_DIR}"/rivet-glass-cursor-live-*.so
+  RUN_SO="${OUT_DIR}/rivet-glass-cursor-live-$$.so"
+  cp -f "${OUT_SO}" "${RUN_SO}"
+  hyprctl plugin load "${RUN_SO}"
 fi
