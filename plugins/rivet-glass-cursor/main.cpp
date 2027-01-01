@@ -30,6 +30,8 @@ namespace {
 inline HANDLE g_pHandle = nullptr;
 inline CFunctionHook* g_pRenderCursorsHook = nullptr;
 inline CHyprSignalListener g_mouseButtonListener;
+inline CHyprSignalListener g_mouseMoveListener;
+inline std::optional<CBox> g_lastDamagedGlobalBox;
 
 // Damped harmonic spring state for click animation (0 = rest, 1 = pressed)
 struct ClickSpring {
@@ -157,13 +159,12 @@ float smin(float a, float b, float k) {
     return mix(b, a, h) - k * h * (1.0 - h);
 }
 
-// Sleek Apple-inspired rounded Liquid Glass pointer SDF anchored at (0, 0) tip
+// Sleek Apple-inspired rounded Liquid Glass pointer SDF anchored at (0, 0) tip,
+// scaled to fit cleanly inside the 24x24 cursor damage box with zero overflow.
 float sdGlassPointer(vec2 p) {
-    // Main sleek arrowhead triangle (rounded by 1.35px so the tip stays crisp & accurate)
-    float dTri = sdTriangle(p, vec2(1.4, 1.4), vec2(1.4, 17.2), vec2(13.2, 12.6)) - 1.35;
-    // Soft curved tail stem smoothly fused with the arrowhead
-    float dStem = sdSegment(p, vec2(5.4, 12.0), vec2(9.2, 20.6)) - 1.85;
-    return smin(dTri, dStem, 1.25);
+    float dTri = sdTriangle(p, vec2(1.25, 1.25), vec2(1.25, 14.8), vec2(11.4, 10.8)) - 1.15;
+    float dStem = sdSegment(p, vec2(4.7, 10.4), vec2(7.9, 17.6)) - 1.55;
+    return smin(dTri, dStem, 1.05);
 }
 
 vec2 pointerNormal(vec2 p) {
@@ -221,9 +222,11 @@ void main() {
         smoothstep(aa, -aa, sdGlassPointer(ps + vec2( 0.125,  0.375) * pxStep))
     );
 
-    // Whisper-soft floating elevation shadow underneath the crystal pointer
-    float dSh = sdGlassPointer(ps - vec2(0.7, 2.0));
-    float sh = dSh >= 0.0 && dSh < 5.5 ? pow(1.0 - dSh / 5.5, 2.3) * 0.26 : (dSh < 0.0 ? 0.26 : 0.0);
+    // Whisper-soft floating elevation shadow clamped strictly inside the quad bounds
+    vec2 edgeMargin = min(vUv * uQuadLogical, (vec2(1.0) - vUv) * uQuadLogical);
+    float quadEdgeFade = smoothstep(0.0, 2.0, min(edgeMargin.x, edgeMargin.y));
+    float dSh = sdGlassPointer(ps - vec2(0.55, 1.45));
+    float sh = (dSh >= 0.0 && dSh < 3.6 ? pow(1.0 - dSh / 3.6, 2.2) * 0.24 : (dSh < 0.0 ? 0.24 : 0.0)) * quadEdgeFade;
 
     if (mask <= 0.002) {
         if (sh <= 0.003) {
@@ -421,11 +424,11 @@ bool ensureGLResources(int minBgW, int minBgH) {
     return true;
 }
 
-// Logical quad geometry around hotspot tip (0,0) including soft shadow margin
-constexpr float kPadLeft = 4.0f;
-constexpr float kPadTop = 4.0f;
-constexpr float kQuadW = 26.0f;
-constexpr float kQuadH = 32.0f;
+// Logical quad geometry fitting cleanly within standard 24x24 cursor damage bounds
+constexpr float kPadLeft = 2.0f;
+constexpr float kPadTop = 2.0f;
+constexpr float kQuadW = 24.0f;
+constexpr float kQuadH = 24.0f;
 
 class CGlassCursorPassElement : public IPassElement {
   public:
@@ -644,6 +647,21 @@ void hkRenderSoftwareCursorsFor(
         kQuadH
     };
 
+    // Track & damage previous global cursor box so partial-damage frames leave zero trail
+    CBox curGlobalBox = {
+        pMonitor->m_position.x + logicalBox.x - 2.0,
+        pMonitor->m_position.y + logicalBox.y - 2.0,
+        logicalBox.w + 4.0,
+        logicalBox.h + 4.0
+    };
+    if (g_pHyprRenderer && g_lastDamagedGlobalBox.has_value()) {
+        const auto& prev = g_lastDamagedGlobalBox.value();
+        if (std::fabs(prev.x - curGlobalBox.x) > 0.25 || std::fabs(prev.y - curGlobalBox.y) > 0.25) {
+            g_pHyprRenderer->damageBox(prev, true);
+        }
+    }
+    g_lastDamagedGlobalBox = curGlobalBox;
+
     float monScale = std::max(0.5f, pMonitor->m_scale);
     CBox scaledBox = {
         logicalBox.x * monScale,
@@ -707,7 +725,18 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
             } else {
                 g_spring.onRelease();
             }
+            if (g_pHyprRenderer && g_lastDamagedGlobalBox.has_value()) {
+                g_pHyprRenderer->damageBox(g_lastDamagedGlobalBox.value(), false);
+            }
             damageAllMonitorCursors();
+        }
+    );
+
+    g_mouseMoveListener = Event::bus()->m_events.input.mouse.move.listen(
+        [](Vector2D, Event::SCallbackInfo&) {
+            if (g_pHyprRenderer && g_lastDamagedGlobalBox.has_value()) {
+                g_pHyprRenderer->damageBox(g_lastDamagedGlobalBox.value(), true);
+            }
         }
     );
 
@@ -721,6 +750,11 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 
 APICALL EXPORT void PLUGIN_EXIT() {
     g_mouseButtonListener.reset();
+    g_mouseMoveListener.reset();
+    if (g_pHyprRenderer && g_lastDamagedGlobalBox.has_value()) {
+        g_pHyprRenderer->damageBox(g_lastDamagedGlobalBox.value(), false);
+    }
+    g_lastDamagedGlobalBox.reset();
     if (g_pRenderCursorsHook) {
         g_pRenderCursorsHook->unhook();
         HyprlandAPI::removeFunctionHook(g_pHandle, g_pRenderCursorsHook);
