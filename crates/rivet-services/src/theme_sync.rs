@@ -258,12 +258,13 @@ pub fn render_gtk4_css(pal: &RivetPalette) -> String {
     let [ar, ag, ab] = pal.accent_rgb;
     let (_window_op, _sidebar_op, _dialog_op, menu_op) = pal.surface_opacities();
     let spec = pal.glass_specular.clamp(0.2, 1.6);
-    let men_hi = (0.065 * spec).min(0.14);
     let f_top = (0.16 * spec).min(0.30);
     let f_side = (0.08 * spec).min(0.16);
     let d_hi = (0.24 * spec).min(0.40);
     let d_rim = (0.16 * spec).min(0.30);
     let d_inset = (0.34 * spec).min(0.52);
+    let inner_tir = (0.22 * spec).min(0.38);
+    let knob_tir = (0.56 * spec).min(0.80);
 
     let keyframes = if pal.animated {
         "@keyframes rivetGlassBloom {\n\
@@ -294,13 +295,14 @@ pub fn render_gtk4_css(pal: &RivetPalette) -> String {
         ""
     };
 
-    // Borderless hollow curved meniscus (zero painted 1px white border lines).
+    // Borderless hollow curved meniscus with subtle inner-accent TIR edge coupling (zero white lines).
     let clear_glass_3d = format!(
         "    backdrop-filter: blur(1.5px) contrast(1.10) saturate(1.50) brightness(1.07);\n\
              border: none;\n\
              background-color: rgba(255, 255, 255, 0.045);\n\
-             background-image: radial-gradient(100% 100% at 50% 44%, rgba(255, 255, 255, 0.0) 60%, rgba(255, 255, 255, {men_hi:.3}) 92%, rgba(0, 0, 0, 0.16) 100%);\n\
-             box-shadow: inset 0 5px 10px -5px rgba(255, 255, 255, {f_top:.2}),\n\
+             background-image: radial-gradient(100% 100% at 50% 44%, rgba(255, 255, 255, 0.0) 60%, rgba({ar}, {ag}, {ab}, {inner_tir:.2}) 92%, rgba(0, 0, 0, 0.16) 100%);\n\
+             box-shadow: inset 0 0 12px -4px rgba({ar}, {ag}, {ab}, {inner_tir:.2}),\n\
+                         inset 0 5px 10px -5px rgba(255, 255, 255, {f_top:.2}),\n\
                          inset 0 -6px 12px -4px rgba(0, 0, 0, 0.58),\n\
                          inset 4px 0 9px -5px rgba(255, 255, 255, {f_side:.2}),\n\
                          inset -4px 0 9px -5px rgba(0, 0, 0, 0.36),\n\
@@ -312,8 +314,9 @@ pub fn render_gtk4_css(pal: &RivetPalette) -> String {
         "    backdrop-filter: blur(1.5px) contrast(1.10) saturate(1.50) brightness(1.07);\n\
              border: none;\n\
              background-color: rgba(255, 255, 255, 0.055);\n\
-             background-image: radial-gradient(100% 100% at 50% 44%, rgba(255, 255, 255, 0.0) 58%, rgba(255, 255, 255, {men_hi:.3}) 92%, rgba(0, 0, 0, 0.16) 100%);\n\
-             box-shadow: inset 0 4px 9px -4px rgba(255, 255, 255, {f_top:.2}),\n\
+             background-image: radial-gradient(100% 100% at 50% 44%, rgba(255, 255, 255, 0.0) 58%, rgba({ar}, {ag}, {ab}, {inner_tir:.2}) 92%, rgba(0, 0, 0, 0.16) 100%);\n\
+             box-shadow: inset 0 0 10px -4px rgba({ar}, {ag}, {ab}, {inner_tir:.2}),\n\
+                         inset 0 4px 9px -4px rgba(255, 255, 255, {f_top:.2}),\n\
                          inset 0 -5px 10px -4px rgba(0, 0, 0, 0.52),\n\
                          inset 3px 0 8px -4px rgba(255, 255, 255, {f_side:.2}),\n\
                          inset -3px 0 8px -4px rgba(0, 0, 0, 0.32),\n\
@@ -485,6 +488,9 @@ pub fn render_gtk4_css(pal: &RivetPalette) -> String {
              box-shadow: inset 0 3px 5px -2px rgba(255, 255, 255, {d_inset:.2}), inset 0 -3px 5px -2px rgba(0, 0, 0, 0.48), 0 3px 8px rgba(0, 0, 0, 0.52);\n\
          {t_knob}\
          }}\n\
+         switch:checked > slider {{\n\
+             box-shadow: inset 0 0 6px -1px rgba({ar}, {ag}, {ab}, {knob_tir:.2}), inset 0 3px 5px -2px rgba(255, 255, 255, {d_inset:.2}), inset 0 -3px 5px -2px rgba(0, 0, 0, 0.44), 0 3px 8px rgba(0, 0, 0, 0.52);\n\
+         }}\n\
          switch:active > slider {{\n\
              transform: scale(1.06);\n\
          }}\n\
@@ -502,10 +508,10 @@ pub fn render_gtk4_css(pal: &RivetPalette) -> String {
          scale > trough > slider {{\n\
              backdrop-filter: blur(1px) contrast(1.14) saturate(1.60) brightness(1.12);\n\
              background-color: rgba(255, 255, 255, 0.12);\n\
-             background-image: radial-gradient(90% 90% at 38% 34%, rgba(255, 255, 255, {d_hi:.2}) 0%, rgba(255, 255, 255, 0.02) 48%, rgba(255, 255, 255, {d_rim:.2}) 86%, rgba(0, 0, 0, 0.24) 100%);\n\
+             background-image: radial-gradient(90% 90% at 38% 34%, rgba(255, 255, 255, {d_hi:.2}) 0%, rgba(255, 255, 255, 0.02) 48%, rgba({ar}, {ag}, {ab}, {d_rim:.2}) 86%, rgba(0, 0, 0, 0.24) 100%);\n\
              border: none;\n\
              border-radius: 999px;\n\
-             box-shadow: inset 0 3px 5px -2px rgba(255, 255, 255, {d_inset:.2}), inset 0 -3px 5px -2px rgba(0, 0, 0, 0.48), 0 3px 8px rgba(0, 0, 0, 0.52);\n\
+             box-shadow: inset 0 0 6px -1px rgba({ar}, {ag}, {ab}, {knob_tir:.2}), inset 0 3px 5px -2px rgba(255, 255, 255, {d_inset:.2}), inset 0 -3px 5px -2px rgba(0, 0, 0, 0.46), 0 3px 8px rgba(0, 0, 0, 0.52);\n\
          {t_knob}\
          }}\n\
          scale > trough > slider:hover, scale > trough > slider:active {{\n\
@@ -641,18 +647,18 @@ pub fn render_gtk3_css(pal: &RivetPalette) -> String {
          }}\n\
          menuitem:hover, menuitem:selected, modelbutton:hover, modelbutton:selected {{\n\
              background-color: rgba(255, 255, 255, 0.055);\n\
-             background-image: radial-gradient(100% 100% at 50% 44%, rgba(255, 255, 255, 0.0) 58%, rgba(255, 255, 255, 0.065) 92%, rgba(0, 0, 0, 0.16) 100%);\n\
+             background-image: radial-gradient(100% 100% at 50% 44%, rgba(255, 255, 255, 0.0) 58%, rgba({ar}, {ag}, {ab}, 0.20) 92%, rgba(0, 0, 0, 0.16) 100%);\n\
              color: #ffffff;\n\
              border: none;\n\
-             box-shadow: inset 0 4px 9px -4px rgba(255, 255, 255, 0.16), inset 0 -5px 10px -4px rgba(0, 0, 0, 0.52), 0 3px 8px rgba(0, 0, 0, 0.46);\n\
+             box-shadow: inset 0 0 10px -4px rgba({ar}, {ag}, {ab}, 0.24), inset 0 4px 9px -4px rgba(255, 255, 255, 0.16), inset 0 -5px 10px -4px rgba(0, 0, 0, 0.52), 0 3px 8px rgba(0, 0, 0, 0.46);\n\
          }}\n\
          row:selected, treeview.view:selected, iconview:selected {{\n\
              border-radius: 12px;\n\
              background-color: rgba(255, 255, 255, 0.045);\n\
-             background-image: radial-gradient(100% 100% at 50% 44%, rgba(255, 255, 255, 0.0) 60%, rgba(255, 255, 255, 0.065) 92%, rgba(0, 0, 0, 0.16) 100%);\n\
+             background-image: radial-gradient(100% 100% at 50% 44%, rgba(255, 255, 255, 0.0) 60%, rgba({ar}, {ag}, {ab}, 0.20) 92%, rgba(0, 0, 0, 0.16) 100%);\n\
              color: #ffffff;\n\
              border: none;\n\
-             box-shadow: inset 0 5px 10px -5px rgba(255, 255, 255, 0.16), inset 0 -6px 12px -4px rgba(0, 0, 0, 0.58), 0 8px 22px -3px rgba(0, 0, 0, 0.58);\n\
+             box-shadow: inset 0 0 12px -4px rgba({ar}, {ag}, {ab}, 0.24), inset 0 5px 10px -5px rgba(255, 255, 255, 0.16), inset 0 -6px 12px -4px rgba(0, 0, 0, 0.58), 0 8px 22px -3px rgba(0, 0, 0, 0.58);\n\
          }}\n\
          switch {{\n\
              background-color: rgba(255, 255, 255, 0.07);\n\

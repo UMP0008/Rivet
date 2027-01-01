@@ -1086,7 +1086,21 @@ fn draw_lock_screen(
             let pw = 148.0 + (count.min(4) as f64) * 10.0;
             let ph = 28.0;
             let px = ((w - pw) * 0.5).round();
-            draw_lock_pill(
+            let mut notif_lights = Vec::with_capacity(4);
+            let mut lx = 15.0;
+            for &(nr, ng, nb) in model.notification_dots.iter().take(4) {
+                notif_lights.push(rivet_ui::liquid_glass::InnerLight {
+                    x: lx,
+                    y: ph * 0.5,
+                    radius: 8.0,
+                    r: nr,
+                    g: ng,
+                    b: nb,
+                    intensity: 0.95,
+                });
+                lx += 10.0;
+            }
+            draw_lock_pill_with_lights(
                 cr,
                 px,
                 mid_y,
@@ -1097,6 +1111,7 @@ fn draw_lock_screen(
                 cached_bg_pixels,
                 ui_alpha,
                 false,
+                &notif_lights,
             );
             let mut dx = px + 15.0;
             for &(nr, ng, nb) in model.notification_dots.iter().take(4) {
@@ -1133,7 +1148,8 @@ fn draw_lock_screen(
             let card_h = 76.0;
             let card_x = ((w - card_w) * 0.5).round();
             let card_y = (mid_y + 14.0).min(h - 300.0);
-            draw_lock_pill(
+            let media_lights = build_media_inner_lights(art, card_w, card_h, (tr, tg, tb));
+            draw_lock_pill_with_lights(
                 cr,
                 card_x,
                 card_y,
@@ -1144,6 +1160,7 @@ fn draw_lock_screen(
                 cached_bg_pixels,
                 ui_alpha,
                 false,
+                &media_lights,
             );
             draw_media_card(
                 cr,
@@ -1317,8 +1334,58 @@ fn draw_lock_screen(
             ));
         }
 
-        // Apple WWDC25 Clear Liquid-Glass Password Pill (physical SDF Snell's Law refraction)
-        draw_lock_pill(
+        // Borderless Snell's Law hollow liquid glass password pill with inner-light border piping
+        let mut pw_lights = Vec::new();
+        if model.auth_phase == AuthPhase::Error {
+            pw_lights.push(rivet_ui::liquid_glass::InnerLight {
+                x: pill_w * 0.30,
+                y: pill_h * 0.5,
+                radius: 26.0,
+                r: 1.0,
+                g: 0.28,
+                b: 0.24,
+                intensity: 1.05,
+            });
+            pw_lights.push(rivet_ui::liquid_glass::InnerLight {
+                x: pill_w * 0.72,
+                y: pill_h * 0.5,
+                radius: 26.0,
+                r: 1.0,
+                g: 0.28,
+                b: 0.24,
+                intensity: 1.05,
+            });
+        } else if !anim.dots.is_empty() {
+            let step = 10.5;
+            let max_dots = ((pill_w - 48.0) / step).floor().max(1.0) as usize;
+            let start_idx = anim.dots.len().saturating_sub(max_dots);
+            for (vis_i, dot) in anim.dots[start_idx..].iter().enumerate() {
+                let s = dot.scale.clamp(0.0, 1.0);
+                if s > 0.1 {
+                    pw_lights.push(rivet_ui::liquid_glass::InnerLight {
+                        x: 16.0 + vis_i as f64 * step,
+                        y: pill_h * 0.5,
+                        radius: 10.0,
+                        r: 0.96,
+                        g: 0.97,
+                        b: 1.0,
+                        intensity: 0.28 * s,
+                    });
+                }
+            }
+            if model.auth_phase != AuthPhase::Verifying {
+                pw_lights.push(rivet_ui::liquid_glass::InnerLight {
+                    x: pill_w - 17.0,
+                    y: pill_h * 0.5,
+                    radius: 14.0,
+                    r: tr,
+                    g: tg,
+                    b: tb,
+                    intensity: 0.55,
+                });
+            }
+        }
+        draw_lock_pill_with_lights(
             cr,
             pill_x,
             pill_y,
@@ -1329,6 +1396,7 @@ fn draw_lock_screen(
             cached_bg_pixels,
             ui_alpha,
             model.auth_phase == AuthPhase::Error,
+            &pw_lights,
         );
 
         let cy = pill_y + pill_h * 0.5;
@@ -1886,20 +1954,16 @@ fn draw_liquid_glass_clock_text(
         return;
     };
 
-    let bevel_px = 7.5_f64;
-    let max_throw = 34.0_f64 * refr_scale;
-    let vol_w = 14.0_f64;
-    let l1_len = (0.64_f64 * 0.64 + 0.77 * 0.77).sqrt();
-    let l1x = -0.64 / l1_len;
-    let l1y = -0.77 / l1_len;
-    let l2_len = (0.60_f64 * 0.60 + 0.80 * 0.80).sqrt();
-    let l2x = 0.60 / l2_len;
-    let l2y = 0.80 / l2_len;
-
-    let throw_at = |ed: f64| -> f64 {
-        let ts = (1.0 - ed.max(0.0) / bevel_px).clamp(0.0, 1.0);
-        (ts * ts * (0.22 + 0.78 * ts.powf(1.8))) * max_throw
-    };
+    let bevel_px = 10.5_f64;
+    let ior_base = 1.50_f64;
+    let ior_r = ior_base - 0.018;
+    let ior_b = ior_base + 0.024;
+    let l1_len = (0.58_f64 * 0.58 + 0.81 * 0.81).sqrt();
+    let l1x = -0.58 / l1_len;
+    let l1y = -0.81 / l1_len;
+    let l2_len = (0.55_f64 * 0.55 + 0.83 * 0.83).sqrt();
+    let l2x = 0.55 / l2_len;
+    let l2y = 0.83 / l2_len;
 
     let out_stride = out_surf.stride() as usize;
     if let Ok(mut data) = out_surf.data() {
@@ -1932,26 +1996,31 @@ fn draw_liquid_glass_clock_text(
 
                 let d = sdf[i];
                 let edge_dist = (-d).max(0.0);
-                let t = (1.0 - edge_dist / bevel_px).clamp(0.0, 1.0);
+                let u_rim = (1.0 - edge_dist / bevel_px).clamp(0.0, 1.0);
+                let u_sm = u_rim * u_rim * (3.0 - 2.0 * u_rim);
+                let sin_rim = u_sm.powf(0.75) * 0.96;
+                let cos_t1 = (1.0 - sin_rim * sin_rim).max(0.0).sqrt();
+                let z_u = bevel_px * (1.0 - (u_rim * 0.96).powi(2)).max(0.0).sqrt();
+                let path_len = (z_u + 10.0) * cur_scale;
 
-                // 3-tap radial supersampled refraction at exact screen coordinates (wx, wy);
-                // flat glyph interiors sample (wx, wy) directly with zero background shift.
+                // Exact Snell's Law curved border refraction + Cauchy RGB dispersion;
+                // hollow digit interiors transmit straight through with slight gentle depth.
                 let (mut cr_v, mut cg_v, mut cb_v) = if let Some(bg) = cached_bg_pixels {
-                    if t > 0.001 {
-                        let mut r_acc = 0.0;
-                        let mut g_acc = 0.0;
-                        let mut b_acc = 0.0;
-                        for &(off_ed, wt) in &[(-0.36, 0.25), (0.0, 0.50), (0.36, 0.25)] {
-                            let rm = throw_at(edge_dist + off_ed) * cur_scale;
-                            r_acc += wt
-                                * bg.sample_bilinear(wx - nx * rm * 0.975, wy - ny * rm * 0.975)
-                                    .0;
-                            g_acc += wt * bg.sample_bilinear(wx - nx * rm, wy - ny * rm).1;
-                            b_acc += wt
-                                * bg.sample_bilinear(wx - nx * rm * 1.025, wy - ny * rm * 1.025)
-                                    .2;
-                        }
-                        (r_acc, g_acc, b_acc)
+                    if u_rim > 0.001 {
+                        let rm_r = rivet_ui::liquid_glass::snell_lateral_displacement(
+                            sin_rim, ior_r, path_len,
+                        ) * refr_scale;
+                        let rm_g = rivet_ui::liquid_glass::snell_lateral_displacement(
+                            sin_rim, ior_base, path_len,
+                        ) * refr_scale;
+                        let rm_b = rivet_ui::liquid_glass::snell_lateral_displacement(
+                            sin_rim, ior_b, path_len,
+                        ) * refr_scale;
+                        (
+                            bg.sample_bilinear(wx - nx * rm_r, wy - ny * rm_r).0,
+                            bg.sample_bilinear(wx - nx * rm_g, wy - ny * rm_g).1,
+                            bg.sample_bilinear(wx - nx * rm_b, wy - ny * rm_b).2,
+                        )
                     } else {
                         bg.sample_bilinear(wx, wy)
                     }
@@ -1962,33 +2031,66 @@ fn draw_liquid_glass_clock_text(
                 let ndl1 = (nx * l1x + ny * l1y).max(0.0);
                 let ndl2 = (nx * l2x + ny * l2y).max(0.0);
 
-                // Rich 3D bottom-right internal volume depth
-                let vt = (1.0 - edge_dist / vol_w).clamp(0.0, 1.0);
-                let v_slope = vt * vt * (3.0 - 2.0 * vt);
-                let inner_band = smoothstep(0.8, 2.8, edge_dist);
-                let inner_shade = 1.0 - (0.025 + 0.175 * ndl2.powf(1.25)) * v_slope * inner_band;
+                // Subtle 3D internal volume depth strictly inside curved digit walls.
+                let inner_shade = 1.0 - (0.03 + 0.14 * ndl2.powf(1.25)) * u_sm;
                 cr_v *= inner_shade;
                 cg_v *= inner_shade;
                 cb_v *= inner_shade;
 
-                // Adaptive clear-glass reflection: crystal-clear on bright wallpapers, legible on dark.
+                // Adaptive clear-glass legibility lift.
                 let bg_lum = 0.299 * cr_v + 0.587 * cg_v + 0.114 * cb_v;
-                let lift = 0.02 + 0.12 * (1.0 - bg_lum).powi(2);
+                let lift = 0.02 + 0.10 * (1.0 - bg_lum).powi(2);
                 cr_v += (1.0 - cr_v) * lift;
                 cg_v += (1.0 - cg_v) * lift;
                 cb_v += (1.0 - cb_v) * lift;
 
-                // Soft translucent v9 Fresnel rim + silky 3D dome catchlight (never a chalk wire)
-                let rim_band = smoothstep(-0.15, 0.9, -d) * smoothstep(2.8, 0.9, -d);
-                let aniso_rim = rim_band * (0.06 + 0.36 * ndl1.powf(1.6) + 0.24 * ndl2.powf(1.85));
-                let dome_catch = ndl1.powf(2.2)
-                    * smoothstep(7.0, 1.2, edge_dist)
-                    * smoothstep(0.0, 1.2, edge_dist)
-                    * 0.14;
-                let spec_mix = ((aniso_rim + dome_catch) * rim_scale).min(0.65);
-                cr_v = (cr_v + (1.0 - cr_v) * spec_mix).clamp(0.0, 1.0);
-                cg_v = (cg_v + (1.0 - cg_v) * spec_mix).clamp(0.0, 1.0);
-                cb_v = (cb_v + (1.0 - cb_v) * spec_mix).clamp(0.0, 1.0);
+                // Inner-light TIR border illumination sampled radially inward inside each digit.
+                let mut in_r = 0.0;
+                let mut in_g = 0.0;
+                let mut in_b = 0.0;
+                let tir = rivet_ui::liquid_glass::compute_tir_coupling(sin_rim, ior_base)
+                    * smoothstep(0.0, 0.22, u_rim);
+                if tir > 0.001
+                    && let Some(bg) = cached_bg_pixels
+                {
+                    for &(dm, wt) in &[(0.55, 0.50), (1.15, 0.32), (1.90, 0.18)] {
+                        let di = bevel_px * dm * cur_scale;
+                        let (sr, sg, sb) = bg.sample_bilinear(wx - nx * di, wy - ny * di);
+                        let lum = 0.2126 * sr + 0.7152 * sg + 0.0722 * sb;
+                        let sat = sr.max(sg).max(sb) - sr.min(sg).min(sb);
+                        let energy = smoothstep(0.14, 0.85, lum + sat * 0.65);
+                        let boost = wt * energy * 0.90;
+                        in_r += sr * boost;
+                        in_g += sg * boost;
+                        in_b += sb * boost;
+                    }
+                    let pr = (in_r * tir * 0.70).clamp(0.0, 0.85);
+                    let pg = (in_g * tir * 0.70).clamp(0.0, 0.85);
+                    let pb = (in_b * tir * 0.70).clamp(0.0, 0.85);
+                    cr_v = 1.0 - (1.0 - cr_v) * (1.0 - pr);
+                    cg_v = 1.0 - (1.0 - cg_v) * (1.0 - pg);
+                    cb_v = 1.0 - (1.0 - cb_v) * (1.0 - pb);
+                }
+
+                // Schlick Fresnel grazing sheen tinted by the local inner light (zero white outline).
+                let rim_zone = smoothstep(0.35, 1.0, u_rim);
+                let fresnel = rivet_ui::liquid_glass::schlick_fresnel(cos_t1, ior_base);
+                let dir_light = 0.28 + 0.72 * ndl1.powf(1.8) + 0.32 * ndl2.powf(2.2);
+                let spec_mix = (fresnel * rim_zone * dir_light * 0.24 * rim_scale).min(0.38);
+                let in_max = in_r.max(in_g).max(in_b);
+                let (fr_r, fr_g, fr_b) = if in_max > 0.02 {
+                    let w_in = (in_max * 1.4).clamp(0.0, 0.88);
+                    (
+                        1.0 + ((in_r / in_max) - 1.0) * w_in,
+                        1.0 + ((in_g / in_max) - 1.0) * w_in,
+                        1.0 + ((in_b / in_max) - 1.0) * w_in,
+                    )
+                } else {
+                    (1.0, 1.0, 1.0)
+                };
+                cr_v = (cr_v + (fr_r - cr_v) * spec_mix).clamp(0.0, 1.0);
+                cg_v = (cg_v + (fr_g - cg_v) * spec_mix).clamp(0.0, 1.0);
+                cb_v = (cb_v + (fr_b - cb_v) * spec_mix).clamp(0.0, 1.0);
 
                 // Pure shadowless premultiplied clear liquid glass
                 let final_r = cr_v * m;
@@ -2068,8 +2170,108 @@ fn draw_plain_pill(
     cr.restore().ok();
 }
 
+fn sample_pixbuf_region_rgb(
+    pb: &Pixbuf,
+    rx0: f64,
+    ry0: f64,
+    rx1: f64,
+    ry1: f64,
+) -> (f64, f64, f64) {
+    let w = pb.width() as usize;
+    let h = pb.height() as usize;
+    let ch = pb.n_channels() as usize;
+    let stride = pb.rowstride() as usize;
+    if w == 0 || h == 0 || ch < 3 {
+        return (0.5, 0.5, 0.6);
+    }
+    let bytes = pb.read_pixel_bytes();
+    let raw = bytes.as_ref();
+    let x0 = ((rx0 * w as f64).floor() as usize).min(w - 1);
+    let y0 = ((ry0 * h as f64).floor() as usize).min(h - 1);
+    let x1 = ((rx1 * w as f64).ceil() as usize).clamp(x0 + 1, w);
+    let y1 = ((ry1 * h as f64).ceil() as usize).clamp(y0 + 1, h);
+    let step_x = ((x1 - x0) / 8).max(1);
+    let step_y = ((y1 - y0) / 8).max(1);
+    let (mut sr, mut sg, mut sb, mut n) = (0.0, 0.0, 0.0, 0.0);
+    let mut y = y0;
+    while y < y1 {
+        let mut x = x0;
+        while x < x1 {
+            let idx = y * stride + x * ch;
+            if idx + 2 < raw.len() {
+                sr += raw[idx] as f64 / 255.0;
+                sg += raw[idx + 1] as f64 / 255.0;
+                sb += raw[idx + 2] as f64 / 255.0;
+                n += 1.0;
+            }
+            x += step_x;
+        }
+        y += step_y;
+    }
+    if n > 0.0 {
+        (sr / n, sg / n, sb / n)
+    } else {
+        (0.5, 0.5, 0.6)
+    }
+}
+
+fn build_media_inner_lights(
+    art: Option<&Pixbuf>,
+    card_w: f64,
+    card_h: f64,
+    accent: (f64, f64, f64),
+) -> Vec<rivet_ui::liquid_glass::InnerLight> {
+    let (c_tl, c_bl, c_rt) = if let Some(pb) = art {
+        (
+            sample_pixbuf_region_rgb(pb, 0.0, 0.0, 0.55, 0.55),
+            sample_pixbuf_region_rgb(pb, 0.0, 0.45, 0.55, 1.0),
+            sample_pixbuf_region_rgb(pb, 0.45, 0.15, 1.0, 0.85),
+        )
+    } else {
+        (accent, accent, accent)
+    };
+    vec![
+        rivet_ui::liquid_glass::InnerLight {
+            x: 26.0,
+            y: 22.0,
+            radius: 26.0,
+            r: c_tl.0,
+            g: c_tl.1,
+            b: c_tl.2,
+            intensity: 1.05,
+        },
+        rivet_ui::liquid_glass::InnerLight {
+            x: 26.0,
+            y: 50.0,
+            radius: 26.0,
+            r: c_bl.0,
+            g: c_bl.1,
+            b: c_bl.2,
+            intensity: 1.05,
+        },
+        rivet_ui::liquid_glass::InnerLight {
+            x: 52.0,
+            y: 36.0,
+            radius: 28.0,
+            r: c_rt.0,
+            g: c_rt.1,
+            b: c_rt.2,
+            intensity: 0.90,
+        },
+        rivet_ui::liquid_glass::InnerLight {
+            x: card_w - 46.0,
+            y: card_h * 0.5,
+            radius: 22.0,
+            r: accent.0,
+            g: accent.1,
+            b: accent.2,
+            intensity: 0.48,
+        },
+    ]
+}
+
 #[allow(clippy::too_many_arguments)]
-fn draw_lock_pill(
+fn draw_lock_pill_with_lights(
     cr: &cairo::Context,
     x: f64,
     y: f64,
@@ -2080,6 +2282,7 @@ fn draw_lock_pill(
     cached_bg_pixels: Option<&BgPixels>,
     alpha: f64,
     is_error: bool,
+    inner_lights: &[rivet_ui::liquid_glass::InnerLight],
 ) {
     match cfg.style {
         LockScreenStyle::LiquidGlass => draw_liquid_glass_pill(
@@ -2095,6 +2298,7 @@ fn draw_lock_pill(
             cfg.glass_refraction,
             cfg.glass_rim_opacity,
             cfg.glass_thickness,
+            inner_lights,
         ),
         LockScreenStyle::Plain => {
             draw_plain_pill(cr, x, y, w, h, r, cfg.plain_card_opacity, alpha, is_error)
@@ -2102,9 +2306,7 @@ fn draw_lock_pill(
     }
 }
 
-/// Renders borderless Snell's Law hollow liquid glass using the shared `rivet-ui` optical engine:
-/// slight continuous body displacement, curved front-border refraction scaled by `glass_thickness`,
-/// Cauchy RGB dispersion, and Schlick Fresnel grazing reflection (zero painted white borders).
+/// Renders borderless Snell's Law hollow liquid glass with inner-light TIR border illumination.
 #[allow(clippy::too_many_arguments)]
 fn draw_liquid_glass_pill(
     cr: &cairo::Context,
@@ -2119,6 +2321,7 @@ fn draw_liquid_glass_pill(
     glass_refraction: f64,
     glass_rim_opacity: f64,
     glass_thickness: f64,
+    inner_lights: &[rivet_ui::liquid_glass::InnerLight],
 ) {
     let params = rivet_ui::liquid_glass::HollowGlassParams {
         thickness_px: glass_thickness.clamp(6.0, 32.0),
@@ -2126,8 +2329,9 @@ fn draw_liquid_glass_pill(
         lift_px: 14.0,
         refraction_scale: glass_refraction.clamp(0.25, 1.75),
         fresnel_scale: glass_rim_opacity.clamp(0.0, 1.5),
+        inner_light_strength: glass_rim_opacity.clamp(0.0, 1.5),
     };
-    rivet_ui::liquid_glass::draw_hollow_liquid_glass_pill(
+    rivet_ui::liquid_glass::draw_hollow_liquid_glass_pill_with_lights(
         cr,
         x,
         y,
@@ -2138,6 +2342,7 @@ fn draw_liquid_glass_pill(
         alpha,
         is_error,
         &params,
+        inner_lights,
     );
 }
 

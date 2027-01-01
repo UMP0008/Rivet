@@ -38,9 +38,25 @@ vec2 sdRoundedBoxNormal(vec2 p, vec2 b, float r) {
     return g * s;
 }
 
-float throwAt(float ed, float bw, float mThrow) {
-    float ts = clamp(1.0 - max(ed, 0.0) / bw, 0.0, 1.0);
-    return (ts * ts * (0.22 + 0.78 * pow(ts, 1.8))) * mThrow;
+float snellDisplacement(float sinT1, float ior, float pathLen) {
+    float s1 = clamp(sinT1, 0.0, 0.996);
+    float c1 = sqrt(max(1.0 - s1 * s1, 1e-6));
+    float s2 = clamp(s1 / max(ior, 1.01), 0.0, 0.999);
+    float c2 = sqrt(max(1.0 - s2 * s2, 1e-6));
+    float sinD = max(s1 * c2 - c1 * s2, 0.0);
+    float cosD = max(c1 * c2 + s1 * s2, 1e-6);
+    return pathLen * (sinD / cosD);
+}
+
+float schlickFresnel(float cosT1, float ior) {
+    float r0 = (ior - 1.0) / (ior + 1.0);
+    r0 *= r0;
+    return r0 + (1.0 - r0) * pow(1.0 - clamp(cosT1, 0.0, 1.0), 5.0);
+}
+
+float computeTir(float sinT1, float ior) {
+    float sinC = clamp(1.0 / max(ior, 1.05), 0.2, 0.95);
+    return smoothstep(sinC * 0.58, min(sinC * 1.38, 0.96), sinT1);
 }
 
 void main() {
@@ -48,108 +64,103 @@ void main() {
     vec2 localPx = qt_TexCoord0 * totalSize - vec2(shadowPad);
     vec2 halfSize = boxSize * 0.5;
     vec2 p = localPx - halfSize;
-    float r = min(radius, min(halfSize.x, halfSize.y));
+    float minHalf = max(min(halfSize.x, halfSize.y), 1.0);
+    float r = min(radius, minHalf);
 
-    // Floating-just-over-surface 2-layer 3D glass shadow + subtle translucent bottom caustic pool
-    float dAmb = sdRoundedBox(p - vec2(3.5, 10.0), halfSize, r);
-    float dNear = sdRoundedBox(p - vec2(1.5, 4.0), halfSize, r);
-    float shAmb = smoothstep(22.0, -6.0, dAmb) * 0.19;
-    float shNear = smoothstep(7.5, -2.5, dNear) * 0.11;
-    float sh = clamp(shAmb + shNear, 0.0, 0.28);
+    // Subtle floating ambient shadow outside the drop contour (zero painted border)
+    float dSh = sdRoundedBox(p - vec2(0.5, 3.5), halfSize, r);
+    float sh = dSh >= 0.0 && dSh < 10.0 ? pow(1.0 - dSh / 10.0, 2.0) * 0.24 : 0.0;
 
-    float dCaustic = sdRoundedBox(p - vec2(1.0, 5.5), halfSize, r);
-    float causticZone = smoothstep(10.0, 0.5, abs(dCaustic + 1.5))
-                      * smoothstep(-2.0, 8.0, p.y - halfSize.y + 6.0);
-    float causticLift = causticZone * 0.085;
-
-    // Premultiplied caustic OVER shadow
-    float bgA = causticLift + sh * (1.0 - causticLift);
-    vec3 bgRGB = vec3(causticLift);
-
-    // True 4x RGSS supersampling for silky capsule coverage & soft Fresnel rim (zero stair-stepping)
+    // 4x RGSS supersampled coverage
     float d = sdRoundedBox(p, halfSize, r);
     float mask = 0.0;
-    float rimBandAA = 0.0;
-    vec2 rgss0 = vec2(-0.125, -0.375);
-    vec2 rgss1 = vec2( 0.375, -0.125);
-    vec2 rgss2 = vec2(-0.375,  0.125);
-    vec2 rgss3 = vec2( 0.125,  0.375);
-
-    float d0 = sdRoundedBox(p + rgss0, halfSize, r);
-    float d1 = sdRoundedBox(p + rgss1, halfSize, r);
-    float d2 = sdRoundedBox(p + rgss2, halfSize, r);
-    float d3 = sdRoundedBox(p + rgss3, halfSize, r);
-
-    mask += 0.25 * smoothstep(0.65, -0.65, d0);
-    mask += 0.25 * smoothstep(0.65, -0.65, d1);
-    mask += 0.25 * smoothstep(0.65, -0.65, d2);
-    mask += 0.25 * smoothstep(0.65, -0.65, d3);
+    mask += 0.25 * smoothstep(0.65, -0.65, sdRoundedBox(p + vec2(-0.125, -0.375), halfSize, r));
+    mask += 0.25 * smoothstep(0.65, -0.65, sdRoundedBox(p + vec2( 0.375, -0.125), halfSize, r));
+    mask += 0.25 * smoothstep(0.65, -0.65, sdRoundedBox(p + vec2(-0.375,  0.125), halfSize, r));
+    mask += 0.25 * smoothstep(0.65, -0.65, sdRoundedBox(p + vec2( 0.125,  0.375), halfSize, r));
 
     if (mask <= 0.001) {
-        fragColor = vec4(bgRGB * qt_Opacity, bgA * qt_Opacity);
+        fragColor = vec4(0.0, 0.0, 0.0, sh * qt_Opacity);
         return;
     }
 
-    rimBandAA += 0.25 * smoothstep(-0.2, 1.0, -d0) * smoothstep(2.9, 1.0, -d0);
-    rimBandAA += 0.25 * smoothstep(-0.2, 1.0, -d1) * smoothstep(2.9, 1.0, -d1);
-    rimBandAA += 0.25 * smoothstep(-0.2, 1.0, -d2) * smoothstep(2.9, 1.0, -d2);
-    rimBandAA += 0.25 * smoothstep(-0.2, 1.0, -d3) * smoothstep(2.9, 1.0, -d3);
-
     float edgeDist = max(-d, 0.0);
     vec2 n = sdRoundedBoxNormal(p, halfSize, r);
+    float bw = clamp(max(bevelWidth, 6.0), 3.0, minHalf * 0.78);
+    float iorBase = 1.50;
+    float iorR = iorBase - 0.018;
+    float iorB = iorBase + 0.024;
+    float liftPx = 14.0;
 
-    float bw = max(bevelWidth, 1.0);
-    float t = clamp(1.0 - edgeDist / bw, 0.0, 1.0);
+    // Slight gentle hollow-body dome displacement
+    vec2 bp = p / max(halfSize, vec2(1.0));
+    float bLen = min(length(bp), 1.0);
+    float sinBody = bLen * 0.145;
+    float bodyPath = bw * 0.42 + liftPx * 0.25;
+    vec2 bDir = bLen > 1e-5 ? bp / bLen : vec2(0.0);
+
+    // Curved front border Snell's Law refraction scaled by bevelWidth (thickness)
+    float u = clamp(1.0 - edgeDist / bw, 0.0, 1.0);
+    float uSm = u * u * (3.0 - 2.0 * u);
+    float sinRim = pow(uSm, 0.75) * 0.965;
+    float zU = bw * sqrt(max(1.0 - pow(u * 0.965, 2.0), 0.0));
+    float rimPath = zU + liftPx;
+
+    vec2 offR = bDir * snellDisplacement(sinBody, iorR, bodyPath) * (1.0 - u) + n * snellDisplacement(sinRim, iorR, rimPath);
+    vec2 offG = bDir * snellDisplacement(sinBody, iorBase, bodyPath) * (1.0 - u) + n * snellDisplacement(sinRim, iorBase, rimPath);
+    vec2 offB = bDir * snellDisplacement(sinBody, iorB, bodyPath) * (1.0 - u) + n * snellDisplacement(sinRim, iorB, rimPath);
 
     vec2 srcSize = boxSize + vec2(sourcePad * 2.0);
     vec2 basePx = localPx + vec2(sourcePad);
-
-    // 3-tap radial supersampled narrow-bevel high-throw refraction
     vec3 col;
-    if (t > 0.001) {
-        col = vec3(0.0);
-        float offs[3] = float[3](-0.36, 0.0, 0.36);
-        float wts[3] = float[3](0.25, 0.50, 0.25);
-        for (int i = 0; i < 3; ++i) {
-            float rm = throwAt(edgeDist + offs[i], bw, maxThrow);
-            vec2 uvR = clamp((basePx - n * rm * 0.975) / srcSize, vec2(0.001), vec2(0.999));
-            vec2 uvG = clamp((basePx - n * rm * 1.000) / srcSize, vec2(0.001), vec2(0.999));
-            vec2 uvB = clamp((basePx - n * rm * 1.025) / srcSize, vec2(0.001), vec2(0.999));
-            col.r += wts[i] * texture(source, uvR).r;
-            col.g += wts[i] * texture(source, uvG).g;
-            col.b += wts[i] * texture(source, uvB).b;
-        }
-    } else {
-        vec2 uv0 = clamp(basePx / srcSize, vec2(0.001), vec2(0.999));
-        col = texture(source, uv0).rgb;
-    }
+    col.r = texture(source, clamp((basePx - offR) / srcSize, vec2(0.001), vec2(0.999))).r;
+    col.g = texture(source, clamp((basePx - offG) / srcSize, vec2(0.001), vec2(0.999))).g;
+    col.b = texture(source, clamp((basePx - offB) / srcSize, vec2(0.001), vec2(0.999))).b;
 
-    vec2 lightDir1 = normalize(vec2(-0.64, -0.77));
-    vec2 lightDir2 = normalize(vec2(0.60, 0.80));
+    vec2 lightDir1 = normalize(vec2(-0.58, -0.81));
+    vec2 lightDir2 = normalize(vec2(0.55, 0.83));
     float ndl1 = max(dot(n, lightDir1), 0.0);
     float ndl2 = max(dot(n, lightDir2), 0.0);
 
-    // 1) Rich 3D internal glass volume depth on bottom-right dome
-    float vt = clamp(1.0 - edgeDist / max(volWidth, 1.0), 0.0, 1.0);
-    float vSlope = vt * vt * (3.0 - 2.0 * vt);
-    float innerBand = smoothstep(0.9, 3.2, edgeDist);
-    float innerShade = 1.0 - (0.025 + 0.16 * pow(ndl2, 1.25)) * vSlope * innerBand;
-    col *= innerShade;
+    // Subtle 3D internal volume depth along curved shell
+    float uVol = clamp(1.0 - edgeDist / (bw * 1.15), 0.0, 1.0);
+    col *= 1.0 - (0.03 + 0.10 * pow(ndl2, 1.2)) * uVol * uVol;
 
-    // 2) Silky, soft translucent Apple glass rim (zero harsh white wire, zero dark muddy rim)
-    if (isError > 0.5) {
-        col = mix(col, vec3(1.0, 0.36, 0.32), rimBandAA * 0.68);
-    } else {
-        float anisoRim = rimBandAA * (0.48 * pow(ndl1, 1.65) + 0.36 * pow(ndl2, 1.95));
-        float cornerKiss = pow(ndl1, 5.0) * pow(t, 2.2) * 0.14;
-        float domeCatch = pow(ndl1, 2.6) * smoothstep(7.5, 1.2, edgeDist) * smoothstep(0.0, 1.4, edgeDist) * 0.13;
-        float specMix = min(0.56, anisoRim + cornerKiss + domeCatch);
-        col = mix(col, vec3(1.0), specMix);
+    // Inner-light TIR border illumination sampled radially inward into the hollow cavity
+    vec3 innerCol = vec3(0.0);
+    float tir = computeTir(sinRim, iorBase) * smoothstep(0.0, 0.22, u);
+    if (tir > 0.001) {
+        float depths[3] = float[3](0.55, 1.15, 1.90);
+        float wts[3] = float[3](0.50, 0.32, 0.18);
+        for (int i = 0; i < 3; ++i) {
+            vec2 sUV = clamp((basePx - n * (bw * depths[i])) / srcSize, vec2(0.001), vec2(0.999));
+            vec3 s = texture(source, sUV).rgb;
+            float lum = dot(s, vec3(0.2126, 0.7152, 0.0722));
+            float sat = max(s.r, max(s.g, s.b)) - min(s.r, min(s.g, s.b));
+            float energy = smoothstep(0.14, 0.85, lum + sat * 0.65);
+            innerCol += s * (wts[i] * energy * 0.92);
+        }
+        if (isError > 0.5) {
+            innerCol += vec3(1.0, 0.28, 0.24) * 0.85;
+        }
+        vec3 pipe = clamp(innerCol * tir * 0.72, vec3(0.0), vec3(0.85));
+        col = vec3(1.0) - (vec3(1.0) - col) * (vec3(1.0) - pipe);
     }
 
-    col = clamp(col, 0.0, 1.0);
-    // Exact premultiplied Porter-Duff: glass OVER (caustic OVER shadow)
-    vec3 finalRGB = (col * mask + bgRGB * (1.0 - mask)) * qt_Opacity;
-    float finalA = (mask + bgA * (1.0 - mask)) * qt_Opacity;
+    // Physical Schlick Fresnel grazing sheen tinted by local inner light (zero white border)
+    float sinEff = sinBody * (1.0 - u) + sinRim * u;
+    float cosT1 = sqrt(max(1.0 - sinEff * sinEff, 0.0));
+    float fresnel = schlickFresnel(cosT1, iorBase);
+    float dirLight = 0.28 + 0.72 * pow(ndl1, 1.8) + 0.32 * pow(ndl2, 2.2);
+    float rimZone = smoothstep(0.35, 1.0, uVol);
+    float fMix = isError > 0.5 ? min(0.42, rimZone * 0.42) : min(0.34, fresnel * rimZone * dirLight * 0.20);
+    float inMax = max(innerCol.r, max(innerCol.g, innerCol.b));
+    vec3 tint = (isError > 0.5)
+        ? vec3(1.0, 0.36, 0.32)
+        : (inMax > 0.02 ? mix(vec3(1.0), clamp(innerCol / inMax, 0.0, 1.0), clamp(inMax * 1.4, 0.0, 0.88)) : vec3(1.0));
+    col = clamp(mix(col, tint, fMix), 0.0, 1.0);
+
+    vec3 finalRGB = col * mask * qt_Opacity;
+    float finalA = (mask + sh * (1.0 - mask)) * qt_Opacity;
     fragColor = vec4(finalRGB, finalA);
 }

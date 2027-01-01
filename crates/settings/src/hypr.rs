@@ -400,7 +400,7 @@ pub fn apply_liquid_glass_compositor(
     // Keep `new_optimizations = false` so popups refract parent window content cleanly,
     // and `popups_ignorealpha = 0.10` strictly below `Clear` menu alpha (`0.14`).
     let lua_expr = format!(
-        "hl.config({{ decoration = {{ blur = {{ variant = 8, size = {blur_size}, passes = {blur_passes}, ignore_opacity = true, new_optimizations = false, contrast = 1.02, brightness = 1.01, vibrancy = 0.15, vibrancy_darkness = 0.0, popups = true, popups_ignorealpha = 0.10, acrylic = {{ refraction = {refraction:.1}, bulb = {bulb:.1}, clarity = {clarity:.2}, aberration = {aberration:.3}, tint = \"{tint}\" }} }} }} }})"
+        "hl.config({{ decoration = {{ blur = {{ variant = 8, size = {blur_size}, passes = {blur_passes}, ignore_opacity = true, new_optimizations = false, contrast = 1.06, brightness = 1.04, vibrancy = 0.48, vibrancy_darkness = 0.0, popups = true, popups_ignorealpha = 0.10, acrylic = {{ refraction = {refraction:.1}, bulb = {bulb:.1}, clarity = {clarity:.2}, aberration = {aberration:.3}, tint = \"{tint}\" }} }} }} }})"
     );
     let _ = Command::new("/usr/bin/hyprctl")
         .args(["eval", &lua_expr])

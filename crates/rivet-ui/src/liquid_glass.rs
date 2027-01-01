@@ -62,6 +62,24 @@ impl BgPixelBuffer {
     }
 }
 
+/// An inner luminous element sitting inside a hollow liquid glass drop whose color travels
+/// outward via internal reflection (TIR) and lights up the curved glass borders it hits.
+#[derive(Clone, Copy, Debug)]
+pub struct InnerLight {
+    /// Local X coordinate within the pill (`0.0..=w`).
+    pub x: f64,
+    /// Local Y coordinate within the pill (`0.0..=h`).
+    pub y: f64,
+    /// Effective emitter radius in pixels.
+    pub radius: f64,
+    /// Linear-ish RGB color in `0.0..=1.0`.
+    pub r: f64,
+    pub g: f64,
+    pub b: f64,
+    /// Relative light intensity multiplier.
+    pub intensity: f64,
+}
+
 /// Physical parameters for a hollow drop of clear liquid glass.
 #[derive(Clone, Copy, Debug)]
 pub struct HollowGlassParams {
@@ -75,6 +93,8 @@ pub struct HollowGlassParams {
     pub refraction_scale: f64,
     /// Multiplier on physical Schlick Fresnel grazing reflection.
     pub fresnel_scale: f64,
+    /// Multiplier on Total Internal Reflection (TIR) inner-light border illumination.
+    pub inner_light_strength: f64,
 }
 
 impl Default for HollowGlassParams {
@@ -85,8 +105,18 @@ impl Default for HollowGlassParams {
             lift_px: 14.0,
             refraction_scale: 1.0,
             fresnel_scale: 1.0,
+            inner_light_strength: 1.0,
         }
     }
+}
+
+/// Total Internal Reflection (TIR) coupling along the curved meniscus based on critical angle
+/// `sin(theta_c) = 1 / ior`. Returns `0.0` in the hollow flat body and ramps smoothly toward
+/// `1.0` as the curved glass surface approaches grazing incidence.
+#[inline]
+pub fn compute_tir_coupling(sin_t1: f64, ior: f64) -> f64 {
+    let sin_c = (1.0 / ior.max(1.05)).clamp(0.2, 0.95);
+    smoothstep(sin_c * 0.58, (sin_c * 1.38).min(0.96), sin_t1)
 }
 
 /// Exact Snell's Law lateral ray displacement through an interface with refractive index `ior`
@@ -218,6 +248,26 @@ pub fn draw_hollow_liquid_glass_pill(
     is_error: bool,
     params: &HollowGlassParams,
 ) {
+    draw_hollow_liquid_glass_pill_with_lights(cr, x, y, w, h, r, bg, alpha, is_error, params, &[]);
+}
+
+/// Same physical hollow liquid glass renderer with explicit `InnerLight` emitters whose color
+/// pipes outward via Total Internal Reflection (TIR) and illuminates the curved glass borders
+/// they hit from inside, alongside transmitted backdrop light sampled radially inward.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_hollow_liquid_glass_pill_with_lights(
+    cr: &cairo::Context,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    r: f64,
+    bg: Option<&BgPixelBuffer>,
+    alpha: f64,
+    is_error: bool,
+    params: &HollowGlassParams,
+    inner_lights: &[InnerLight],
+) {
     if w <= 2.0 || h <= 2.0 || alpha <= 0.005 {
         return;
     }
@@ -240,6 +290,7 @@ pub fn draw_hollow_liquid_glass_pill(
         let ior_g = ior_base;
         let ior_b = ior_base + 0.024;
         let fresnel_scale = params.fresnel_scale.clamp(0.0, 2.0);
+        let inner_strength = params.inner_light_strength.clamp(0.0, 2.5);
 
         let l1_len = (0.58_f64 * 0.58 + 0.81 * 0.81).sqrt();
         let l1x = -0.58 / l1_len;
@@ -345,31 +396,101 @@ pub fn draw_hollow_liquid_glass_pill(
                     };
 
                     // Subtle 3D internal volume darkening strictly along the curved border shell.
-                    let u = if edge_dist < border_w * 1.15 {
+                    let u_vol = if edge_dist < border_w * 1.15 {
                         (1.0 - edge_dist / (border_w * 1.15)).clamp(0.0, 1.0)
                     } else {
                         0.0
                     };
                     let ndl1 = (nx * l1x + ny * l1y).max(0.0);
                     let ndl2 = (nx * l2x + ny * l2y).max(0.0);
-                    let vol_shade = 1.0 - (0.03 + 0.10 * ndl2.powf(1.2)) * u * u;
+                    let vol_shade = 1.0 - (0.03 + 0.10 * ndl2.powf(1.2)) * u_vol * u_vol;
                     cr_v *= vol_shade;
                     cg_v *= vol_shade;
                     cb_v *= vol_shade;
 
-                    // Pure physical Schlick Fresnel grazing highlight only where the edge curves steep
-                    // (`u > 0.35`), smoothly fading to zero in the hollow center (no white stroke).
-                    let rim_zone = smoothstep(0.35, 1.0, u);
+                    // Inner-light border illumination (Total Internal Reflection / light piping):
+                    // light from inside the hollow cavity travels outward and lights up the curved
+                    // glass border it strikes with its own local color and brightness.
+                    let mut inner_r = 0.0;
+                    let mut inner_g = 0.0;
+                    let mut inner_b = 0.0;
+                    if edge_dist < border_w * 1.25 && inner_strength > 0.001 {
+                        let u_rim = (1.0 - edge_dist / border_w).clamp(0.0, 1.0);
+                        let u_sm = u_rim * u_rim * (3.0 - 2.0 * u_rim);
+                        let sin_rim = u_sm.powf(0.75) * 0.965;
+                        let tir_factor = compute_tir_coupling(sin_rim, ior_base)
+                            * smoothstep(0.0, 0.22, u_rim)
+                            * inner_strength;
+
+                        if tir_factor > 0.001 {
+                            // 1) Transmitted backdrop light traced radially inward along -normal.
+                            if let Some(buf) = bg {
+                                for &(depth_mul, wt) in &[(0.55, 0.50), (1.15, 0.32), (1.90, 0.18)]
+                                {
+                                    let dist_in = border_w * depth_mul;
+                                    let (sr, sg, sb) =
+                                        buf.sample_bilinear(wx - nx * dist_in, wy - ny * dist_in);
+                                    let lum = 0.2126 * sr + 0.7152 * sg + 0.0722 * sb;
+                                    let sat = sr.max(sg).max(sb) - sr.min(sg).min(sb);
+                                    let energy = smoothstep(0.14, 0.85, lum + sat * 0.65);
+                                    let boost = wt * energy * 0.92;
+                                    inner_r += sr * boost;
+                                    inner_g += sg * boost;
+                                    inner_b += sb * boost;
+                                }
+                            }
+
+                            // 2) Analytic inner UI light emitters hitting the curved wall from inside.
+                            for l in inner_lights {
+                                let vx = fx - l.x;
+                                let vy = fy - l.y;
+                                let dist = (vx * vx + vy * vy).sqrt().max(1e-4);
+                                let hit = ((vx / dist) * nx + (vy / dist) * ny).max(0.0);
+                                let falloff = l.radius.max(4.0) + border_w * 1.8;
+                                let att = l.intensity / (1.0 + (dist / falloff).powi(2));
+                                let w_dir = att * (0.25 + 0.75 * hit.powf(1.2));
+                                inner_r += l.r * w_dir;
+                                inner_g += l.g * w_dir;
+                                inner_b += l.b * w_dir;
+                            }
+
+                            // Screen-blend piped inner light onto the curved border (keep interior clear).
+                            let pipe_r = (inner_r * tir_factor * 0.72).clamp(0.0, 0.85);
+                            let pipe_g = (inner_g * tir_factor * 0.72).clamp(0.0, 0.85);
+                            let pipe_b = (inner_b * tir_factor * 0.72).clamp(0.0, 0.85);
+                            cr_v = 1.0 - (1.0 - cr_v) * (1.0 - pipe_r);
+                            cg_v = 1.0 - (1.0 - cg_v) * (1.0 - pipe_g);
+                            cb_v = 1.0 - (1.0 - cb_v) * (1.0 - pipe_b);
+                        }
+                    }
+
+                    // Pure physical Schlick Fresnel grazing highlight tinted by the local inner light
+                    // color (never a painted white wireframe border).
+                    let rim_zone = smoothstep(0.35, 1.0, u_vol);
                     let fresnel = schlick_fresnel(cos_t1, ior_base);
                     let dir_light = 0.28 + 0.72 * ndl1.powf(1.8) + 0.32 * ndl2.powf(2.2);
                     let f_mix = if is_error {
                         (rim_zone * 0.42).min(0.42)
                     } else {
-                        (fresnel * rim_zone * dir_light * 0.22 * fresnel_scale).min(0.38)
+                        (fresnel * rim_zone * dir_light * 0.20 * fresnel_scale).min(0.34)
                     };
-                    cr_v = (cr_v + (tint_r - cr_v) * f_mix).clamp(0.0, 1.0);
-                    cg_v = (cg_v + (tint_g - cg_v) * f_mix).clamp(0.0, 1.0);
-                    cb_v = (cb_v + (tint_b - cb_v) * f_mix).clamp(0.0, 1.0);
+                    let inner_max = inner_r.max(inner_g).max(inner_b);
+                    let (fr_r, fr_g, fr_b) = if is_error || inner_max <= 0.02 {
+                        (tint_r, tint_g, tint_b)
+                    } else {
+                        let w_in = (inner_max * 1.4).clamp(0.0, 0.88);
+                        let nr = (inner_r / inner_max).clamp(0.0, 1.0);
+                        let ng = (inner_g / inner_max).clamp(0.0, 1.0);
+                        let nb = (inner_b / inner_max).clamp(0.0, 1.0);
+                        (
+                            tint_r + (nr - tint_r) * w_in,
+                            tint_g + (ng - tint_g) * w_in,
+                            tint_b + (nb - tint_b) * w_in,
+                        )
+                    };
+                    cr_v = (cr_v + (fr_r - cr_v) * f_mix).clamp(0.0, 1.0);
+                    cg_v = (cg_v + (fr_g - cg_v) * f_mix).clamp(0.0, 1.0);
+                    cb_v = (cb_v + (fr_b - cb_v) * f_mix).clamp(0.0, 1.0);
 
                     let out_a = (mask * alpha).clamp(0.0, 1.0);
                     data[idx] = (cb_v * out_a * 255.0 + 0.5) as u8;
@@ -444,6 +565,51 @@ mod tests {
         assert!(
             dx_b > dx_r,
             "higher blue IOR ({dx_b}) must bend more than red ({dx_r})"
+        );
+    }
+
+    #[test]
+    fn tir_coupling_zero_in_body_and_strong_past_critical_angle() {
+        assert_eq!(compute_tir_coupling(0.10, 1.50), 0.0);
+        let strong = compute_tir_coupling(0.92, 1.50);
+        assert!(
+            strong > 0.90,
+            "expected strong TIR past critical angle, got {strong}"
+        );
+    }
+
+    #[test]
+    fn inner_light_hits_nearest_facing_border_stronger_than_far_border() {
+        let mut surf = cairo::ImageSurface::create(cairo::Format::ARgb32, 220, 100).unwrap();
+        let cr = cairo::Context::new(&surf).unwrap();
+        cr.set_source_rgb(0.05, 0.05, 0.07);
+        cr.paint().unwrap();
+        let params = HollowGlassParams {
+            thickness_px: 20.0,
+            inner_light_strength: 1.4,
+            ..HollowGlassParams::default()
+        };
+        let lights = [InnerLight {
+            x: 22.0,
+            y: 32.0,
+            radius: 18.0,
+            r: 1.0,
+            g: 0.25,
+            b: 0.1,
+            intensity: 1.0,
+        }];
+        draw_hollow_liquid_glass_pill_with_lights(
+            &cr, 20.0, 18.0, 180.0, 64.0, 32.0, None, 1.0, false, &params, &lights,
+        );
+        drop(cr);
+        let stride = surf.stride() as usize;
+        let data = surf.data().unwrap();
+        // Sample inside left curved edge (x=23, y=50) vs far right curved edge (x=197, y=50)
+        let left_r = data[50 * stride + 23 * 4 + 2];
+        let right_r = data[50 * stride + 197 * 4 + 2];
+        assert!(
+            left_r > right_r + 25,
+            "left border ({left_r}) should glow warmer than far right border ({right_r})"
         );
     }
 }

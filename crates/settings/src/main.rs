@@ -1033,17 +1033,41 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
             let _ = cr.set_source_surface(&bg_surf, 0.0, 0.0);
             let _ = cr.paint();
             let drop_w = (w as f64 * 0.62).clamp(180.0, 380.0);
-            let drop_h = (h as f64 * 0.60).clamp(60.0, 80.0);
+            let drop_h = (h as f64 * 0.62).clamp(62.0, 82.0);
             let drop_x = (w as f64 - drop_w) * 0.5;
             let drop_y = (h as f64 - drop_h) * 0.5;
+            let (ar, ag, ab) = parse_hex_rgb(&preview_accent, (0.58, 0.48, 0.90));
+            // Two distinct colored inner lights (active accent left, warm amber right) show
+            // local TIR light piping illuminating only the nearest curved glass borders.
+            let inner_lights = [
+                rivet_ui::liquid_glass::InnerLight {
+                    x: drop_w * 0.22,
+                    y: drop_h * 0.50,
+                    radius: 26.0,
+                    r: ar,
+                    g: ag,
+                    b: ab,
+                    intensity: 1.20,
+                },
+                rivet_ui::liquid_glass::InnerLight {
+                    x: drop_w * 0.78,
+                    y: drop_h * 0.50,
+                    radius: 26.0,
+                    r: 0.96,
+                    g: 0.58,
+                    b: 0.26,
+                    intensity: 1.15,
+                },
+            ];
             let params = rivet_ui::liquid_glass::HollowGlassParams {
                 thickness_px: thick.clamp(6.0, 44.0),
                 ior: 1.50,
                 lift_px: 14.0,
                 refraction_scale: refr.clamp(0.0, 1.6),
                 fresnel_scale: spec.clamp(0.2, 1.6),
+                inner_light_strength: 1.25,
             };
-            rivet_ui::liquid_glass::draw_hollow_liquid_glass_pill(
+            rivet_ui::liquid_glass::draw_hollow_liquid_glass_pill_with_lights(
                 cr,
                 drop_x,
                 drop_y,
@@ -1054,7 +1078,27 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
                 1.0,
                 false,
                 &params,
+                &inner_lights,
             );
+            // Draw compact luminous dots inside the hollow cavity so users see the exact sources.
+            cr.set_source_rgba(ar, ag, ab, 0.92);
+            cr.arc(
+                drop_x + drop_w * 0.22,
+                drop_y + drop_h * 0.50,
+                6.0,
+                0.0,
+                std::f64::consts::TAU,
+            );
+            let _ = cr.fill();
+            cr.set_source_rgba(0.96, 0.58, 0.26, 0.92);
+            cr.arc(
+                drop_x + drop_w * 0.78,
+                drop_y + drop_h * 0.50,
+                6.0,
+                0.0,
+                std::f64::consts::TAU,
+            );
+            let _ = cr.fill();
         }
     });
     targets_box.append(&snell_preview);
