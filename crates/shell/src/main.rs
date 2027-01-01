@@ -643,9 +643,6 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 shell
                     .overview
                     .set_wallpaper(Some(std::path::PathBuf::from(&path)));
-                shell
-                    .system_controls
-                    .set_wallpaper(Some(std::path::PathBuf::from(&path)));
 
                 let mut saved = ThemeState::load();
                 saved.active_wallpaper = Some(path.clone());
@@ -1698,7 +1695,6 @@ fn main() -> glib::ExitCode {
             desktop_menu.set_wallpaper(Some(std::path::PathBuf::from(saved_wall)));
             dock.set_wallpaper(Some(std::path::PathBuf::from(saved_wall)));
             overview.set_wallpaper(Some(std::path::PathBuf::from(saved_wall)));
-            system_controls.set_wallpaper(Some(std::path::PathBuf::from(saved_wall)));
             rivet_services::wallpaper::restore_wallpaper_on_startup(std::path::Path::new(
                 saved_wall,
             ));
@@ -1751,8 +1747,7 @@ fn main() -> glib::ExitCode {
                 lock_for_accent.set_wallpaper(wall_pb.clone());
                 dm_for_accent.set_wallpaper(wall_pb.clone());
                 dock_for_accent.set_wallpaper(wall_pb.clone());
-                overview_for_accent.set_wallpaper(wall_pb.clone());
-                controls_for_accent.set_wallpaper(wall_pb);
+                overview_for_accent.set_wallpaper(wall_pb);
                 touch_for_accent.set_accent_rgb(accent_rgb);
                 let mut saved = ThemeState::load();
                 saved.active_wallpaper = wall_path;
