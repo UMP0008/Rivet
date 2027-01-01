@@ -596,15 +596,57 @@ pub fn render_gtk4_css(pal: &RivetPalette) -> String {
              box-shadow: none;\n\
              color: #ffffff;\n\
          }}\n\
-         scrollbar slider {{\n\
-             background-color: rgba(255, 255, 255, 0.22);\n\
-             background-image: linear-gradient(90deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.04) 55%, rgba(0, 0, 0, 0.14) 100%);\n\
-             border-radius: 999px;\n\
+         scrollbar, scrollbar.overlay-indicator, scrollbar.overlay-indicator.hovering, scrollbar.overlay-indicator.dragging, scrollbar > range > trough {{\n\
+             background-color: transparent;\n\
+             background-image: none;\n\
              border: none;\n\
-             box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16);\n\
+             box-shadow: none;\n\
+             padding: 0;\n\
+             margin: 0;\n\
+             min-width: 0;\n\
+             min-height: 0;\n\
          }}\n\
-         scrollbar slider:hover {{\n\
-             background-color: rgba(255, 255, 255, 0.34);\n\
+         scrollbar.vertical > range > trough > slider,\n\
+         scrollbar.overlay-indicator.vertical:not(.dragging):not(.hovering) > range > trough > slider {{\n\
+             background-color: rgba(255, 255, 255, 0.24);\n\
+             background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.30) 0%, rgba(255, 255, 255, 0.04) 100%);\n\
+             border: none;\n\
+             outline: none;\n\
+             box-shadow: none;\n\
+             border-radius: 999px;\n\
+             min-width: 3px;\n\
+             min-height: 24px;\n\
+             margin: 2px 3px;\n\
+             padding: 0;\n\
+         }}\n\
+         scrollbar.vertical.hovering > range > trough > slider,\n\
+         scrollbar.vertical.dragging > range > trough > slider,\n\
+         scrollbar.vertical > range > trough > slider:hover,\n\
+         scrollbar.vertical > range > trough > slider:active {{\n\
+             min-width: 5px;\n\
+             background-color: rgba(255, 255, 255, 0.44);\n\
+             box-shadow: 0 1px 4px rgba(0, 0, 0, 0.34);\n\
+         }}\n\
+         scrollbar.horizontal > range > trough > slider,\n\
+         scrollbar.overlay-indicator.horizontal:not(.dragging):not(.hovering) > range > trough > slider {{\n\
+             background-color: rgba(255, 255, 255, 0.24);\n\
+             background-image: linear-gradient(90deg, rgba(255, 255, 255, 0.30) 0%, rgba(255, 255, 255, 0.04) 100%);\n\
+             border: none;\n\
+             outline: none;\n\
+             box-shadow: none;\n\
+             border-radius: 999px;\n\
+             min-height: 3px;\n\
+             min-width: 24px;\n\
+             margin: 3px 2px;\n\
+             padding: 0;\n\
+         }}\n\
+         scrollbar.horizontal.hovering > range > trough > slider,\n\
+         scrollbar.horizontal.dragging > range > trough > slider,\n\
+         scrollbar.horizontal > range > trough > slider:hover,\n\
+         scrollbar.horizontal > range > trough > slider:active {{\n\
+             min-height: 5px;\n\
+             background-color: rgba(255, 255, 255, 0.44);\n\
+             box-shadow: 0 1px 4px rgba(0, 0, 0, 0.34);\n\
          }}\n",
         accent = pal.accent,
         accent_fg = pal.accent_fg,
@@ -732,9 +774,37 @@ pub fn render_gtk3_css(pal: &RivetPalette) -> String {
              box-shadow: none;\n\
              color: #ffffff;\n\
          }}\n\
-         scrollbar slider {{\n\
-             background-color: rgba(255, 255, 255, 0.22);\n\
+         scrollbar, scrollbar trough {{\n\
+             background-color: transparent;\n\
+             background-image: none;\n\
+             border: none;\n\
+             box-shadow: none;\n\
+         }}\n\
+         scrollbar.vertical slider {{\n\
+             background-color: rgba(255, 255, 255, 0.24);\n\
+             border: none;\n\
+             box-shadow: none;\n\
              border-radius: 999px;\n\
+             min-width: 3px;\n\
+             min-height: 24px;\n\
+             margin: 2px 3px;\n\
+         }}\n\
+         scrollbar.vertical slider:hover {{\n\
+             min-width: 5px;\n\
+             background-color: rgba(255, 255, 255, 0.44);\n\
+         }}\n\
+         scrollbar.horizontal slider {{\n\
+             background-color: rgba(255, 255, 255, 0.24);\n\
+             border: none;\n\
+             box-shadow: none;\n\
+             border-radius: 999px;\n\
+             min-height: 3px;\n\
+             min-width: 24px;\n\
+             margin: 3px 2px;\n\
+         }}\n\
+         scrollbar.horizontal slider:hover {{\n\
+             min-height: 5px;\n\
+             background-color: rgba(255, 255, 255, 0.44);\n\
          }}\n",
         accent = pal.accent,
         accent_fg = pal.accent_fg,
@@ -900,16 +970,35 @@ pub fn render_qt_qss(pal: &RivetPalette) -> String {
          }}\n\
          QScrollBar:vertical {{\n\
              background: transparent;\n\
-             width: 8px;\n\
-             margin: 2px;\n\
+             width: 5px;\n\
+             margin: 2px 1px;\n\
          }}\n\
          QScrollBar::handle:vertical {{\n\
-             background: rgba(255, 255, 255, 56);\n\
-             border-radius: 4px;\n\
+             background: rgba(255, 255, 255, 58);\n\
+             border-radius: 2px;\n\
              min-height: 24px;\n\
+         }}\n\
+         QScrollBar::handle:vertical:hover {{\n\
+             background: rgba(255, 255, 255, 112);\n\
          }}\n\
          QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{\n\
              height: 0px;\n\
+         }}\n\
+         QScrollBar:horizontal {{\n\
+             background: transparent;\n\
+             height: 5px;\n\
+             margin: 1px 2px;\n\
+         }}\n\
+         QScrollBar::handle:horizontal {{\n\
+             background: rgba(255, 255, 255, 58);\n\
+             border-radius: 2px;\n\
+             min-width: 24px;\n\
+         }}\n\
+         QScrollBar::handle:horizontal:hover {{\n\
+             background: rgba(255, 255, 255, 112);\n\
+         }}\n\
+         QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{\n\
+             width: 0px;\n\
          }}\n",
         fg = pal.fg_primary,
         accent = pal.accent,
@@ -1301,6 +1390,7 @@ mod tests {
         assert!(gtk4.contains("backdrop-filter:"));
         assert!(gtk4.contains("min-width: 14px;"));
         assert!(gtk4.contains("min-height: 12px;"));
+        assert!(gtk4.contains("min-width: 3px;"));
         assert!(!gtk4.contains("window.csd"));
         assert!(!gtk4.contains("@media"));
 
@@ -1309,6 +1399,7 @@ mod tests {
         assert!(gtk3.contains("menuitem:hover"));
         assert!(gtk3.contains("min-width: 14px;"));
         assert!(gtk3.contains("min-height: 12px;"));
+        assert!(gtk3.contains("min-width: 3px;"));
         assert!(!gtk3.contains("gridview"));
         assert!(!gtk3.contains("transform:"));
         assert!(!gtk3.contains("backdrop-filter"));
