@@ -213,23 +213,12 @@ impl DesktopWidgetsSurface {
         });
         area.add_controller(motion);
 
-        // Clicks (left: media / edit buttons; right: toggle Edit Mode)
+        // Left-clicks only (media / edit bar buttons); Edit Mode is opened from the desktop menu or Settings.
         let click = GestureClick::new();
-        click.set_button(0);
+        click.set_button(gdk::BUTTON_PRIMARY);
         let rt_c = runtime.clone();
         let area_c = area.clone();
-        click.connect_pressed(move |g, _, x, y| {
-            let button = g.current_button();
-            if button == gdk::BUTTON_SECONDARY {
-                let mut rt = rt_c.borrow_mut();
-                rt.edit_mode = !rt.edit_mode;
-                drop(rt);
-                area_c.queue_draw();
-                return;
-            }
-            if button != gdk::BUTTON_PRIMARY {
-                return;
-            }
+        click.connect_pressed(move |_, _, x, y| {
             let hit = {
                 let rt = rt_c.borrow();
                 rt.hits
