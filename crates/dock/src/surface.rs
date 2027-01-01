@@ -99,6 +99,7 @@ struct DockRuntime {
     last_tick_us: Option<i64>,
     anim_mode: AnimationMode,
     auto_hide: bool,
+    fullscreen_active: bool,
     accent_cache: IconAccentCache,
     desktop_apps: Vec<AppRecord>,
     thumbnails: HashMap<String, cairo::ImageSurface>,
@@ -260,6 +261,7 @@ impl DockSurface {
             last_tick_us: None,
             anim_mode,
             auto_hide,
+            fullscreen_active: false,
             accent_cache,
             desktop_apps,
             thumbnails: HashMap::new(),
@@ -776,29 +778,56 @@ impl DockSurface {
         }
     }
 
+    pub fn set_fullscreen_active(&self, active: bool) {
+        let (changed, auto_hide) = {
+            let mut rt = self.runtime.borrow_mut();
+            let prev = rt.fullscreen_active;
+            rt.fullscreen_active = active;
+            if active {
+                rt.model.open = false;
+                rt.model.hovered_class = None;
+                rt.model.picker_open = false;
+            } else if !rt.auto_hide {
+                rt.model.open = true;
+            }
+            (prev != active, rt.auto_hide)
+        };
+        if changed {
+            set_layer_exclusive_zone(&self.window, if auto_hide || active { -1 } else { 74 });
+            self.wake();
+        }
+    }
+
     pub fn reload_config(&self, cfg: &RivetConfig) {
-        {
+        let fs = {
             let mut rt = self.runtime.borrow_mut();
             rt.anim_mode = cfg.animation_mode;
             rt.auto_hide = cfg.dock.auto_hide;
-            if !rt.auto_hide {
+            if !rt.auto_hide && !rt.fullscreen_active {
                 rt.model.open = true;
             } else if !rt.model.hovered_surface {
                 rt.model.open = false;
                 rt.model.hovered_class = None;
                 rt.model.picker_open = false;
             }
-        }
-        set_layer_exclusive_zone(&self.window, if cfg.dock.auto_hide { -1 } else { 74 });
+            rt.fullscreen_active
+        };
+        set_layer_exclusive_zone(&self.window, if cfg.dock.auto_hide || fs { -1 } else { 74 });
         self.wake();
     }
 
     fn wake(&self) {
+        let (should_show, auto_hide, fs) = {
+            let rt = self.runtime.borrow();
+            (rt.model.open, rt.auto_hide, rt.fullscreen_active)
+        };
         if !self.window.is_visible() {
+            if !should_show {
+                return;
+            }
             self.window.present();
         }
-        let auto_hide = self.runtime.borrow().auto_hide;
-        set_layer_exclusive_zone(&self.window, if auto_hide { -1 } else { 74 });
+        set_layer_exclusive_zone(&self.window, if auto_hide || fs { -1 } else { 74 });
         self.area.queue_draw();
         self.ensure_ticking();
     }

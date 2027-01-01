@@ -970,7 +970,10 @@ fn start_background_services(
                 let clients_for_overview = initial_clients.clone();
                 glib::MainContext::default().invoke(move || {
                     with_island(|island| island.set_fullscreen_active(initial_fs));
-                    with_dock(|dock| dock.update_windows(initial_clients, Some(initial_active_ws)));
+                    with_dock(|dock| {
+                        dock.set_fullscreen_active(initial_fs);
+                        dock.update_windows(initial_clients, Some(initial_active_ws));
+                    });
                     with_overview(|ov| {
                         ov.update_state(initial_active_ws, initial_ws, clients_for_overview);
                     });
@@ -1116,7 +1119,10 @@ fn start_background_services(
                                 let clients_ov = clients.clone();
                                 glib::MainContext::default().invoke(move || {
                                     with_island(|island| island.set_fullscreen_active(has_fs));
-                                    with_dock(|dock| dock.update_windows(clients, Some(active_ws)));
+                                    with_dock(|dock| {
+                                        dock.set_fullscreen_active(has_fs);
+                                        dock.update_windows(clients, Some(active_ws));
+                                    });
                                     with_overview(|ov| {
                                         ov.update_state(active_ws, ws_list, clients_ov);
                                     });
@@ -1147,7 +1153,10 @@ fn start_background_services(
                                 let clients_ov = clients.clone();
                                 glib::MainContext::default().invoke(move || {
                                     with_island(|island| island.set_fullscreen_active(has_fs));
-                                    with_dock(|dock| dock.update_windows(clients, queried_ws));
+                                    with_dock(|dock| {
+                                        dock.set_fullscreen_active(has_fs);
+                                        dock.update_windows(clients, queried_ws);
+                                    });
                                     if let Some(active_ws) = queried_ws {
                                         with_overview(|ov| {
                                             ov.update_state(active_ws, ws_list, clients_ov);

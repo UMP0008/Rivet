@@ -836,7 +836,7 @@ impl DynamicIslandSurface {
             let win_clk = window.clone();
             glib::timeout_add_seconds_local(15, move || {
                 let mut rt = rt_clk.borrow_mut();
-                if !rt.notch_cfg.auto_hide {
+                if !rt.notch_cfg.auto_hide && !rt.state.fullscreen_active {
                     if !rt.state.peek_open {
                         rt.state.peek_open = true;
                     }
@@ -904,13 +904,20 @@ impl DynamicIslandSurface {
     }
 
     pub fn set_fullscreen_active(&self, active: bool) {
-        let changed = {
+        let (changed, auto_hide) = {
             let mut rt = self.runtime.borrow_mut();
             let prev = rt.state.fullscreen_active;
             rt.state.fullscreen_active = active;
-            prev != active
+            if active {
+                rt.state.peek_open = false;
+                rt.state.peek_expanded = false;
+            } else if !rt.notch_cfg.auto_hide {
+                rt.state.peek_open = true;
+            }
+            (prev != active, rt.notch_cfg.auto_hide)
         };
         if changed {
+            set_layer_exclusive_zone(&self.window, if auto_hide || active { -1 } else { 48 });
             self.wake();
         }
     }
@@ -1388,11 +1395,23 @@ impl DynamicIslandSurface {
     }
 
     fn wake(&self) {
+        let (should_show, auto_hide, fullscreen) = {
+            let rt = self.runtime.borrow();
+            (
+                rt.state.is_active(),
+                rt.notch_cfg.auto_hide,
+                rt.state.fullscreen_active,
+            )
+        };
         if !self.window.is_visible() {
+            if !should_show {
+                // Never map/unmap the overlay when nothing is active (e.g. background MPRIS
+                // updates during fullscreen video) or Wayland fires spurious pointer events.
+                return;
+            }
             self.window.present();
         }
-        let auto_hide = self.runtime.borrow().notch_cfg.auto_hide;
-        set_layer_exclusive_zone(&self.window, if auto_hide { -1 } else { 48 });
+        set_layer_exclusive_zone(&self.window, if auto_hide || fullscreen { -1 } else { 48 });
         self.area.queue_draw();
         self.ensure_ticking();
     }
