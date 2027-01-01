@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <hyprland/src/Compositor.hpp>
 #include <hyprland/src/devices/IPointer.hpp>
 #include <hyprland/src/event/EventBus.hpp>
@@ -17,7 +18,6 @@
 #include <hyprland/src/render/pass/PassElement.hpp>
 #include <hyprland/src/render/pass/TexPassElement.hpp>
 #include <hyprland/src/state/MonitorState.hpp>
-#include <cstdio>
 #include <hyprutils/math/Box.hpp>
 #include <hyprutils/math/Mat3x3.hpp>
 #include <hyprutils/math/Region.hpp>
@@ -41,12 +41,12 @@ struct ClickSpring {
 
     void onPress() {
         target = 1.0f;
-        vel += 2.6f; // crisp tactile squish impulse
+        vel += 2.8f; // crisp tactile squish impulse
     }
 
     void onRelease() {
         target = 0.0f;
-        vel -= 3.2f; // subtle viscous rebound overshoot
+        vel -= 3.4f; // subtle viscous rebound overshoot
     }
 
     bool step(std::chrono::steady_clock::time_point now) {
@@ -74,15 +74,10 @@ struct ClickSpring {
         }
         return true;
     }
-
-    bool isActive() const {
-        return std::fabs(target - pos) >= 0.002f || std::fabs(vel) >= 0.008f;
-    }
 };
 
 inline ClickSpring g_spring;
 
-// Tiny GPU-only resources (one small 160x160 VRAM patch texture + 4-vertex quad)
 struct GlassGLState {
     GLuint program = 0;
     GLuint vao = 0;
@@ -91,9 +86,9 @@ struct GlassGLState {
     int bgTexW = 0;
     int bgTexH = 0;
 
-    GLint locCursorTex = -1;
     GLint locBgTex = -1;
-    GLint locCursorSize = -1;
+    GLint locQuadLogical = -1;
+    GLint locHotspotOffset = -1;
     GLint locCapOrigin = -1;
     GLint locBgTexSize = -1;
     GLint locCapSize = -1;
@@ -124,9 +119,9 @@ precision highp float;
 in vec2 vUv;
 out vec4 fragColor;
 
-uniform sampler2D uCursorTex;
 uniform sampler2D uBgTex;
-uniform vec2 uCursorSize;
+uniform vec2 uQuadLogical;
+uniform vec2 uHotspotOffset;
 uniform vec2 uCapOrigin;
 uniform vec2 uBgTexSize;
 uniform vec2 uCapSize;
@@ -135,11 +130,50 @@ uniform vec2 uAxisY;
 uniform float uSpring;
 uniform float uScale;
 
-float sampleMask(vec2 uv) {
-    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
-        return 0.0;
-    }
-    return texture(uCursorTex, uv).a;
+// Exact 2D triangle SDF (IQ)
+float sdTriangle(vec2 p, vec2 p0, vec2 p1, vec2 p2) {
+    vec2 e0 = p1 - p0, e1 = p2 - p1, e2 = p0 - p2;
+    vec2 v0 = p - p0,  v1 = p - p1,  v2 = p - p2;
+    vec2 pq0 = v0 - e0 * clamp(dot(v0, e0) / dot(e0, e0), 0.0, 1.0);
+    vec2 pq1 = v1 - e1 * clamp(dot(v1, e1) / dot(e1, e1), 0.0, 1.0);
+    vec2 pq2 = v2 - e2 * clamp(dot(v2, e2) / dot(e2, e2), 0.0, 1.0);
+    float s = sign(e0.x * e2.y - e0.y * e2.x);
+    vec2 d = min(min(
+        vec2(dot(pq0, pq0), s * (v0.x * e0.y - v0.y * e0.x)),
+        vec2(dot(pq1, pq1), s * (v1.x * e1.y - v1.y * e1.x))),
+        vec2(dot(pq2, pq2), s * (v2.x * e2.y - v2.y * e2.x)));
+    return -sqrt(d.x) * sign(d.y);
+}
+
+// Exact 2D capsule / segment SDF
+float sdSegment(vec2 p, vec2 a, vec2 b) {
+    vec2 pa = p - a, ba = b - a;
+    float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+    return length(pa - ba * h);
+}
+
+float smin(float a, float b, float k) {
+    float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+    return mix(b, a, h) - k * h * (1.0 - h);
+}
+
+// Sleek Apple-inspired rounded Liquid Glass pointer SDF anchored at (0, 0) tip
+float sdGlassPointer(vec2 p) {
+    // Main sleek arrowhead triangle (rounded by 1.35px so the tip stays crisp & accurate)
+    float dTri = sdTriangle(p, vec2(1.4, 1.4), vec2(1.4, 17.2), vec2(13.2, 12.6)) - 1.35;
+    // Soft curved tail stem smoothly fused with the arrowhead
+    float dStem = sdSegment(p, vec2(5.4, 12.0), vec2(9.2, 20.6)) - 1.85;
+    return smin(dTri, dStem, 1.25);
+}
+
+vec2 pointerNormal(vec2 p) {
+    const float e = 0.08;
+    vec2 g = vec2(
+        sdGlassPointer(p + vec2(e, 0.0)) - sdGlassPointer(p - vec2(e, 0.0)),
+        sdGlassPointer(p + vec2(0.0, e)) - sdGlassPointer(p - vec2(0.0, e))
+    );
+    float len = length(g);
+    return len > 1e-5 ? (g / len) : vec2(0.0, -1.0);
 }
 
 float snellDisplacement(float sinT1, float ior, float pathLen) {
@@ -169,26 +203,29 @@ vec3 sampleBgFb(vec2 fbPx) {
 }
 
 void main() {
-    vec2 invCursor = 1.0 / max(uCursorSize, vec2(1.0));
+    // Pointer-local logical coordinates with tip at (0, 0)
+    vec2 p = vUv * uQuadLogical - uHotspotOffset;
 
-    // 4x RGSS supersampled cursor silhouette for crisp anti-aliased edges
-    float m = 0.25 * (
-        sampleMask(vUv + vec2(-0.125, -0.375) * invCursor) +
-        sampleMask(vUv + vec2( 0.375, -0.125) * invCursor) +
-        sampleMask(vUv + vec2(-0.375,  0.125) * invCursor) +
-        sampleMask(vUv + vec2( 0.125,  0.375) * invCursor)
+    // Spring click droplet compression anchored strictly at (0, 0) tip
+    float clickScale = 1.0 - 0.14 * clamp(uSpring, -0.25, 1.25);
+    vec2 ps = p / max(clickScale, 0.65);
+
+    // 4x RGSS supersampled AA edge coverage
+    float pxStep = 1.0 / max(uScale, 1.0);
+    float aa = 0.65 * pxStep;
+    float d = sdGlassPointer(ps);
+    float mask = 0.25 * (
+        smoothstep(aa, -aa, sdGlassPointer(ps + vec2(-0.125, -0.375) * pxStep)) +
+        smoothstep(aa, -aa, sdGlassPointer(ps + vec2( 0.375, -0.125) * pxStep)) +
+        smoothstep(aa, -aa, sdGlassPointer(ps + vec2(-0.375,  0.125) * pxStep)) +
+        smoothstep(aa, -aa, sdGlassPointer(ps + vec2( 0.125,  0.375) * pxStep))
     );
 
-    // Subtle soft ambient drop shadow beneath the floating glass cursor
-    vec2 shUv = vUv - vec2(0.6, 1.8) * invCursor;
-    float sh = sampleMask(shUv) * 0.16
-             + (sampleMask(shUv + vec2(1.4, 0.0) * invCursor)
-              + sampleMask(shUv + vec2(-1.4, 0.0) * invCursor)
-              + sampleMask(shUv + vec2(0.0, 1.4) * invCursor)
-              + sampleMask(shUv + vec2(0.0, -1.4) * invCursor)) * 0.045;
-    sh = clamp(sh, 0.0, 0.28);
+    // Whisper-soft floating elevation shadow underneath the crystal pointer
+    float dSh = sdGlassPointer(ps - vec2(0.7, 2.0));
+    float sh = dSh >= 0.0 && dSh < 5.5 ? pow(1.0 - dSh / 5.5, 2.3) * 0.26 : (dSh < 0.0 ? 0.26 : 0.0);
 
-    if (m <= 0.005) {
+    if (mask <= 0.002) {
         if (sh <= 0.003) {
             discard;
         }
@@ -196,43 +233,22 @@ void main() {
         return;
     }
 
-    // 16-tap smooth radial normal & rim curvature estimation on the live cursor mask
-    vec2 grad = vec2(0.0);
-    float covRim = 0.0;
-    float covMid = 0.0;
-    float covWide = 0.0;
-    const float inv16 = 0.0625;
-    float r1 = 0.90;
-    float r2 = 2.15;
-    float r3 = 4.20;
-    for (int i = 0; i < 16; ++i) {
-        float ang = float(i) * 0.3926990817;
-        vec2 dir = vec2(cos(ang), sin(ang));
-        float aRim  = sampleMask(vUv + dir * r1 * invCursor);
-        float aMid  = sampleMask(vUv + dir * r2 * invCursor);
-        float aWide = sampleMask(vUv + dir * r3 * invCursor);
-        covRim  += aRim  * inv16;
-        covMid  += aMid  * inv16;
-        covWide += aWide * inv16;
-        float wOut = (1.0 - aRim) * 0.50 + (1.0 - aMid) * 0.32 + (1.0 - aWide) * 0.18;
-        grad += dir * wOut;
-    }
-
-    float gLen = length(grad);
-    vec2 nUv = gLen > 1e-4 ? (grad / gLen) : vec2(0.0, -1.0);
-    // Convert outward normal from cursor UV space to exact GL framebuffer pixel space
+    float edgeDist = max(-d, 0.0);
+    vec2 nUv = pointerNormal(ps);
     vec2 nFb = nUv.x * uAxisX + nUv.y * uAxisY;
     float nFbLen = length(nFb);
     nFb = nFbLen > 1e-4 ? (nFb / nFbLen) : vec2(0.0, -1.0);
 
-    float uRim = smoothstep(0.985, 0.36, 0.36 * covRim + 0.44 * covMid + 0.20 * covWide);
+    float springBoost = 1.0 + 0.35 * max(uSpring, 0.0);
+    float bwLogical = 3.4 * springBoost;
+    float uRim = clamp(1.0 - edgeDist / bwLogical, 0.0, 1.0);
     float uSm = uRim * uRim * (3.0 - 2.0 * uRim);
-    float springBoost = 1.0 + 0.36 * max(uSpring, 0.0);
     float sinRim = pow(uSm, 0.76) * 0.945;
     float cosT1 = sqrt(max(1.0 - sinRim * sinRim, 0.0));
-    float bevelPx = 4.6 * max(uScale, 1.0) * springBoost;
-    float zU = bevelPx * sqrt(max(1.0 - pow(uRim * 0.945, 2.0), 0.0));
-    float pathLen = zU + 5.0 * max(uScale, 1.0);
+
+    float bwPx = bwLogical * max(uScale, 1.0);
+    float zU = bwPx * sqrt(max(1.0 - pow(uRim * 0.945, 2.0), 0.0));
+    float pathLen = zU + 5.5 * max(uScale, 1.0);
 
     // Exact Snell's Law curved border refraction + subtle Cauchy RGB dispersion
     float iorBase = 1.50;
@@ -240,8 +256,8 @@ void main() {
     float rmG = snellDisplacement(sinRim, iorBase,         pathLen);
     float rmB = snellDisplacement(sinRim, iorBase + 0.024, pathLen);
 
-    // Subtle hollow-body magnifying shift so interior gently lenses text/icons underneath
-    float bodyShift = 0.85 * max(uScale, 1.0) * (1.0 - uRim) * springBoost;
+    // Subtle hollow-body lens shift in the center of the pointer
+    float bodyShift = 1.1 * max(uScale, 1.0) * (1.0 - uRim) * springBoost;
     vec2 fragPx = gl_FragCoord.xy;
     vec3 col;
     col.r = sampleBgFb(fragPx - nFb * (rmR + bodyShift)).r;
@@ -256,12 +272,12 @@ void main() {
     // Subtle 3D internal curved-shell depth
     col *= 1.0 - (0.04 + 0.16 * pow(ndl2, 1.25)) * uSm;
 
-    // Inner-light TIR border illumination sampled radially inward from pixels under cursor
+    // Inner-light TIR border illumination sampled inward from pixels under pointer
     vec3 innerCol = vec3(0.0);
     float tir = computeTir(sinRim, iorBase) * smoothstep(0.0, 0.24, uRim);
     if (tir > 0.001) {
-        vec3 s1 = sampleBgFb(fragPx - nFb * (bevelPx * 0.65));
-        vec3 s2 = sampleBgFb(fragPx - nFb * (bevelPx * 1.40));
+        vec3 s1 = sampleBgFb(fragPx - nFb * (bwPx * 0.65));
+        vec3 s2 = sampleBgFb(fragPx - nFb * (bwPx * 1.35));
         vec3 sAvg = s1 * 0.62 + s2 * 0.38;
         float lum = dot(sAvg, vec3(0.2126, 0.7152, 0.0722));
         float sat = max(sAvg.r, max(sAvg.g, sAvg.b)) - min(sAvg.r, min(sAvg.g, sAvg.b));
@@ -276,8 +292,8 @@ void main() {
     float rimZone = smoothstep(0.32, 1.0, uRim);
     vec3 envCol = vec3(1.0);
     if (rimZone > 0.01) {
-        vec3 e1 = sampleBgFb(fragPx + nFb * (bevelPx * 0.85));
-        vec3 e2 = sampleBgFb(fragPx + nFb * (bevelPx * 1.65));
+        vec3 e1 = sampleBgFb(fragPx + nFb * (bwPx * 0.85));
+        vec3 e2 = sampleBgFb(fragPx + nFb * (bwPx * 1.65));
         envCol = e1 * 0.62 + e2 * 0.38;
         float envDir = 0.58 + 0.42 * min(pow(ndl1, 1.4) + 0.35 * pow(ndl2, 1.8), 1.0);
         float envFresnel = 0.30 + 0.70 * pow(max(fresnel, 0.0), 0.55);
@@ -285,29 +301,27 @@ void main() {
         col = clamp(mix(col, envCol, envMix), 0.0, 1.0);
     }
 
-    // Adaptive clear-glass legibility on both pure white pages and pure black terminals
+    // Adaptive clear-glass contrast so pointer stays crystal-clear on BOTH white pages & black terminals
     float bgLum = dot(col, vec3(0.299, 0.587, 0.114));
-    // Gentle cool-white lift on dark surfaces, whisper-dark optical contour on bright surfaces
-    float darkLift = 0.06 + 0.16 * pow(1.0 - bgLum, 1.8);
+    float darkLift = 0.08 + 0.22 * pow(1.0 - bgLum, 1.75);
     col = mix(col, vec3(0.97, 0.98, 1.0), darkLift);
-    float brightContour = smoothstep(0.55, 0.95, bgLum) * smoothstep(0.68, 1.0, uRim) * 0.34;
-    col *= (1.0 - brightContour);
+    float brightRim = smoothstep(0.52, 0.95, bgLum) * smoothstep(0.62, 1.0, uRim) * 0.38;
+    col *= (1.0 - brightRim);
 
-    // Crisp Schlick Fresnel grazing specular catchlight (pulses subtly on click)
-    float dirLight = 0.28 + 0.72 * pow(ndl1, 1.85) + 0.32 * pow(ndl2, 2.2);
-    float fMix = min(0.52, fresnel * rimZone * dirLight * (0.34 + 0.14 * max(uSpring, 0.0)));
+    // Crisp Schlick Fresnel grazing specular catchlight (pulses gently on click)
+    float dirLight = 0.30 + 0.70 * pow(ndl1, 1.8) + 0.34 * pow(ndl2, 2.2);
+    float fMix = min(0.58, fresnel * rimZone * dirLight * (0.38 + 0.16 * max(uSpring, 0.0)));
     float inMax = max(innerCol.r, max(innerCol.g, innerCol.b));
     vec3 tint = inMax > 0.02
-        ? mix(vec3(1.0), clamp(innerCol / inMax, 0.0, 1.0), clamp(inMax * 1.3, 0.0, 0.72))
+        ? mix(vec3(1.0), clamp(innerCol / inMax, 0.0, 1.0), clamp(inMax * 1.25, 0.0, 0.68))
         : vec3(1.0);
     if (rimZone > 0.01) {
-        tint = mix(tint, envCol, 0.28);
+        tint = mix(tint, envCol, 0.26);
     }
     col = clamp(mix(col, tint, fMix), 0.0, 1.0);
 
-    // Premultiplied alpha composite with soft shadow outside silhouette
-    float outAlpha = clamp(m + sh * (1.0 - m), 0.0, 1.0);
-    fragColor = vec4(col * m, outAlpha);
+    float outAlpha = clamp(mask + sh * (1.0 - mask), 0.0, 1.0);
+    fragColor = vec4(col * mask, outAlpha);
 }
 )";
 
@@ -365,9 +379,9 @@ bool ensureGLResources(int minBgW, int minBgH) {
         }
 
         g_gl.program = prog;
-        g_gl.locCursorTex = glGetUniformLocation(prog, "uCursorTex");
         g_gl.locBgTex = glGetUniformLocation(prog, "uBgTex");
-        g_gl.locCursorSize = glGetUniformLocation(prog, "uCursorSize");
+        g_gl.locQuadLogical = glGetUniformLocation(prog, "uQuadLogical");
+        g_gl.locHotspotOffset = glGetUniformLocation(prog, "uHotspotOffset");
         g_gl.locCapOrigin = glGetUniformLocation(prog, "uCapOrigin");
         g_gl.locBgTexSize = glGetUniformLocation(prog, "uBgTexSize");
         g_gl.locCapSize = glGetUniformLocation(prog, "uCapSize");
@@ -407,16 +421,21 @@ bool ensureGLResources(int minBgW, int minBgH) {
     return true;
 }
 
+// Logical quad geometry around hotspot tip (0,0) including soft shadow margin
+constexpr float kPadLeft = 4.0f;
+constexpr float kPadTop = 4.0f;
+constexpr float kQuadW = 26.0f;
+constexpr float kQuadH = 32.0f;
+
 class CGlassCursorPassElement : public IPassElement {
   public:
-    SP<Render::ITexture> tex;
-    CBox                 logicalBox;
-    CBox                 scaledBox;
-    float                monScale = 1.0f;
-    float                press    = 0.0f;
+    CBox  logicalBox;
+    CBox  scaledBox;
+    float monScale = 1.0f;
+    float press    = 0.0f;
 
-    CGlassCursorPassElement(SP<Render::ITexture> t, CBox lBox, CBox sBox, float scale, float p)
-        : tex(std::move(t)), logicalBox(lBox), scaledBox(sBox), monScale(scale), press(p) {}
+    CGlassCursorPassElement(CBox lBox, CBox sBox, float scale, float p)
+        : logicalBox(lBox), scaledBox(sBox), monScale(scale), press(p) {}
 
     bool needsLiveBlur(Render::CRenderContext&) override { return false; }
     bool needsPrecomputeBlur(Render::CRenderContext&) override { return false; }
@@ -427,11 +446,10 @@ class CGlassCursorPassElement : public IPassElement {
     std::optional<CBox> boundingBox(Render::CRenderContext&) override { return logicalBox; }
 
     std::vector<UP<IPassElement>> draw(Render::CRenderContext& ctx) override {
-        if (!tex || tex->m_texID == 0 || !ctx.m_data.currentFB) {
+        if (!ctx.m_data.currentFB) {
             return {};
         }
 
-        // Project cursor quad through Hyprland's exact active target projection
         Mat3x3 proj = g_pHyprRenderer
             ? g_pHyprRenderer->projectBoxToTarget(ctx, scaledBox)
             : ctx.m_data.targetProjection.projectBox(scaledBox, HYPRUTILS_TRANSFORM_NORMAL, 0.0f);
@@ -481,9 +499,9 @@ class CGlassCursorPassElement : public IPassElement {
             return {};
         }
 
-        // Save GL state we touch so Hyprland's renderer state stays untouched
+        // Save GL state we touch
         GLint prevProg = 0, prevVao = 0, prevVbo = 0, prevActiveTex = 0;
-        GLint prevTex0 = 0, prevTex1 = 0;
+        GLint prevTex0 = 0, prevDrawFb = 0, prevReadFb = 0;
         GLint prevBlendSrcRgb = 0, prevBlendDstRgb = 0, prevBlendSrcA = 0, prevBlendDstA = 0;
         GLboolean prevBlend = glIsEnabled(GL_BLEND);
         GLboolean prevScissor = glIsEnabled(GL_SCISSOR_TEST);
@@ -491,10 +509,10 @@ class CGlassCursorPassElement : public IPassElement {
         glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prevVao);
         glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prevVbo);
         glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActiveTex);
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDrawFb);
+        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevReadFb);
         glActiveTexture(GL_TEXTURE0);
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex0);
-        glActiveTexture(GL_TEXTURE1);
-        glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex1);
         glGetIntegerv(GL_BLEND_SRC_RGB, &prevBlendSrcRgb);
         glGetIntegerv(GL_BLEND_DST_RGB, &prevBlendDstRgb);
         glGetIntegerv(GL_BLEND_SRC_ALPHA, &prevBlendSrcA);
@@ -503,28 +521,18 @@ class CGlassCursorPassElement : public IPassElement {
         if (!ensureGLResources(capW, capH)) {
             glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prevTex0));
-            glActiveTexture(GL_TEXTURE1);
-            glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prevTex1));
             glActiveTexture(static_cast<GLenum>(prevActiveTex));
-            // Fallback to normal cursor pass element so cursor never disappears
-            CTexPassElement::SRenderData td;
-            td.tex = tex;
-            td.box = logicalBox;
-            std::vector<UP<IPassElement>> fallback;
-            fallback.emplace_back(makeUnique<CTexPassElement>(std::move(td)));
-            return fallback;
+            return {};
         }
 
-        // 1) Copy tiny live framebuffer patch under cursor (VRAM-to-VRAM, ~0.01ms)
-        glActiveTexture(GL_TEXTURE1);
+        // 1) Copy tiny live patch from the exact active DRAW framebuffer (VRAM-to-VRAM, ~0.01ms)
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(prevDrawFb));
+        glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, g_gl.bgTex);
         glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, capX, capY, capW, capH);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(prevReadFb));
 
-        // 2) Bind live cursor silhouette texture
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, tex->m_texID);
-
-        // 3) Draw single 4-vertex refracting Liquid Glass cursor quad
+        // 2) Draw single 4-vertex analytical SDF Liquid Glass pointer quad
         float axisX0 = fx10 - fx00, axisX1 = fy10 - fy00;
         float axisXLen = std::hypot(axisX0, axisX1);
         if (axisXLen > 1e-4f) { axisX0 /= axisXLen; axisX1 /= axisXLen; } else { axisX0 = 1.0f; axisX1 = 0.0f; }
@@ -545,9 +553,9 @@ class CGlassCursorPassElement : public IPassElement {
         glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 
         glUseProgram(g_gl.program);
-        glUniform1i(g_gl.locCursorTex, 0);
-        glUniform1i(g_gl.locBgTex, 1);
-        glUniform2f(g_gl.locCursorSize, static_cast<float>(tex->m_size.x), static_cast<float>(tex->m_size.y));
+        glUniform1i(g_gl.locBgTex, 0);
+        glUniform2f(g_gl.locQuadLogical, kQuadW, kQuadH);
+        glUniform2f(g_gl.locHotspotOffset, kPadLeft, kPadTop);
         glUniform2f(g_gl.locCapOrigin, static_cast<float>(capX), static_cast<float>(capY));
         glUniform2f(g_gl.locBgTexSize, static_cast<float>(g_gl.bgTexW), static_cast<float>(g_gl.bgTexH));
         glUniform2f(g_gl.locCapSize, static_cast<float>(capW), static_cast<float>(capH));
@@ -561,31 +569,12 @@ class CGlassCursorPassElement : public IPassElement {
         glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(verts), verts);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
-        static bool s_loggedDraw = false;
-        if (!s_loggedDraw) {
-            s_loggedDraw = true;
-            GLenum err = glGetError();
-            if (FILE* f = std::fopen("/tmp/rivet-glass-cursor.log", "a")) {
-                std::fprintf(
-                    f,
-                    "DRAW ok: tex=%u size=(%.1f,%.1f) vp=(%d,%d,%d,%d) ndc=[(%.3f,%.3f)-(%.3f,%.3f)] cap=(%d,%d,%d,%d) glErr=0x%x\n",
-                    tex->m_texID, tex->m_size.x, tex->m_size.y,
-                    vp[0], vp[1], vp[2], vp[3],
-                    nx00, ny00, nx11, ny11,
-                    capX, capY, capW, capH, err
-                );
-                std::fclose(f);
-            }
-        }
-
         // Restore GL state cleanly
         glBindVertexArray(static_cast<GLuint>(prevVao));
         glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(prevVbo));
         glUseProgram(static_cast<GLuint>(prevProg));
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prevTex0));
-        glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prevTex1));
         glActiveTexture(static_cast<GLenum>(prevActiveTex));
         glBlendFuncSeparate(
             static_cast<GLenum>(prevBlendSrcRgb),
@@ -623,62 +612,22 @@ void hkRenderSoftwareCursorsFor(
 ) {
     auto orig = reinterpret_cast<RenderSoftwareCursorsFn>(g_pRenderCursorsHook->m_original);
 
-    static bool s_loggedEntry = false;
-    if (!s_loggedEntry) {
-        s_loggedEntry = true;
-        if (FILE* f = std::fopen("/tmp/rivet-glass-cursor.log", "a")) {
-            std::fprintf(f, "HOOK ENTRY: pMon=%p pass=%p screencopy=%d force=%d\n",
-                static_cast<void*>(pMonitor.get()), static_cast<void*>(ctx.m_currentPass),
-                screencopy ? 1 : 0, forceRender ? 1 : 0);
-            std::fclose(f);
-        }
-    }
-
     // Advance spring click animation; only schedule next frame while spring is moving
     bool stillAnimating = g_spring.step(std::chrono::steady_clock::now());
     if (stillAnimating && pMonitor) {
         thisptr->damageCursor(pMonitor, false);
     }
 
-    // Fallback safely on screencopy or missing monitor
     Render::CRenderPass* targetPass = ctx.m_currentPass ? ctx.m_currentPass : &ctx.m_pass;
     if (screencopy || !pMonitor || !targetPass) {
         orig(thisptr, ctx, pMonitor, now, damage, overridePos, screencopy, forceRender);
         return;
     }
 
-    auto tex = thisptr->getCurrentCursorTexture();
-    static bool s_loggedHook = false;
-    if (!s_loggedHook) {
-        s_loggedHook = true;
-        if (FILE* f = std::fopen("/tmp/rivet-glass-cursor.log", "a")) {
-            std::fprintf(
-                f,
-                "HOOK called: m_currentPass=%p tex=%u size=(%.1f,%.1f) pos=(%.1f,%.1f) monPos=(%.1f,%.1f) scale=%.2f\n",
-                static_cast<void*>(ctx.m_currentPass),
-                tex ? tex->m_texID : 0u,
-                tex ? tex->m_size.x : 0.0,
-                tex ? tex->m_size.y : 0.0,
-                thisptr->position().x,
-                thisptr->position().y,
-                pMonitor->m_position.x,
-                pMonitor->m_position.y,
-                pMonitor->m_scale
-            );
-            std::fclose(f);
-        }
-    }
-    if (!tex || tex->m_texID == 0 || tex->m_size.x < 1.0 || tex->m_size.y < 1.0) {
-        orig(thisptr, ctx, pMonitor, now, damage, overridePos, screencopy, forceRender);
-        return;
-    }
-
-    // Determine monitor-local cursor position in logical coordinates
     Vector2D localPos = overridePos.has_value()
         ? overridePos.value()
         : (thisptr->position() - pMonitor->m_position);
 
-    // Skip if cursor is outside this monitor (unless forceRender)
     if (!forceRender) {
         if (localPos.x < -64.0 || localPos.y < -64.0
             || localPos.x > pMonitor->m_size.x + 64.0
@@ -687,23 +636,12 @@ void hkRenderSoftwareCursorsFor(
         }
     }
 
-    Vector2D hotspot = thisptr->hotspot();
-    Vector2D logicalSize = thisptr->cursorSizeLogical();
-    if (logicalSize.x < 1.0 || logicalSize.y < 1.0) {
-        logicalSize = tex->m_size / std::max(1.0f, pMonitor->m_scale);
-    }
-
-    // Spring click droplet compression anchored strictly at the hotspot tip
     float press = std::clamp(g_spring.pos, -0.25f, 1.25f);
-    float clickScale = 1.0f - 0.13f * press;
-    Vector2D scaledSize = logicalSize * static_cast<double>(clickScale);
-    Vector2D scaledHotspot = hotspot * static_cast<double>(clickScale);
-
     CBox logicalBox = {
-        localPos.x - scaledHotspot.x,
-        localPos.y - scaledHotspot.y,
-        scaledSize.x,
-        scaledSize.y
+        localPos.x - kPadLeft,
+        localPos.y - kPadTop,
+        kQuadW,
+        kQuadH
     };
 
     float monScale = std::max(0.5f, pMonitor->m_scale);
@@ -714,7 +652,7 @@ void hkRenderSoftwareCursorsFor(
         logicalBox.h * monScale
     };
 
-    targetPass->add(makeUnique<CGlassCursorPassElement>(tex, logicalBox, scaledBox, monScale, press));
+    targetPass->add(makeUnique<CGlassCursorPassElement>(logicalBox, scaledBox, monScale, press));
 }
 
 void damageAllMonitorCursors() {
@@ -778,14 +716,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
         damageAllMonitorCursors();
     }
 
-    if (FILE* f = std::fopen("/tmp/rivet-glass-cursor.log", "a")) {
-        std::fprintf(f, "PLUGIN_INIT ok: matches=%zu addr=%p monitors=%zu\n",
-            matches.size(), matches[0].address,
-            State::monitorState() ? State::monitorState()->monitors().size() : 0ul);
-        std::fclose(f);
-    }
-
-    return {"rivet-glass-cursor", "Real-time refracting Liquid Glass cursor with spring click animation", "Rivet", "0.1.0"};
+    return {"rivet-glass-cursor", "Real-time refracting Liquid Glass cursor with spring click animation", "Rivet", "0.2.0"};
 }
 
 APICALL EXPORT void PLUGIN_EXIT() {
