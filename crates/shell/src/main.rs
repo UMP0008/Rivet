@@ -1094,6 +1094,8 @@ fn start_background_services(
                 let cap_on_event = schedule_thumb_capture.clone();
                 let sync_viz_hypr = sync_viz_active.clone();
                 tokio::spawn(async move {
+                    let mut seen_window_addrs: std::collections::HashSet<String> =
+                        std::collections::HashSet::new();
                     while let Some(ev) = ws_rx.recv().await {
                         match ev {
                             CompositorEvent::WorkspaceChanged { id, name } => {
@@ -1135,6 +1137,13 @@ fn start_background_services(
                                 });
                                 viz_fullscreen.store(has_fs, std::sync::atomic::Ordering::Relaxed);
                                 sync_viz_hypr();
+                                let has_new_window = clients
+                                    .iter()
+                                    .any(|w| !seen_window_addrs.contains(&w.address));
+                                seen_window_addrs.clear();
+                                for w in &clients {
+                                    seen_window_addrs.insert(w.address.clone());
+                                }
                                 let clients_ov = clients.clone();
                                 glib::MainContext::default().invoke(move || {
                                     with_island(|island| island.set_fullscreen_active(has_fs));
@@ -1142,6 +1151,22 @@ fn start_background_services(
                                     if let Some(active_ws) = queried_ws {
                                         with_overview(|ov| {
                                             ov.update_state(active_ws, ws_list, clients_ov);
+                                        });
+                                    }
+                                    if has_new_window {
+                                        SHELL.with(|cell| {
+                                            if let Some(ref shell) = *cell.borrow() {
+                                                let cfg = shell.config.borrow();
+                                                let top_res =
+                                                    if cfg.notch.auto_hide { 0 } else { 48 };
+                                                let bot_res =
+                                                    if cfg.dock.auto_hide { 0 } else { 74 };
+                                                if top_res > 0 || bot_res > 0 {
+                                                    clamp_floating_windows_to_workarea(
+                                                        top_res, bot_res,
+                                                    );
+                                                }
+                                            }
                                         });
                                     }
                                 });
