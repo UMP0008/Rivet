@@ -351,6 +351,11 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 shell.lock_screen.reload_config(&fresh);
                 shell.desktop_widgets.reload_layout();
                 shell.desktop_menu.reload_config(&fresh);
+                let top_res = if fresh.notch.auto_hide { 0 } else { 48 };
+                let bot_res = if fresh.dock.auto_hide { 0 } else { 74 };
+                if top_res > 0 || bot_res > 0 {
+                    clamp_floating_windows_to_workarea(top_res, bot_res);
+                }
                 rivet_services::theme_sync::sync_system_themes_with_motion_async(
                     fresh.theme.clone(),
                     ThemeState::load().accent_rgb,
@@ -1709,12 +1714,17 @@ fn main() -> glib::ExitCode {
             touch_ripple.set_accent_rgb(rgb);
         }
         let init_cfg = config.borrow();
+        let init_top_res = if init_cfg.notch.auto_hide { 0 } else { 48 };
+        let init_bot_res = if init_cfg.dock.auto_hide { 0 } else { 74 };
         rivet_services::theme_sync::sync_system_themes_with_motion_async(
             init_cfg.theme.clone(),
             theme_state.accent_rgb,
             init_cfg.animation_mode,
         );
         drop(init_cfg);
+        if init_top_res > 0 || init_bot_res > 0 {
+            clamp_floating_windows_to_workarea(init_top_res, init_bot_res);
+        }
 
         dynamic_island.set_clock_style_handler(|style| {
             let mut saved = ThemeState::load();
@@ -1988,4 +1998,92 @@ fn main() -> glib::ExitCode {
 
     // Pass empty args to GTK so custom flags like `--replace-notifications` aren't rejected.
     application.run_with_args(&[] as &[&str])
+}
+
+fn clamp_floating_windows_to_workarea(top_reserved: i32, bottom_reserved: i32) {
+    std::thread::spawn(move || {
+        use std::process::Command;
+
+        let Ok(mon_out) = Command::new("/usr/bin/hyprctl")
+            .args(["monitors", "-j"])
+            .output()
+        else {
+            return;
+        };
+        let Ok(mons) = serde_json::from_slice::<Vec<serde_json::Value>>(&mon_out.stdout) else {
+            return;
+        };
+        let Some(mon) = mons.first() else {
+            return;
+        };
+        let mon_h = mon["height"].as_i64().unwrap_or(1080) as i32;
+        let max_bottom = (mon_h - bottom_reserved).max(top_reserved + 160);
+        let avail_h = (max_bottom - top_reserved).max(160);
+
+        let Ok(cli_out) = Command::new("/usr/bin/hyprctl")
+            .args(["clients", "-j"])
+            .output()
+        else {
+            return;
+        };
+        let Ok(clients) = serde_json::from_slice::<Vec<serde_json::Value>>(&cli_out.stdout) else {
+            return;
+        };
+
+        for c in clients {
+            let mapped = c["mapped"].as_bool().unwrap_or(false);
+            let floating = c["floating"].as_bool().unwrap_or(false);
+            let fs = c["fullscreen"].as_i64().unwrap_or(0);
+            let ws_id = c["workspace"]["id"].as_i64().unwrap_or(0);
+            if !mapped || !floating || fs != 0 || ws_id <= 0 {
+                continue;
+            }
+            let Some(addr) = c["address"].as_str() else {
+                continue;
+            };
+            if !addr.starts_with("0x") || !addr[2..].bytes().all(|b| b.is_ascii_hexdigit()) {
+                continue;
+            }
+            let x = c["at"][0].as_i64().unwrap_or(0) as i32;
+            let y = c["at"][1].as_i64().unwrap_or(0) as i32;
+            let w = c["size"][0].as_i64().unwrap_or(0) as i32;
+            let h = c["size"][1].as_i64().unwrap_or(0) as i32;
+            if w <= 0 || h <= 0 {
+                continue;
+            }
+
+            let mut new_y = y;
+            let mut new_h = h;
+            if new_y < top_reserved {
+                let shift = top_reserved - new_y;
+                new_y = top_reserved;
+                if new_y + new_h > max_bottom {
+                    new_h = (new_h - shift).clamp(160, avail_h);
+                }
+            }
+            if new_y + new_h > max_bottom {
+                new_h = (max_bottom - new_y).clamp(160, avail_h);
+            }
+            if new_y == y && new_h == h {
+                continue;
+            }
+
+            if new_h != h {
+                let expr = format!(
+                    "hl.dispatch(hl.dsp.window.resize({{ x = {w}, y = {new_h}, relative = false, window = \"address:{addr}\" }}))"
+                );
+                let _ = Command::new("/usr/bin/hyprctl")
+                    .args(["eval", &expr])
+                    .output();
+            }
+            if new_y != y {
+                let expr = format!(
+                    "hl.dispatch(hl.dsp.window.move({{ x = {x}, y = {new_y}, relative = false, window = \"address:{addr}\" }}))"
+                );
+                let _ = Command::new("/usr/bin/hyprctl")
+                    .args(["eval", &expr])
+                    .output();
+            }
+        }
+    });
 }
