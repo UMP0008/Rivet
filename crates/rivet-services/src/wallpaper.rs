@@ -189,7 +189,85 @@ pub fn apply_wallpaper_on_output(path: &Path, output: Option<&str>) {
                 .args(["hyprpaper", "wallpaper", &spec])
                 .status();
         }
+        sync_sddm_wallpaper(Path::new(&path_str));
     });
+}
+
+/// Best-effort atomic sync of the active wallpaper into `/usr/share/sddm/themes/rivet`
+/// (when writable by the current user) so the SDDM login screen always matches the desktop.
+pub fn sync_sddm_wallpaper(src: &Path) {
+    let theme_dir = Path::new("/usr/share/sddm/themes/rivet");
+    let _ = sync_sddm_wallpaper_in_dir(src, theme_dir);
+}
+
+fn sync_sddm_wallpaper_in_dir(src: &Path, theme_dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SDDM_SYNC_LOCK: Mutex<()> = Mutex::new(());
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    if !src.is_file() || !theme_dir.is_dir() {
+        return Ok(());
+    }
+    let _guard = SDDM_SYNC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .filter(|e| matches!(e.as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp"))
+        .unwrap_or_else(|| "png".to_string());
+    let bg_filename = format!("background.{ext}");
+    let bg_dest = theme_dir.join(&bg_filename);
+
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let bg_tmp = theme_dir.join(format!(".{bg_filename}.{}.{seq}.tmp", std::process::id()));
+    if let Err(e) = std::fs::copy(src, &bg_tmp) {
+        let _ = std::fs::remove_file(&bg_tmp);
+        return Err(e);
+    }
+    let _ = std::fs::set_permissions(&bg_tmp, std::fs::Permissions::from_mode(0o644));
+    if let Err(e) = std::fs::rename(&bg_tmp, &bg_dest) {
+        let _ = std::fs::remove_file(&bg_tmp);
+        return Err(e);
+    }
+
+    let conf_path = theme_dir.join("theme.conf");
+    let existing = std::fs::read_to_string(&conf_path).unwrap_or_default();
+    let mut found = false;
+    let mut out_lines: Vec<String> = existing
+        .lines()
+        .map(|line| {
+            if line.trim_start().starts_with("background=") {
+                found = true;
+                format!("background={bg_filename}")
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+    if !found {
+        if out_lines.is_empty() {
+            out_lines.push("[General]".to_string());
+        }
+        out_lines.push(format!("background={bg_filename}"));
+    }
+    let mut conf_body = out_lines.join("\n");
+    conf_body.push('\n');
+
+    let conf_tmp = theme_dir.join(format!(".theme.conf.{}.{seq}.tmp", std::process::id()));
+    if let Err(e) = std::fs::write(&conf_tmp, conf_body) {
+        let _ = std::fs::remove_file(&conf_tmp);
+        return Err(e);
+    }
+    let _ = std::fs::set_permissions(&conf_tmp, std::fs::Permissions::from_mode(0o644));
+    if let Err(e) = std::fs::rename(&conf_tmp, &conf_path) {
+        let _ = std::fs::remove_file(&conf_tmp);
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// Restores the persisted wallpaper on shell startup, retrying until `awww-daemon` is ready.
@@ -388,5 +466,34 @@ mod tests {
         assert_eq!(pal.len(), 3);
         // Dominant swatch is emerald (green channel highest).
         assert!(pal[0][1] > pal[0][0] && pal[0][1] > pal[0][2]);
+    }
+
+    #[test]
+    fn sync_sddm_wallpaper_in_dir_updates_image_and_theme_conf() {
+        let base =
+            std::env::temp_dir().join(format!("rivet-sddm-sync-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let src = base.join("sample.webp");
+        std::fs::write(&src, b"fake-webp-bytes").unwrap();
+        let theme_dir = base.join("theme");
+        std::fs::create_dir_all(&theme_dir).unwrap();
+        std::fs::write(
+            theme_dir.join("theme.conf"),
+            "[General]\nbackground=background.jpg\navatar=avatar.png\n",
+        )
+        .unwrap();
+
+        sync_sddm_wallpaper_in_dir(&src, &theme_dir).unwrap();
+
+        assert_eq!(
+            std::fs::read(theme_dir.join("background.webp")).unwrap(),
+            b"fake-webp-bytes"
+        );
+        let conf = std::fs::read_to_string(theme_dir.join("theme.conf")).unwrap();
+        assert!(conf.contains("background=background.webp"));
+        assert!(conf.contains("avatar=avatar.png"));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
