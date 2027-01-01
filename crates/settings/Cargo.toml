@@ -12,4 +12,5 @@ path = "src/main.rs"
 gtk.workspace = true
 rivet-core.workspace = true
 rivet-desktop-widgets.workspace = true
+rivet-ui.workspace = true
 serde_json.workspace = true

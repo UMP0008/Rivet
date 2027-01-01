@@ -30,6 +30,7 @@ pub struct RivetPalette {
     pub glass_preset: GlassMaterialPreset,
     pub glass_refraction: f64,
     pub glass_specular: f64,
+    pub glass_thickness: f64,
     pub animated: bool,
 }
 
@@ -57,6 +58,7 @@ impl RivetPalette {
         pal.glass_preset = theme_cfg.glass_preset;
         pal.glass_refraction = theme_cfg.glass_refraction.clamp(0.0, 1.6);
         pal.glass_specular = theme_cfg.glass_specular.clamp(0.2, 1.6);
+        pal.glass_thickness = theme_cfg.glass_thickness.clamp(6.0, 44.0);
         pal
     }
 
@@ -98,17 +100,19 @@ impl RivetPalette {
             glass_preset: GlassMaterialPreset::Clear,
             glass_refraction: 1.0,
             glass_specular: 1.0,
+            glass_thickness: 24.0,
             animated: true,
         }
     }
 
     /// Keeps main windows, sidebars, and dialogs 100% solid matte (`1.0`) while floating
-    /// right-click menus/popovers remain crystal-clear for Hyprland border-only refraction.
+    /// right-click menus/popovers remain crystal-clear (`0.14 > 0.10` `popups_ignorealpha`)
+    /// so Hyprland's curved Snell-like border refraction shines unobstructed.
     fn surface_opacities(&self) -> (f64, f64, f64, f64) {
         let menu_op = match self.glass_preset {
-            GlassMaterialPreset::Clear => 0.28,
-            GlassMaterialPreset::Balanced => 0.38,
-            GlassMaterialPreset::Frosted => 0.52,
+            GlassMaterialPreset::Clear => 0.14,
+            GlassMaterialPreset::Balanced => 0.26,
+            GlassMaterialPreset::Frosted => 0.44,
         };
         (1.0, 1.0, 1.0, menu_op)
     }
@@ -254,15 +258,12 @@ pub fn render_gtk4_css(pal: &RivetPalette) -> String {
     let [ar, ag, ab] = pal.accent_rgb;
     let (_window_op, _sidebar_op, _dialog_op, menu_op) = pal.surface_opacities();
     let spec = pal.glass_specular.clamp(0.2, 1.6);
-
-    let rim_border = (0.34 * spec).min(0.56);
-    let rim_top = (0.44 * spec).min(0.68);
-    let rim_bottom = (0.24 * spec).min(0.42);
-    let edge_ring = (0.34 * spec).min(0.54);
-    let sheen_hi = (0.08 * spec).min(0.16);
-    let sheen_lo = (0.04 * spec).min(0.10);
-    let pop_sheen_hi = (0.07 * spec).min(0.14);
-    let pop_sheen_lo = (0.03 * spec).min(0.08);
+    let men_hi = (0.065 * spec).min(0.14);
+    let f_top = (0.16 * spec).min(0.30);
+    let f_side = (0.08 * spec).min(0.16);
+    let d_hi = (0.24 * spec).min(0.40);
+    let d_rim = (0.16 * spec).min(0.30);
+    let d_inset = (0.34 * spec).min(0.52);
 
     let keyframes = if pal.animated {
         "@keyframes rivetGlassBloom {\n\
@@ -293,41 +294,40 @@ pub fn render_gtk4_css(pal: &RivetPalette) -> String {
         ""
     };
 
+    // Borderless hollow curved meniscus (zero painted 1px white border lines).
     let clear_glass_3d = format!(
-        "    backdrop-filter: blur(2px) saturate(1.42) brightness(1.08);\n\
-             background-color: rgba(255, 255, 255, 0.065);\n\
-             background-image: linear-gradient(155deg, rgba(255, 255, 255, {sheen_hi:.2}) 0%, rgba(255, 255, 255, 0.0) 30%, rgba(255, 255, 255, 0.0) 70%, rgba(255, 255, 255, {sheen_lo:.2}) 100%);\n\
-             box-shadow: inset 0 0 0 1px rgba(255, 255, 255, {edge_ring:.2}),\n\
-                         inset 0 1px 0 0 rgba(255, 255, 255, {rim_top:.2}),\n\
-                         inset 0 -1px 0 0 rgba(255, 255, 255, {rim_bottom:.2}),\n\
-                         inset 0 3px 6px -3px rgba(255, 255, 255, 0.22),\n\
-                         inset 0 -4px 7px -3px rgba(0, 0, 0, 0.34),\n\
-                         0 6px 16px -2px rgba(0, 0, 0, 0.48),\n\
-                         0 2px 4px rgba(0, 0, 0, 0.34);\n"
+        "    backdrop-filter: blur(1.5px) contrast(1.10) saturate(1.50) brightness(1.07);\n\
+             border: none;\n\
+             background-color: rgba(255, 255, 255, 0.045);\n\
+             background-image: radial-gradient(100% 100% at 50% 44%, rgba(255, 255, 255, 0.0) 60%, rgba(255, 255, 255, {men_hi:.3}) 92%, rgba(0, 0, 0, 0.16) 100%);\n\
+             box-shadow: inset 0 5px 10px -5px rgba(255, 255, 255, {f_top:.2}),\n\
+                         inset 0 -6px 12px -4px rgba(0, 0, 0, 0.58),\n\
+                         inset 4px 0 9px -5px rgba(255, 255, 255, {f_side:.2}),\n\
+                         inset -4px 0 9px -5px rgba(0, 0, 0, 0.36),\n\
+                         0 8px 22px -3px rgba(0, 0, 0, 0.58),\n\
+                         0 2px 5px rgba(0, 0, 0, 0.40);\n"
     );
 
     let clear_glass_tight = format!(
-        "    backdrop-filter: blur(2px) saturate(1.42) brightness(1.08);\n\
-             background-color: rgba(255, 255, 255, 0.07);\n\
-             background-image: linear-gradient(155deg, rgba(255, 255, 255, {sheen_hi:.2}) 0%, rgba(255, 255, 255, 0.0) 30%, rgba(255, 255, 255, 0.0) 70%, rgba(255, 255, 255, {sheen_lo:.2}) 100%);\n\
-             box-shadow: inset 0 0 0 1px rgba(255, 255, 255, {edge_ring:.2}),\n\
-                         inset 0 1px 0 0 rgba(255, 255, 255, {rim_top:.2}),\n\
-                         inset 0 -1px 0 0 rgba(255, 255, 255, {rim_bottom:.2}),\n\
-                         inset 0 3px 6px -3px rgba(255, 255, 255, 0.22),\n\
-                         inset 0 -3px 6px -3px rgba(0, 0, 0, 0.30),\n\
-                         0 2px 6px rgba(0, 0, 0, 0.40),\n\
-                         0 1px 2px rgba(0, 0, 0, 0.28);\n"
+        "    backdrop-filter: blur(1.5px) contrast(1.10) saturate(1.50) brightness(1.07);\n\
+             border: none;\n\
+             background-color: rgba(255, 255, 255, 0.055);\n\
+             background-image: radial-gradient(100% 100% at 50% 44%, rgba(255, 255, 255, 0.0) 58%, rgba(255, 255, 255, {men_hi:.3}) 92%, rgba(0, 0, 0, 0.16) 100%);\n\
+             box-shadow: inset 0 4px 9px -4px rgba(255, 255, 255, {f_top:.2}),\n\
+                         inset 0 -5px 10px -4px rgba(0, 0, 0, 0.52),\n\
+                         inset 3px 0 8px -4px rgba(255, 255, 255, {f_side:.2}),\n\
+                         inset -3px 0 8px -4px rgba(0, 0, 0, 0.32),\n\
+                         0 3px 8px rgba(0, 0, 0, 0.46),\n\
+                         0 1px 2px rgba(0, 0, 0, 0.32);\n"
     );
 
     let clear_glass_active = format!(
-        "    backdrop-filter: blur(2px) saturate(1.48) brightness(1.12);\n\
-             background-color: rgba(255, 255, 255, 0.09);\n\
-             box-shadow: inset 0 0 0 1px rgba(255, 255, 255, {rim_border:.2}),\n\
-                         inset 0 1px 0 0 rgba(255, 255, 255, 0.62),\n\
-                         inset 0 -1px 0 0 rgba(255, 255, 255, 0.32),\n\
-                         inset 0 2px 5px -2px rgba(255, 255, 255, 0.28),\n\
-                         inset 0 -3px 5px -2px rgba(0, 0, 0, 0.30),\n\
-                         0 2px 5px rgba(0, 0, 0, 0.34);\n\
+        "    backdrop-filter: blur(1.5px) contrast(1.12) saturate(1.55) brightness(1.10);\n\
+             border: none;\n\
+             background-color: rgba(255, 255, 255, 0.075);\n\
+             box-shadow: inset 0 5px 10px -5px rgba(255, 255, 255, {d_hi:.2}),\n\
+                         inset 0 -4px 9px -4px rgba(0, 0, 0, 0.48),\n\
+                         0 2px 5px rgba(0, 0, 0, 0.38);\n\
              transform: scale(0.98);\n"
     );
 
@@ -352,7 +352,7 @@ pub fn render_gtk4_css(pal: &RivetPalette) -> String {
          @define-color card_bg_color rgb({sr}, {sg}, {sb});\n\
          @define-color card_fg_color {fg_primary};\n\
          @define-color card_shade_color transparent;\n\
-         @define-color popover_bg_color rgba(18, 20, 27, {menu_op:.2});\n\
+         @define-color popover_bg_color rgba(10, 12, 18, {menu_op:.2});\n\
          @define-color popover_fg_color {fg_primary};\n\
          @define-color dialog_bg_color rgb({sr}, {sg}, {sb});\n\
          @define-color dialog_fg_color {fg_primary};\n\
@@ -400,18 +400,14 @@ pub fn render_gtk4_css(pal: &RivetPalette) -> String {
              padding: 0;\n\
          }}\n\
          popover.background > contents, popover.menu > contents, popover > contents {{\n\
-             backdrop-filter: blur(1px) saturate(1.32) brightness(1.03);\n\
-             background-color: rgba(16, 18, 25, {menu_op:.2});\n\
-             background-image: linear-gradient(155deg, rgba(255, 255, 255, {pop_sheen_hi:.2}) 0%, rgba(255, 255, 255, 0.0) 20%, rgba(255, 255, 255, 0.0) 80%, rgba(255, 255, 255, {pop_sheen_lo:.2}) 100%);\n\
+             backdrop-filter: blur(0.5px) saturate(1.18) brightness(1.02);\n\
+             background-color: rgba(10, 12, 18, {menu_op:.2});\n\
+             background-image: none;\n\
              margin: 0;\n\
              padding: 6px;\n\
              border-radius: 18px;\n\
-             border: 1px solid rgba(255, 255, 255, {rim_border:.2});\n\
-             box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, {rim_top:.2}),\n\
-                         inset 0 -1px 0 0 rgba(255, 255, 255, {rim_bottom:.2}),\n\
-                         inset 0 3px 6px -3px rgba(255, 255, 255, 0.16),\n\
-                         inset 0 -4px 8px -3px rgba(0, 0, 0, 0.36),\n\
-                         0 0 0 1px rgba(0, 0, 0, 0.42);\n\
+             border: none;\n\
+             box-shadow: none;\n\
              color: #ffffff;\n\
          {menu_anim}\
          }}\n\
@@ -420,12 +416,12 @@ pub fn render_gtk4_css(pal: &RivetPalette) -> String {
              margin: 1px 0;\n\
              padding: 6px 10px;\n\
              color: #ffffff;\n\
-             text-shadow: 0 1px 2px rgba(0, 0, 0, 0.62);\n\
+             text-shadow: 0 1px 2px rgba(0, 0, 0, 0.72);\n\
          {t_fast}\
          }}\n\
          popover.menu modelbutton > accelerator, popover modelbutton > accelerator {{\n\
              color: rgba(244, 247, 255, 0.86);\n\
-             text-shadow: 0 1px 2px rgba(0, 0, 0, 0.56);\n\
+             text-shadow: 0 1px 2px rgba(0, 0, 0, 0.66);\n\
          }}\n\
          popover.menu modelbutton:hover, popover.menu modelbutton:selected, popover.menu modelbutton:focus,\n\
          popover modelbutton:hover, popover modelbutton:selected, popover modelbutton:focus,\n\
@@ -452,9 +448,9 @@ pub fn render_gtk4_css(pal: &RivetPalette) -> String {
          columnview > listview > row:hover:not(:selected), .navigation-sidebar > row:hover:not(:selected),\n\
          listbox > row:hover:not(:selected), flowbox > flowboxchild:hover:not(:selected) {{\n\
              background-color: rgba(255, 255, 255, 0.03);\n\
-             box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.13),\n\
-                         inset 0 1px 0 0 rgba(255, 255, 255, 0.36),\n\
-                         0 4px 12px rgba(0, 0, 0, 0.28);\n\
+             box-shadow: inset 0 4px 8px -5px rgba(255, 255, 255, 0.12),\n\
+                         inset 0 -4px 8px -4px rgba(0, 0, 0, 0.38),\n\
+                         0 4px 12px rgba(0, 0, 0, 0.32);\n\
          }}\n\
          gridview > child:selected, listview > row:selected,\n\
          columnview > listview > row:selected, .navigation-sidebar > row:selected,\n\
@@ -481,12 +477,12 @@ pub fn render_gtk4_css(pal: &RivetPalette) -> String {
              box-shadow: inset 0 1px 0.5px 0 rgba(255, 255, 255, 0.38), inset 0 -1px 2px 0 rgba(0, 0, 0, 0.24);\n\
          }}\n\
          switch > slider {{\n\
-             backdrop-filter: blur(2px) saturate(1.45) brightness(1.16);\n\
-             background-color: rgba(255, 255, 255, 0.22);\n\
-             background-image: linear-gradient(145deg, rgba(255, 255, 255, 0.52) 0%, rgba(255, 255, 255, 0.04) 45%, rgba(255, 255, 255, 0.0) 68%, rgba(255, 255, 255, 0.26) 100%);\n\
-             border: 1px solid rgba(255, 255, 255, 0.62);\n\
+             backdrop-filter: blur(1px) contrast(1.14) saturate(1.60) brightness(1.12);\n\
+             background-color: rgba(255, 255, 255, 0.12);\n\
+             background-image: radial-gradient(90% 90% at 38% 34%, rgba(255, 255, 255, {d_hi:.2}) 0%, rgba(255, 255, 255, 0.02) 48%, rgba(255, 255, 255, {d_rim:.2}) 86%, rgba(0, 0, 0, 0.24) 100%);\n\
+             border: none;\n\
              border-radius: 999px;\n\
-             box-shadow: inset 0 1.25px 0.75px 0 rgba(255, 255, 255, 0.88), inset 1px 0 0.75px 0 rgba(255, 255, 255, 0.42), inset -1px -1.5px 2.5px 0 rgba(0, 0, 0, 0.28), inset 0 -1px 0.5px 0 rgba(255, 255, 255, 0.38), 0 2px 6px rgba(0, 0, 0, 0.44);\n\
+             box-shadow: inset 0 3px 5px -2px rgba(255, 255, 255, {d_inset:.2}), inset 0 -3px 5px -2px rgba(0, 0, 0, 0.48), 0 3px 8px rgba(0, 0, 0, 0.52);\n\
          {t_knob}\
          }}\n\
          switch:active > slider {{\n\
@@ -504,12 +500,12 @@ pub fn render_gtk4_css(pal: &RivetPalette) -> String {
              border-radius: 999px;\n\
          }}\n\
          scale > trough > slider {{\n\
-             backdrop-filter: blur(2px) saturate(1.45) brightness(1.16);\n\
-             background-color: rgba(255, 255, 255, 0.22);\n\
-             background-image: linear-gradient(145deg, rgba(255, 255, 255, 0.52) 0%, rgba(255, 255, 255, 0.04) 45%, rgba(255, 255, 255, 0.0) 68%, rgba(255, 255, 255, 0.26) 100%);\n\
-             border: 1px solid rgba(255, 255, 255, 0.62);\n\
+             backdrop-filter: blur(1px) contrast(1.14) saturate(1.60) brightness(1.12);\n\
+             background-color: rgba(255, 255, 255, 0.12);\n\
+             background-image: radial-gradient(90% 90% at 38% 34%, rgba(255, 255, 255, {d_hi:.2}) 0%, rgba(255, 255, 255, 0.02) 48%, rgba(255, 255, 255, {d_rim:.2}) 86%, rgba(0, 0, 0, 0.24) 100%);\n\
+             border: none;\n\
              border-radius: 999px;\n\
-             box-shadow: inset 0 1.25px 0.75px 0 rgba(255, 255, 255, 0.88), inset 1px 0 0.75px 0 rgba(255, 255, 255, 0.42), inset -1px -1.5px 2.5px 0 rgba(0, 0, 0, 0.28), inset 0 -1px 0.5px 0 rgba(255, 255, 255, 0.38), 0 2px 6px rgba(0, 0, 0, 0.44);\n\
+             box-shadow: inset 0 3px 5px -2px rgba(255, 255, 255, {d_inset:.2}), inset 0 -3px 5px -2px rgba(0, 0, 0, 0.48), 0 3px 8px rgba(0, 0, 0, 0.52);\n\
          {t_knob}\
          }}\n\
          scale > trough > slider:hover, scale > trough > slider:active {{\n\
@@ -565,12 +561,12 @@ pub fn render_gtk4_css(pal: &RivetPalette) -> String {
              box-shadow: none;\n\
          }}\n\
          tooltip.background, toast {{\n\
-             backdrop-filter: blur(1px) saturate(1.32) brightness(1.03);\n\
-             background-color: rgba(16, 18, 25, {menu_op:.2});\n\
-             background-image: linear-gradient(155deg, rgba(255, 255, 255, {pop_sheen_hi:.2}) 0%, rgba(255, 255, 255, 0.0) 20%, rgba(255, 255, 255, 0.0) 80%, rgba(255, 255, 255, {pop_sheen_lo:.2}) 100%);\n\
+             backdrop-filter: blur(0.5px) saturate(1.18) brightness(1.02);\n\
+             background-color: rgba(10, 12, 18, {menu_op:.2});\n\
+             background-image: none;\n\
              border-radius: 14px;\n\
-             border: 1px solid rgba(255, 255, 255, {rim_border:.2});\n\
-             box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, {rim_top:.2}), inset 0 -1px 0 0 rgba(255, 255, 255, {rim_bottom:.2}), inset 0 3px 6px -3px rgba(255, 255, 255, 0.16), inset 0 -4px 8px -3px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(0, 0, 0, 0.42);\n\
+             border: none;\n\
+             box-shadow: none;\n\
              color: #ffffff;\n\
          }}\n\
          scrollbar slider {{\n\
@@ -598,14 +594,7 @@ pub fn render_gtk3_css(pal: &RivetPalette) -> String {
     let [ar, ag, ab] = pal.accent_rgb;
     let (_window_op, _sidebar_op, _dialog_op, menu_op) = pal.surface_opacities();
     let spec = pal.glass_specular.clamp(0.2, 1.6);
-
-    let rim_border = (0.28 * spec).min(0.50);
-    let rim_top = (0.72 * spec).min(0.92);
-    let rim_side = (0.32 * spec).min(0.54);
-    let rim_bottom = (0.32 * spec).min(0.54);
-    let edge_ring = (0.22 * spec).min(0.42);
-    let bevel_top = (0.14 * spec).min(0.28);
-    let bevel_bot = (0.12 * spec).min(0.24);
+    let _ = spec;
 
     let t_fast = if pal.animated {
         "    transition: background-color 155ms cubic-bezier(0.22, 1.0, 0.36, 1.0), box-shadow 155ms cubic-bezier(0.22, 1.0, 0.36, 1.0);\n"
@@ -630,7 +619,7 @@ pub fn render_gtk3_css(pal: &RivetPalette) -> String {
          @define-color view_fg_color {fg_primary};\n\
          @define-color headerbar_bg_color rgb({rr}, {rg}, {rb});\n\
          @define-color sidebar_bg_color rgb({rr}, {rg}, {rb});\n\
-         @define-color popover_bg_color rgba(18, 20, 27, {menu_op:.2});\n\
+         @define-color popover_bg_color rgba(10, 12, 18, {menu_op:.2});\n\
          @define-color dialog_bg_color rgb({sr}, {sg}, {sb});\n\n\
          headerbar {{\n\
              background-color: rgb({rr}, {rg}, {rb});\n\
@@ -638,16 +627,11 @@ pub fn render_gtk3_css(pal: &RivetPalette) -> String {
              box-shadow: inset 0 -1px 0 0 rgba(255, 255, 255, 0.065);\n\
          }}\n\
          menu, .menu, .csd.popup, popover.background > contents, popover > contents {{\n\
-             background-color: rgba(18, 20, 27, {menu_op:.2});\n\
-             background-image: linear-gradient(180deg, rgba(255, 255, 255, {bevel_top:.2}) 0%, rgba(255, 255, 255, 0.0) 12%, rgba(255, 255, 255, 0.0) 86%, rgba(0, 0, 0, 0.24) 95%, rgba(255, 255, 255, {bevel_bot:.2}) 100%);\n\
+             background-color: rgba(10, 12, 18, {menu_op:.2});\n\
+             background-image: none;\n\
              border-radius: 18px;\n\
-             border: 1px solid rgba(255, 255, 255, {rim_border:.2});\n\
-             box-shadow: inset 0 1.5px 1px 0 rgba(255, 255, 255, {rim_top:.2}),\n\
-                         inset 1.5px 0 1.5px 0 rgba(255, 255, 255, {rim_side:.2}),\n\
-                         inset -1.5px 0 1.5px 0 rgba(255, 255, 255, 0.24),\n\
-                         inset 0 -1px 0.5px 0 rgba(255, 255, 255, {rim_bottom:.2}),\n\
-                         inset 0 -4px 6px -2px rgba(0, 0, 0, 0.44),\n\
-                         0 0 0 1px rgba(0, 0, 0, 0.42);\n\
+             border: none;\n\
+             box-shadow: inset 0 5px 10px -5px rgba(255, 255, 255, 0.14), inset 0 -6px 12px -4px rgba(0, 0, 0, 0.46);\n\
              color: #ffffff;\n\
          }}\n\
          menuitem, modelbutton {{\n\
@@ -656,44 +640,47 @@ pub fn render_gtk3_css(pal: &RivetPalette) -> String {
          {t_fast}\
          }}\n\
          menuitem:hover, menuitem:selected, modelbutton:hover, modelbutton:selected {{\n\
-             background-color: rgba(255, 255, 255, 0.05);\n\
-             background-image: linear-gradient(180deg, rgba(255, 255, 255, {bevel_top:.2}) 0%, rgba(255, 255, 255, 0.0) 16%, rgba(255, 255, 255, 0.0) 80%, rgba(0, 0, 0, 0.22) 94%, rgba(255, 255, 255, {bevel_bot:.2}) 100%);\n\
+             background-color: rgba(255, 255, 255, 0.055);\n\
+             background-image: radial-gradient(100% 100% at 50% 44%, rgba(255, 255, 255, 0.0) 58%, rgba(255, 255, 255, 0.065) 92%, rgba(0, 0, 0, 0.16) 100%);\n\
              color: #ffffff;\n\
-             box-shadow: inset 0 0 0 1px rgba(255, 255, 255, {edge_ring:.2}), inset 0 1.5px 1px 0 rgba(255, 255, 255, {rim_top:.2}), inset 0 -4px 6px -2px rgba(0, 0, 0, 0.40), 0 6px 16px rgba(0, 0, 0, 0.40);\n\
+             border: none;\n\
+             box-shadow: inset 0 4px 9px -4px rgba(255, 255, 255, 0.16), inset 0 -5px 10px -4px rgba(0, 0, 0, 0.52), 0 3px 8px rgba(0, 0, 0, 0.46);\n\
          }}\n\
          row:selected, treeview.view:selected, iconview:selected {{\n\
              border-radius: 12px;\n\
-             background-color: rgba(255, 255, 255, 0.05);\n\
-             background-image: linear-gradient(180deg, rgba(255, 255, 255, {bevel_top:.2}) 0%, rgba(255, 255, 255, 0.0) 16%, rgba(255, 255, 255, 0.0) 80%, rgba(0, 0, 0, 0.22) 94%, rgba(255, 255, 255, {bevel_bot:.2}) 100%);\n\
+             background-color: rgba(255, 255, 255, 0.045);\n\
+             background-image: radial-gradient(100% 100% at 50% 44%, rgba(255, 255, 255, 0.0) 60%, rgba(255, 255, 255, 0.065) 92%, rgba(0, 0, 0, 0.16) 100%);\n\
              color: #ffffff;\n\
-             box-shadow: inset 0 0 0 1px rgba(255, 255, 255, {edge_ring:.2}), inset 0 1.5px 1px 0 rgba(255, 255, 255, {rim_top:.2}), inset 0 -4px 6px -2px rgba(0, 0, 0, 0.40), 0 6px 16px rgba(0, 0, 0, 0.40);\n\
+             border: none;\n\
+             box-shadow: inset 0 5px 10px -5px rgba(255, 255, 255, 0.16), inset 0 -6px 12px -4px rgba(0, 0, 0, 0.58), 0 8px 22px -3px rgba(0, 0, 0, 0.58);\n\
          }}\n\
          switch {{\n\
              background-color: rgba(255, 255, 255, 0.07);\n\
-             border: 1px solid rgba(255, 255, 255, 0.12);\n\
+             border: none;\n\
              border-radius: 999px;\n\
          }}\n\
          switch:checked {{\n\
              background-color: rgba({ar}, {ag}, {ab}, 0.72);\n\
-             border-color: rgba(255, 255, 255, 0.26);\n\
+             border: none;\n\
          }}\n\
          switch slider, scale slider {{\n\
-             background-color: rgba(255, 255, 255, 0.24);\n\
-             background-image: linear-gradient(145deg, rgba(255, 255, 255, 0.42) 0%, rgba(255, 255, 255, 0.0) 38%, rgba(0, 0, 0, 0.14) 78%, rgba(255, 255, 255, 0.28) 100%);\n\
-             border: 1px solid rgba(255, 255, 255, 0.68);\n\
+             background-color: rgba(255, 255, 255, 0.12);\n\
+             background-image: radial-gradient(90% 90% at 38% 34%, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0.02) 48%, rgba(255, 255, 255, 0.16) 86%, rgba(0, 0, 0, 0.24) 100%);\n\
+             border: none;\n\
              border-radius: 999px;\n\
-             box-shadow: inset 0 1.5px 1px 0 rgba(255, 255, 255, 0.88), inset 0 -1.5px 3px 0 rgba(0, 0, 0, 0.36), 0 3px 8px rgba(0, 0, 0, 0.40);\n\
+             box-shadow: inset 0 3px 5px -2px rgba(255, 255, 255, 0.34), inset 0 -3px 5px -2px rgba(0, 0, 0, 0.48), 0 3px 8px rgba(0, 0, 0, 0.52);\n\
          }}\n\
          notebook > header > tabs > tab:checked {{\n\
              border-radius: 9px;\n\
-             background-color: rgba(255, 255, 255, 0.06);\n\
-             box-shadow: inset 0 0 0 1px rgba(255, 255, 255, {edge_ring:.2}), inset 0 1.5px 1px 0 rgba(255, 255, 255, {rim_top:.2});\n\
+             background-color: rgba(255, 255, 255, 0.055);\n\
+             border: none;\n\
+             box-shadow: inset 0 4px 9px -4px rgba(255, 255, 255, 0.16), inset 0 -5px 10px -4px rgba(0, 0, 0, 0.52), 0 3px 8px rgba(0, 0, 0, 0.46);\n\
          }}\n\
          tooltip.background, tooltip {{\n\
-             background-color: rgba(18, 20, 27, {menu_op:.2});\n\
+             background-color: rgba(10, 12, 18, {menu_op:.2});\n\
              border-radius: 14px;\n\
-             border: 1px solid rgba(255, 255, 255, {rim_border:.2});\n\
-             box-shadow: inset 0 1.5px 1px 0 rgba(255, 255, 255, {rim_top:.2}), 0 0 0 1px rgba(0, 0, 0, 0.42);\n\
+             border: none;\n\
+             box-shadow: none;\n\
              color: #ffffff;\n\
          }}\n\
          scrollbar slider {{\n\
@@ -751,20 +738,17 @@ fn apply_qt_and_kde(
 pub fn render_qt_qss(pal: &RivetPalette) -> String {
     let [vr, vg, vb] = pal.bg_void_rgb;
     let (_window_op, _sidebar_op, _dialog_op, menu_op) = pal.surface_opacities();
-    let spec = pal.glass_specular.clamp(0.2, 1.6);
     let menu_a = (menu_op * 255.0).round() as u8;
-    let rim_a = ((0.28 * spec).min(0.50) * 255.0).round() as u8;
-    let sel_edge_a = ((0.24 * spec).min(0.46) * 255.0).round() as u8;
     format!(
-        "/* Generated automatically by Rivet Solid Matte + Apple WWDC25 Clear 3D Liquid Glass */\n\
+        "/* Generated automatically by Rivet Solid Matte + Borderless Snell's Law Liquid Glass */\n\
          QMainWindow, QDialog {{\n\
              background-color: rgb({vr}, {vg}, {vb});\n\
              color: {fg};\n\
          }}\n\
          QMenu, QToolTip {{\n\
-             background-color: rgba(18, 20, 27, {menu_a});\n\
+             background-color: rgba(10, 12, 18, {menu_a});\n\
              color: #ffffff;\n\
-             border: 1px solid rgba(255, 255, 255, {rim_a});\n\
+             border: none;\n\
              border-radius: 18px;\n\
              padding: 6px;\n\
          }}\n\
@@ -773,9 +757,9 @@ pub fn render_qt_qss(pal: &RivetPalette) -> String {
              padding: 6px 14px;\n\
          }}\n\
          QMenu::item:selected {{\n\
-             background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(255, 255, 255, 36), stop:0.16 rgba(255, 255, 255, 12), stop:0.84 rgba(255, 255, 255, 10), stop:1 rgba(0, 0, 0, 52));\n\
+             background-color: rgba(255, 255, 255, 16);\n\
              color: #ffffff;\n\
-             border: 1px solid rgba(255, 255, 255, {sel_edge_a});\n\
+             border: none;\n\
              border-radius: 12px;\n\
          }}\n\
          QListView::item:hover, QTreeView::item:hover, QTableView::item:hover {{\n\
@@ -783,24 +767,24 @@ pub fn render_qt_qss(pal: &RivetPalette) -> String {
              border-radius: 12px;\n\
          }}\n\
          QListView::item:selected, QTreeView::item:selected, QTableView::item:selected {{\n\
-             background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(255, 255, 255, 36), stop:0.16 rgba(255, 255, 255, 12), stop:0.84 rgba(255, 255, 255, 10), stop:1 rgba(0, 0, 0, 52));\n\
+             background-color: rgba(255, 255, 255, 14);\n\
              color: #ffffff;\n\
-             border: 1px solid rgba(255, 255, 255, {sel_edge_a});\n\
+             border: none;\n\
              border-radius: 12px;\n\
          }}\n\
          QTabBar::tab:selected {{\n\
-             background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(255, 255, 255, 36), stop:0.16 rgba(255, 255, 255, 12), stop:0.84 rgba(255, 255, 255, 10), stop:1 rgba(0, 0, 0, 52));\n\
+             background-color: rgba(255, 255, 255, 14);\n\
              color: #ffffff;\n\
-             border: 1px solid rgba(255, 255, 255, {sel_edge_a});\n\
+             border: none;\n\
              border-radius: 9px;\n\
          }}\n\
          QFrame[frameShape=\"4\"], QFrame[frameShape=\"5\"] {{\n\
-             color: rgba(255, 255, 255, 18);\n\
+             color: rgba(255, 255, 255, 12);\n\
          }}\n\
          QLineEdit, QTextEdit, QPlainTextEdit, QSpinBox, QComboBox {{\n\
              background-color: #14151b;\n\
              color: {fg};\n\
-             border: 1px solid rgba(255, 255, 255, 18);\n\
+             border: 1px solid rgba(255, 255, 255, 12);\n\
              border-radius: 12px;\n\
              padding: 6px 10px;\n\
          }}\n\
@@ -810,13 +794,13 @@ pub fn render_qt_qss(pal: &RivetPalette) -> String {
          QPushButton {{\n\
              background-color: #252731;\n\
              color: {fg};\n\
-             border: 1px solid rgba(255, 255, 255, 20);\n\
+             border: none;\n\
              border-radius: 12px;\n\
              padding: 6px 14px;\n\
          }}\n\
          QPushButton:hover {{\n\
-             background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(255, 255, 255, 36), stop:0.16 rgba(255, 255, 255, 12), stop:0.84 rgba(255, 255, 255, 10), stop:1 rgba(0, 0, 0, 52));\n\
-             border: 1px solid rgba(255, 255, 255, {sel_edge_a});\n\
+             background-color: rgba(255, 255, 255, 16);\n\
+             border: none;\n\
          }}\n\\
          QPushButton:pressed {{\n\
              background-color: {accent};\n\
@@ -1087,13 +1071,13 @@ fn apply_btop(config_dir: &Path, pal: &RivetPalette) -> Result<(), String> {
 
 fn apply_hyprland_colors(config_dir: &Path, pal: &RivetPalette) -> Result<(), String> {
     let spec = pal.glass_specular.clamp(0.2, 1.6);
-    let a1 = ((0x24 as f64 * spec).round() as u32).clamp(0x10, 0x48);
-    let a2 = ((0x10 as f64 * spec).round() as u32).clamp(0x06, 0x24);
-    let a3 = ((0x10 as f64 * spec).round() as u32).clamp(0x06, 0x24);
-    let a4 = ((0x1c as f64 * spec).round() as u32).clamp(0x0c, 0x38);
-    let i1 = ((0x12 as f64 * spec).round() as u32).clamp(0x08, 0x28);
-    let i2 = ((0x08 as f64 * spec).round() as u32).clamp(0x04, 0x16);
-    let i3 = ((0x0c as f64 * spec).round() as u32).clamp(0x06, 0x1e);
+    let a1 = ((0x10 as f64 * spec).round() as u32).clamp(0x06, 0x20);
+    let a2 = ((0x06 as f64 * spec).round() as u32).clamp(0x02, 0x10);
+    let a3 = ((0x06 as f64 * spec).round() as u32).clamp(0x02, 0x10);
+    let a4 = ((0x0c as f64 * spec).round() as u32).clamp(0x04, 0x1a);
+    let i1 = ((0x08 as f64 * spec).round() as u32).clamp(0x04, 0x14);
+    let i2 = ((0x04 as f64 * spec).round() as u32).clamp(0x02, 0x0a);
+    let i3 = ((0x06 as f64 * spec).round() as u32).clamp(0x02, 0x0e);
     let hypr_colors = format!(
         "# Generated automatically by Rivet System-Wide Theming\n\
          $rivet_bg = rgb({bg})\n\
@@ -1233,7 +1217,9 @@ mod tests {
         assert!(gtk4.contains("@define-color accent_color #d97745;"));
         assert!(gtk4.contains("@define-color window_bg_color rgb(20, 21, 26);"));
         assert!(gtk4.contains("@define-color sidebar_bg_color rgb(26, 27, 34);"));
-        assert!(gtk4.contains("0.28)")); // crystal-clear right-click glass menu
+        assert!(gtk4.contains("0.14)")); // ultra-clear hollow drop menu
+        assert!(gtk4.contains("border: none;"));
+        assert!(!gtk4.contains("inset 0 0 0 1px rgba(255, 255, 255, 0.34)"));
         assert!(gtk4.contains("gridview > child:selected"));
         assert!(gtk4.contains("@keyframes rivetGlassBloom"));
         assert!(gtk4.contains("backdrop-filter:"));

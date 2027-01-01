@@ -33,6 +33,7 @@ pub struct ThemeConfig {
     pub glass_preset: GlassMaterialPreset,
     pub glass_refraction: f64,
     pub glass_specular: f64,
+    pub glass_thickness: f64,
     pub sync_gtk: bool,
     pub sync_qt: bool,
     pub sync_terminals: bool,
@@ -53,6 +54,7 @@ impl Default for ThemeConfig {
             glass_preset: GlassMaterialPreset::Clear,
             glass_refraction: 1.0,
             glass_specular: 1.0,
+            glass_thickness: 24.0,
             sync_gtk: true,
             sync_qt: true,
             sync_terminals: true,
@@ -111,6 +113,7 @@ pub struct LockScreenConfig {
     pub clock_rounded: bool,
     pub glass_refraction: f64,
     pub glass_rim_opacity: f64,
+    pub glass_thickness: f64,
     pub plain_card_opacity: f64,
     pub font_family: String,
     pub clock_font_family: String,
@@ -135,6 +138,7 @@ impl Default for LockScreenConfig {
             clock_rounded: true,
             glass_refraction: 1.0,
             glass_rim_opacity: 1.0,
+            glass_thickness: 14.0,
             plain_card_opacity: 0.42,
             font_family: "Inter".to_string(),
             clock_font_family: "Inter Display".to_string(),
@@ -276,11 +280,13 @@ impl RivetConfig {
         self.theme.system_opacity = self.theme.system_opacity.clamp(0.60, 0.98);
         self.theme.glass_refraction = self.theme.glass_refraction.clamp(0.0, 1.6);
         self.theme.glass_specular = self.theme.glass_specular.clamp(0.2, 1.6);
+        self.theme.glass_thickness = self.theme.glass_thickness.clamp(6.0, 44.0);
         self.notch.clock_size_scale = self.notch.clock_size_scale.clamp(0.75, 1.4);
         self.notch.visualizer_sensitivity = self.notch.visualizer_sensitivity.clamp(0.4, 2.5);
         self.notch.notification_dot_timeout_secs =
             self.notch.notification_dot_timeout_secs.clamp(5, 300);
         self.lock_screen.clock_size = self.lock_screen.clock_size.clamp(64.0, 150.0);
+        self.lock_screen.glass_thickness = self.lock_screen.glass_thickness.clamp(6.0, 32.0);
         self.lock_screen.scrim_opacity = self.lock_screen.scrim_opacity.clamp(0.0, 0.85);
         self.lock_screen.aod_timeout_secs = self.lock_screen.aod_timeout_secs.clamp(5, 180);
         self.dock.icon_size = self.dock.icon_size.clamp(32.0, 64.0);
@@ -403,6 +409,7 @@ mod tests {
         assert!(default_cfg.lock_screen.clock_rounded);
         assert!((default_cfg.lock_screen.glass_refraction - 1.0).abs() < 1e-6);
         assert!((default_cfg.lock_screen.glass_rim_opacity - 1.0).abs() < 1e-6);
+        assert!((default_cfg.lock_screen.glass_thickness - 14.0).abs() < 1e-6);
         assert!((default_cfg.lock_screen.plain_card_opacity - 0.42).abs() < 1e-6);
 
         let mut plain_cfg = default_cfg.clone();
@@ -433,11 +440,13 @@ mod tests {
         assert_eq!(legacy.theme.glass_preset, GlassMaterialPreset::Clear);
         assert!((legacy.theme.glass_refraction - 1.0).abs() < 1e-6);
         assert!((legacy.theme.glass_specular - 1.0).abs() < 1e-6);
+        assert!((legacy.theme.glass_thickness - 24.0).abs() < 1e-6);
 
         let mut custom = legacy;
         custom.theme.glass_preset = GlassMaterialPreset::Balanced;
         custom.theme.glass_refraction = 1.35;
         custom.theme.glass_specular = 0.85;
+        custom.theme.glass_thickness = 30.0;
         custom.clamp_values();
         let encoded = toml::to_string(&custom).expect("serialize theme config");
         let (decoded, warn2) = RivetConfig::parse_or_default(&encoded);
@@ -445,5 +454,6 @@ mod tests {
         assert_eq!(decoded.theme.glass_preset, GlassMaterialPreset::Balanced);
         assert!((decoded.theme.glass_refraction - 1.35).abs() < 1e-6);
         assert!((decoded.theme.glass_specular - 0.85).abs() < 1e-6);
+        assert!((decoded.theme.glass_thickness - 30.0).abs() < 1e-6);
     }
 }

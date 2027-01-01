@@ -381,25 +381,26 @@ pub fn apply_liquid_glass_compositor(
     preset: rivet_core::config::GlassMaterialPreset,
     refraction_scale: f64,
     specular_scale: f64,
+    thickness_px: f64,
 ) {
     use rivet_core::config::GlassMaterialPreset;
     let refr_mul = refraction_scale.clamp(0.0, 1.6);
     let _spec_mul = specular_scale.clamp(0.2, 1.6);
-    let (base_refr, base_bulb, base_clarity, blur_size, blur_passes, aberration, tint) =
-        match preset {
-            GlassMaterialPreset::Clear => (42.0, 18.0, 0.96, 2, 1, 0.036, "rgba(ffffff04)"),
-            GlassMaterialPreset::Balanced => (28.0, 18.0, 0.80, 3, 1, 0.022, "rgba(ffffff08)"),
-            GlassMaterialPreset::Frosted => (20.0, 20.0, 0.42, 5, 2, 0.012, "rgba(ffffff0c)"),
-        };
-    let refraction = (base_refr * refr_mul).clamp(0.0, 56.0);
-    let bulb = (base_bulb * (0.80 + 0.20 * refr_mul)).clamp(10.0, 26.0);
+    let (base_refr, base_clarity, blur_size, blur_passes, aberration, tint) = match preset {
+        GlassMaterialPreset::Clear => (38.0, 0.99, 2, 1, 0.036, "rgba(ffffff00)"),
+        GlassMaterialPreset::Balanced => (32.0, 0.84, 2, 1, 0.028, "rgba(ffffff04)"),
+        GlassMaterialPreset::Frosted => (22.0, 0.45, 4, 2, 0.014, "rgba(ffffff08)"),
+    };
+    let refraction = (base_refr * refr_mul).clamp(0.0, 48.0);
+    // Curved refraction border width depends directly on shell glass thickness.
+    let bulb = thickness_px.clamp(6.0, 44.0);
     let clarity = base_clarity;
 
     // Hyprland 0.57.2 Lua mode accepts `hyprctl eval 'hl.config(...)'` for live updates.
     // Keep `new_optimizations = false` so popups refract parent window content cleanly,
-    // and `bulb` tightly bounded so refraction stays strictly along the 3D border.
+    // and `popups_ignorealpha = 0.10` strictly below `Clear` menu alpha (`0.14`).
     let lua_expr = format!(
-        "hl.config({{ decoration = {{ blur = {{ variant = 8, size = {blur_size}, passes = {blur_passes}, ignore_opacity = true, new_optimizations = false, contrast = 1.04, brightness = 1.03, vibrancy = 0.22, vibrancy_darkness = 0.0, popups = true, popups_ignorealpha = 0.20, acrylic = {{ refraction = {refraction:.1}, bulb = {bulb:.1}, clarity = {clarity:.2}, aberration = {aberration:.3}, tint = \"{tint}\" }} }} }} }})"
+        "hl.config({{ decoration = {{ blur = {{ variant = 8, size = {blur_size}, passes = {blur_passes}, ignore_opacity = true, new_optimizations = false, contrast = 1.02, brightness = 1.01, vibrancy = 0.15, vibrancy_darkness = 0.0, popups = true, popups_ignorealpha = 0.10, acrylic = {{ refraction = {refraction:.1}, bulb = {bulb:.1}, clarity = {clarity:.2}, aberration = {aberration:.3}, tint = \"{tint}\" }} }} }} }})"
     );
     let _ = Command::new("/usr/bin/hyprctl")
         .args(["eval", &lua_expr])
@@ -407,7 +408,7 @@ pub fn apply_liquid_glass_compositor(
 
     update_hyprland_lua_key("size", &blur_size.to_string());
     update_hyprland_lua_key("passes", &blur_passes.to_string());
-    update_hyprland_lua_key("popups_ignorealpha", "0.20");
+    update_hyprland_lua_key("popups_ignorealpha", "0.10");
     update_hyprland_lua_key("refraction", &format!("{refraction:.1}"));
     update_hyprland_lua_key("bulb", &format!("{bulb:.1}"));
     update_hyprland_lua_key("clarity", &format!("{clarity:.2}"));

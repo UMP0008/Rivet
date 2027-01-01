@@ -9,3 +9,4 @@ gtk.workspace = true
 pangocairo.workspace = true
 rivet-core.workspace = true
 rivet-services.workspace = true
+rivet-ui.workspace = true

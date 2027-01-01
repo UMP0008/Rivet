@@ -229,56 +229,7 @@ impl LockAnim {
 type MediaCallback = Rc<dyn Fn(MediaCommand)>;
 
 /// Raw BGRA pixel buffer of the crisp wallpaper for real-time SDF Snell's Law refraction.
-struct BgPixels {
-    w: i32,
-    h: i32,
-    stride: i32,
-    data: Vec<u8>,
-}
-
-impl BgPixels {
-    fn sample_bilinear(&self, fx: f64, fy: f64) -> (f64, f64, f64) {
-        let max_x = (self.w - 1).max(0) as f64;
-        let max_y = (self.h - 1).max(0) as f64;
-        let x = fx.clamp(0.0, max_x);
-        let y = fy.clamp(0.0, max_y);
-        let x0 = x.floor() as i32;
-        let y0 = y.floor() as i32;
-        let x1 = (x0 + 1).min(self.w - 1);
-        let y1 = (y0 + 1).min(self.h - 1);
-        let tx = x - x0 as f64;
-        let ty = y - y0 as f64;
-
-        let at = |px: i32, py: i32| -> (f64, f64, f64) {
-            let idx = (py as usize) * (self.stride as usize) + (px as usize) * 4;
-            if idx + 2 < self.data.len() {
-                (
-                    self.data[idx + 2] as f64 / 255.0,
-                    self.data[idx + 1] as f64 / 255.0,
-                    self.data[idx] as f64 / 255.0,
-                )
-            } else {
-                (0.0, 0.0, 0.0)
-            }
-        };
-
-        let c00 = at(x0, y0);
-        let c10 = at(x1, y0);
-        let c01 = at(x0, y1);
-        let c11 = at(x1, y1);
-        let r0 = c00.0 + (c10.0 - c00.0) * tx;
-        let g0 = c00.1 + (c10.1 - c00.1) * tx;
-        let b0 = c00.2 + (c10.2 - c00.2) * tx;
-        let r1 = c01.0 + (c11.0 - c01.0) * tx;
-        let g1 = c01.1 + (c11.1 - c01.1) * tx;
-        let b1 = c01.2 + (c11.2 - c01.2) * tx;
-        (
-            r0 + (r1 - r0) * ty,
-            g0 + (g1 - g0) * ty,
-            b0 + (b1 - b0) * ty,
-        )
-    }
-}
+type BgPixels = rivet_ui::liquid_glass::BgPixelBuffer;
 
 struct CachedGlassClock {
     /// (time_str, font_desc, bg_w, bg_h, shift_x_px, cur_y_px, scale_milli, round_tenths, refr_pct, rim_pct)
@@ -2143,6 +2094,7 @@ fn draw_lock_pill(
             is_error,
             cfg.glass_refraction,
             cfg.glass_rim_opacity,
+            cfg.glass_thickness,
         ),
         LockScreenStyle::Plain => {
             draw_plain_pill(cr, x, y, w, h, r, cfg.plain_card_opacity, alpha, is_error)
@@ -2150,9 +2102,9 @@ fn draw_lock_pill(
     }
 }
 
-/// Renders authentic Apple WWDC25 Clear Liquid Glass (v8):
-/// silky 1.5px antialiased borders, bell-shaped Fresnel specular rim, floating-just-over-surface
-/// 2-layer 3D shadow with translucent bottom caustic pool, and 3-tap meniscus refraction.
+/// Renders borderless Snell's Law hollow liquid glass using the shared `rivet-ui` optical engine:
+/// slight continuous body displacement, curved front-border refraction scaled by `glass_thickness`,
+/// Cauchy RGB dispersion, and Schlick Fresnel grazing reflection (zero painted white borders).
 #[allow(clippy::too_many_arguments)]
 fn draw_liquid_glass_pill(
     cr: &cairo::Context,
@@ -2166,181 +2118,27 @@ fn draw_liquid_glass_pill(
     is_error: bool,
     glass_refraction: f64,
     glass_rim_opacity: f64,
+    glass_thickness: f64,
 ) {
-    if w <= 2.0 || h <= 2.0 || alpha <= 0.005 {
-        return;
-    }
-
-    let refr_scale = glass_refraction.clamp(0.25, 1.75);
-    let rim_scale = glass_rim_opacity.clamp(0.0, 1.5);
-
-    let sh_pad = 2_i32;
-    let pad_f = sh_pad as f64;
-    let iw = w.ceil() as i32;
-    let ih = h.ceil() as i32;
-    let surf_w = iw + sh_pad * 2;
-    let surf_h = ih + sh_pad * 2;
-
-    if let Ok(mut glass) = cairo::ImageSurface::create(cairo::Format::ARgb32, surf_w, surf_h) {
-        let half_w = w * 0.5;
-        let half_h = h * 0.5;
-        let rad = r.min(half_w).min(half_h);
-        let bevel_px = (h * 0.205).clamp(7.0, 13.0);
-        let max_throw = (h * 1.28).clamp(36.0, 96.0) * refr_scale;
-        let vol_w = (h * 0.455).clamp(15.0, 34.0);
-
-        let l1_len = (0.64_f64 * 0.64 + 0.77 * 0.77).sqrt();
-        let l1x = -0.64 / l1_len;
-        let l1y = -0.77 / l1_len;
-        let l2_len = (0.60_f64 * 0.60 + 0.80 * 0.80).sqrt();
-        let l2x = 0.60 / l2_len;
-        let l2y = 0.80 / l2_len;
-
-        let sdf_box = |px_v: f64, py_v: f64| -> f64 {
-            let qx = px_v.abs() - half_w + rad;
-            let qy = py_v.abs() - half_h + rad;
-            let ox = qx.max(0.0);
-            let oy = qy.max(0.0);
-            qx.max(qy).min(0.0) + (ox * ox + oy * oy).sqrt() - rad
-        };
-
-        let throw_at = |ed: f64| -> f64 {
-            let ts = (1.0 - ed.max(0.0) / bevel_px).clamp(0.0, 1.0);
-            (ts * ts * (0.22 + 0.78 * ts.powf(1.8))) * max_throw
-        };
-
-        let (sr, sg, sb) = if is_error {
-            (1.0, 0.36, 0.32)
-        } else {
-            (1.0, 1.0, 1.0)
-        };
-
-        let stride = glass.stride() as usize;
-        if let Ok(mut data) = glass.data() {
-            for py in 0..surf_h {
-                let fy = py as f64 + 0.5 - pad_f;
-                let p_y = fy - half_h;
-                let row_off = (py as usize) * stride;
-
-                for px in 0..surf_w {
-                    let fx = px as f64 + 0.5 - pad_f;
-                    let p_x = fx - half_w;
-
-                    // Exact rounded-box SDF with true 4x RGSS MSAA for silky borders
-                    let d = sdf_box(p_x, p_y);
-                    let mut mask = 0.0;
-                    let mut rim_band_aa = 0.0;
-                    for &(ox, oy) in &[
-                        (-0.125, -0.375),
-                        (0.375, -0.125),
-                        (-0.375, 0.125),
-                        (0.125, 0.375),
-                    ] {
-                        let ds = sdf_box(p_x + ox, p_y + oy);
-                        mask += 0.25 * smoothstep(0.65, -0.65, ds);
-                        rim_band_aa +=
-                            0.25 * smoothstep(-0.2, 1.0, -ds) * smoothstep(2.9, 1.0, -ds);
-                    }
-                    if mask <= 0.001 {
-                        continue;
-                    }
-                    let idx = row_off + (px as usize) * 4;
-
-                    // C1-smooth analytical outward normal of rounded-box SDF
-                    let qx = p_x.abs() - half_w + rad;
-                    let qy = p_y.abs() - half_h + rad;
-                    let sx = if p_x < 0.0 { -1.0 } else { 1.0 };
-                    let sy = if p_y < 0.0 { -1.0 } else { 1.0 };
-                    let (gx, gy) = if qx > 0.0 || qy > 0.0 {
-                        let ox_n = qx.max(0.0);
-                        let oy_n = qy.max(0.0);
-                        let len = (ox_n * ox_n + oy_n * oy_n).sqrt().max(1e-6);
-                        (ox_n / len, oy_n / len)
-                    } else if qx > qy {
-                        (1.0, 0.0)
-                    } else {
-                        (0.0, 1.0)
-                    };
-                    let nx = gx * sx;
-                    let ny = gy * sy;
-
-                    let edge_dist = (-d).max(0.0);
-                    let t = (1.0 - edge_dist / bevel_px).clamp(0.0, 1.0);
-                    let wx = x + fx;
-                    let wy = y + fy;
-
-                    // 3-tap radial supersampled narrow-bevel high-throw refraction
-                    let (mut cr_v, mut cg_v, mut cb_v) = if let Some(bg) = cached_bg_pixels {
-                        if t > 0.001 {
-                            let mut r_acc = 0.0;
-                            let mut g_acc = 0.0;
-                            let mut b_acc = 0.0;
-                            for &(off_ed, wt) in &[(-0.36, 0.25), (0.0, 0.50), (0.36, 0.25)] {
-                                let rm = throw_at(edge_dist + off_ed);
-                                r_acc +=
-                                    wt * bg
-                                        .sample_bilinear(wx - nx * rm * 0.975, wy - ny * rm * 0.975)
-                                        .0;
-                                g_acc += wt * bg.sample_bilinear(wx - nx * rm, wy - ny * rm).1;
-                                b_acc +=
-                                    wt * bg
-                                        .sample_bilinear(wx - nx * rm * 1.025, wy - ny * rm * 1.025)
-                                        .2;
-                            }
-                            (r_acc, g_acc, b_acc)
-                        } else {
-                            bg.sample_bilinear(wx, wy)
-                        }
-                    } else {
-                        (0.18, 0.20, 0.24)
-                    };
-
-                    let ndl1 = (nx * l1x + ny * l1y).max(0.0);
-                    let ndl2 = (nx * l2x + ny * l2y).max(0.0);
-
-                    // 1) Rich 3D internal glass volume depth on bottom-right dome
-                    let vt = (1.0 - edge_dist / vol_w).clamp(0.0, 1.0);
-                    let v_slope = vt * vt * (3.0 - 2.0 * vt);
-                    let inner_band = smoothstep(0.9, 3.2, edge_dist);
-                    let inner_shade = 1.0 - (0.025 + 0.16 * ndl2.powf(1.25)) * v_slope * inner_band;
-                    cr_v *= inner_shade;
-                    cg_v *= inner_shade;
-                    cb_v *= inner_shade;
-
-                    // 2) Silky, soft translucent Apple glass rim (zero harsh wire, zero dark rim)
-                    let rim_mix = if is_error {
-                        rim_band_aa * 0.68
-                    } else {
-                        let aniso_rim =
-                            rim_band_aa * (0.48 * ndl1.powf(1.65) + 0.36 * ndl2.powf(1.95));
-                        let corner_kiss = ndl1.powf(5.0) * t.powf(2.2) * 0.14;
-                        let dome_catch = ndl1.powf(2.6)
-                            * smoothstep(7.5, 1.2, edge_dist)
-                            * smoothstep(0.0, 1.4, edge_dist)
-                            * 0.13;
-                        ((aniso_rim + corner_kiss + dome_catch) * rim_scale).min(0.75)
-                    };
-
-                    cr_v = (cr_v + (sr - cr_v) * rim_mix).clamp(0.0, 1.0);
-                    cg_v = (cg_v + (sg - cg_v) * rim_mix).clamp(0.0, 1.0);
-                    cb_v = (cb_v + (sb - cb_v) * rim_mix).clamp(0.0, 1.0);
-
-                    // Pure shadowless premultiplied clear liquid glass
-                    let out_a = (mask * alpha).clamp(0.0, 1.0);
-                    data[idx] = (cb_v * out_a * 255.0 + 0.5) as u8;
-                    data[idx + 1] = (cg_v * out_a * 255.0 + 0.5) as u8;
-                    data[idx + 2] = (cr_v * out_a * 255.0 + 0.5) as u8;
-                    data[idx + 3] = (out_a * 255.0 + 0.5) as u8;
-                }
-            }
-        }
-        glass.mark_dirty();
-
-        cr.save().ok();
-        let _ = cr.set_source_surface(&glass, x.floor() - pad_f, y.floor() - pad_f);
-        let _ = cr.paint();
-        cr.restore().ok();
-    }
+    let params = rivet_ui::liquid_glass::HollowGlassParams {
+        thickness_px: glass_thickness.clamp(6.0, 32.0),
+        ior: 1.50,
+        lift_px: 14.0,
+        refraction_scale: glass_refraction.clamp(0.25, 1.75),
+        fresnel_scale: glass_rim_opacity.clamp(0.0, 1.5),
+    };
+    rivet_ui::liquid_glass::draw_hollow_liquid_glass_pill(
+        cr,
+        x,
+        y,
+        w,
+        h,
+        r,
+        cached_bg_pixels,
+        alpha,
+        is_error,
+        &params,
+    );
 }
 
 fn load_rivet_logo_pixbuf(size: i32) -> Option<Pixbuf> {

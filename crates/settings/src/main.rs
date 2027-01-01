@@ -73,6 +73,11 @@ impl AppCtx {
 
 /// Resolves the live accent color: uses the active wallpaper's extracted RGB when
 /// `theme.use_wallpaper_accent` is enabled, otherwise falls back to `theme.accent_color`.
+fn initial_accent_for_preview(ctx: &AppCtx) -> String {
+    let theme = ThemeState::load();
+    resolve_effective_accent(&ctx.cfg.borrow(), &theme)
+}
+
 fn resolve_effective_accent(cfg: &RivetConfig, theme: &ThemeState) -> String {
     if cfg.theme.use_wallpaper_accent
         && let Some([r, g, b]) = theme.accent_rgb
@@ -967,6 +972,94 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
     ));
 
     targets_box.append(&row_sep());
+    let snell_preview = DrawingArea::new();
+    snell_preview.set_content_height(128);
+    snell_preview.set_hexpand(true);
+    snell_preview.set_margin_top(6);
+    snell_preview.set_margin_bottom(6);
+    let preview_cfg = ctx.cfg.clone();
+    let preview_accent = initial_accent_for_preview(ctx);
+    snell_preview.set_draw_func(move |_, cr, width, height| {
+        let w = width.max(1);
+        let h = height.max(1);
+        let (thick, refr, spec) = {
+            let c = preview_cfg.borrow();
+            (
+                c.theme.glass_thickness,
+                c.theme.glass_refraction,
+                c.theme.glass_specular,
+            )
+        };
+        if let Ok(mut bg_surf) = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, w, h)
+        {
+            if let Ok(bcr) = gtk::cairo::Context::new(&bg_surf) {
+                bcr.set_source_rgb(0.08, 0.085, 0.11);
+                let _ = bcr.paint();
+
+                // Crisp architectural grid lines make body shift and curved border refraction obvious.
+                bcr.set_source_rgba(1.0, 1.0, 1.0, 0.14);
+                bcr.set_line_width(1.2);
+                let mut gx = 0.0;
+                while gx < w as f64 {
+                    bcr.move_to(gx, 0.0);
+                    bcr.line_to(gx, h as f64);
+                    gx += 22.0;
+                }
+                let mut gy = 0.0;
+                while gy < h as f64 {
+                    bcr.move_to(0.0, gy);
+                    bcr.line_to(w as f64, gy);
+                    gy += 22.0;
+                }
+                let _ = bcr.stroke();
+
+                // Diagonal accent ribbon to showcase Snell's Law bending and Cauchy dispersion.
+                let (ar, ag, ab) = parse_hex_rgb(&preview_accent, (0.58, 0.48, 0.90));
+                bcr.set_source_rgba(ar, ag, ab, 0.72);
+                bcr.rectangle(0.0, h as f64 * 0.42, w as f64, 18.0);
+                let _ = bcr.fill();
+            }
+            bg_surf.flush();
+            let stride = bg_surf.stride();
+            let buf = bg_surf
+                .data()
+                .ok()
+                .map(|d| rivet_ui::liquid_glass::BgPixelBuffer {
+                    w,
+                    h,
+                    stride,
+                    data: d.to_vec(),
+                });
+            let _ = cr.set_source_surface(&bg_surf, 0.0, 0.0);
+            let _ = cr.paint();
+            let drop_w = (w as f64 * 0.62).clamp(180.0, 380.0);
+            let drop_h = (h as f64 * 0.60).clamp(60.0, 80.0);
+            let drop_x = (w as f64 - drop_w) * 0.5;
+            let drop_y = (h as f64 - drop_h) * 0.5;
+            let params = rivet_ui::liquid_glass::HollowGlassParams {
+                thickness_px: thick.clamp(6.0, 44.0),
+                ior: 1.50,
+                lift_px: 14.0,
+                refraction_scale: refr.clamp(0.0, 1.6),
+                fresnel_scale: spec.clamp(0.2, 1.6),
+            };
+            rivet_ui::liquid_glass::draw_hollow_liquid_glass_pill(
+                cr,
+                drop_x,
+                drop_y,
+                drop_w,
+                drop_h,
+                drop_h * 0.5,
+                buf.as_ref(),
+                1.0,
+                false,
+                &params,
+            );
+        }
+    });
+    targets_box.append(&snell_preview);
+
+    targets_box.append(&row_sep());
     let preset_row = setting_row(
         "Liquid Glass Style",
         "Controls optical clarity of right-click menus, selections, and glass controls",
@@ -989,11 +1082,16 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
         }
         let ctx_gp = ctx.clone();
         let gpw = gp_widgets.clone();
+        let prev_gp = snell_preview.clone();
         b.connect_clicked(move |_| {
-            let (refr, spec) = {
+            let (refr, spec, thick) = {
                 let mut c = ctx_gp.cfg.borrow_mut();
                 c.theme.glass_preset = gp;
-                (c.theme.glass_refraction, c.theme.glass_specular)
+                (
+                    c.theme.glass_refraction,
+                    c.theme.glass_specular,
+                    c.theme.glass_thickness,
+                )
             };
             for (k, btn) in gpw.borrow().iter() {
                 if *k == gp {
@@ -1002,7 +1100,8 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
                     btn.remove_css_class("active");
                 }
             }
-            hypr::apply_liquid_glass_compositor(gp, refr, spec);
+            hypr::apply_liquid_glass_compositor(gp, refr, spec, thick);
+            prev_gp.queue_draw();
             ctx_gp.save_and_reload("Liquid Glass style updated");
         });
         gp_widgets.borrow_mut().push((gp, b.clone()));
@@ -1012,11 +1111,41 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
     targets_box.append(&preset_row);
 
     targets_box.append(&row_sep());
+    let cur_thick = ctx.cfg.borrow().theme.glass_thickness.round();
+    let ctx_thick = ctx.clone();
+    let prev_thick = snell_preview.clone();
+    targets_box.append(&slider_row(
+        "Liquid Glass Thickness",
+        "Shell thickness controls the width of curved border refraction",
+        6.0,
+        44.0,
+        1.0,
+        cur_thick,
+        "px",
+        move |v| {
+            let thick = v.clamp(6.0, 44.0);
+            let (gp, refr, spec) = {
+                let mut c = ctx_thick.cfg.borrow_mut();
+                c.theme.glass_thickness = thick;
+                (
+                    c.theme.glass_preset,
+                    c.theme.glass_refraction,
+                    c.theme.glass_specular,
+                )
+            };
+            hypr::apply_liquid_glass_compositor(gp, refr, spec, thick);
+            prev_thick.queue_draw();
+            ctx_thick.save_and_reload("Liquid Glass thickness updated");
+        },
+    ));
+
+    targets_box.append(&row_sep());
     let cur_refr = (ctx.cfg.borrow().theme.glass_refraction * 100.0).round();
     let ctx_refr = ctx.clone();
+    let prev_refr = snell_preview.clone();
     targets_box.append(&slider_row(
         "Optical Edge Refraction",
-        "Curved-lens distortion along the 3D glass border of menus and popovers",
+        "Snell's Law bending strength along curved liquid glass edges",
         0.0,
         150.0,
         5.0,
@@ -1024,12 +1153,17 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
         "%",
         move |v| {
             let refr = (v / 100.0).clamp(0.0, 1.6);
-            let (gp, spec) = {
+            let (gp, spec, thick) = {
                 let mut c = ctx_refr.cfg.borrow_mut();
                 c.theme.glass_refraction = refr;
-                (c.theme.glass_preset, c.theme.glass_specular)
+                (
+                    c.theme.glass_preset,
+                    c.theme.glass_specular,
+                    c.theme.glass_thickness,
+                )
             };
-            hypr::apply_liquid_glass_compositor(gp, refr, spec);
+            hypr::apply_liquid_glass_compositor(gp, refr, spec, thick);
+            prev_refr.queue_draw();
             ctx_refr.save_and_reload("Optical refraction updated");
         },
     ));
@@ -1037,9 +1171,10 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
     targets_box.append(&row_sep());
     let cur_spec = (ctx.cfg.borrow().theme.glass_specular * 100.0).round();
     let ctx_spec = ctx.clone();
+    let prev_spec = snell_preview.clone();
     targets_box.append(&slider_row(
-        "Fresnel Rim Highlights",
-        "Intensity of directional top-left catchlights and glass edge rims",
+        "Fresnel Grazing Reflection",
+        "Physical Schlick Fresnel sheen along steeply curved glass edges",
         20.0,
         150.0,
         5.0,
@@ -1047,13 +1182,18 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
         "%",
         move |v| {
             let spec = (v / 100.0).clamp(0.2, 1.6);
-            let (gp, refr) = {
+            let (gp, refr, thick) = {
                 let mut c = ctx_spec.cfg.borrow_mut();
                 c.theme.glass_specular = spec;
-                (c.theme.glass_preset, c.theme.glass_refraction)
+                (
+                    c.theme.glass_preset,
+                    c.theme.glass_refraction,
+                    c.theme.glass_thickness,
+                )
             };
-            hypr::apply_liquid_glass_compositor(gp, refr, spec);
-            ctx_spec.save_and_reload("Fresnel rim highlights updated");
+            hypr::apply_liquid_glass_compositor(gp, refr, spec, thick);
+            prev_spec.queue_draw();
+            ctx_spec.save_and_reload("Fresnel reflection updated");
         },
     ));
 
@@ -1432,6 +1572,22 @@ fn build_lock_page(ctx: &AppCtx) -> GtkBox {
         },
     ));
 
+    liquid_group.append(&row_sep());
+    let cur_lthick = ctx.cfg.borrow().lock_screen.glass_thickness.round();
+    let ctx_lthick = ctx.clone();
+    liquid_group.append(&slider_row(
+        "Glass Thickness",
+        "Controls the width of curved border refraction on lock screen glass",
+        6.0,
+        32.0,
+        1.0,
+        cur_lthick,
+        "px",
+        move |v| {
+            ctx_lthick.cfg.borrow_mut().lock_screen.glass_thickness = v.clamp(6.0, 32.0);
+            ctx_lthick.save_and_reload("Glass thickness saved");
+        },
+    ));
     liquid_group.append(&row_sep());
     let cur_refr = ctx.cfg.borrow().lock_screen.glass_refraction * 100.0;
     let ctx_refr = ctx.clone();

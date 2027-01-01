@@ -837,6 +837,7 @@ dependencies = [
  "pangocairo",
  "rivet-core",
  "rivet-services",
+ "rivet-ui",
 ]
 
 [[package]]
@@ -883,6 +884,7 @@ dependencies = [
  "gtk4",
  "rivet-core",
  "rivet-desktop-widgets",
+ "rivet-ui",
  "serde_json",
 ]
 
