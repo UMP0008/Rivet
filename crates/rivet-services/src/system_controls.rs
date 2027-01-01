@@ -179,38 +179,45 @@ async fn execute_single_cmd(
             }
         }
         SystemControlCommand::ScanWifi { rescan } => {
-            let nets = scan_wifi_networks(rescan).await;
-            let mut snap = query_snapshot(sys_conn, hypr).await;
-            snap.wifi_networks = Some(nets);
-            let _ = snap_tx.send(snap).await;
+            let tx = snap_tx.clone();
+            let conn = sys_conn.cloned();
+            let hypr_c = hypr.cloned();
+            tokio::spawn(async move {
+                let nets = scan_wifi_networks(rescan).await;
+                let mut snap = query_snapshot(conn.as_ref(), hypr_c.as_ref()).await;
+                snap.wifi_networks = Some(nets);
+                snap.wifi_status = Some(String::new());
+                let _ = tx.send(snap).await;
+            });
         }
         SystemControlCommand::ConnectWifi { ssid, mut password } => {
-            let status_msg = connect_wifi_network(&ssid, password.as_deref()).await;
-            if let Some(ref mut pw) = password {
-                crate::auth::zeroize_string(pw);
-            }
-            let nets = scan_wifi_networks(false).await;
-            let mut snap = query_snapshot(sys_conn, hypr).await;
-            snap.wifi_networks = Some(nets);
-            snap.wifi_status = Some(status_msg);
-            let _ = snap_tx.send(snap).await;
+            let tx = snap_tx.clone();
+            let conn = sys_conn.cloned();
+            let hypr_c = hypr.cloned();
+            tokio::spawn(async move {
+                let status_msg = connect_wifi_network(&ssid, password.as_deref()).await;
+                if let Some(ref mut pw) = password {
+                    crate::auth::zeroize_string(pw);
+                }
+                let nets = scan_wifi_networks(false).await;
+                let mut snap = query_snapshot(conn.as_ref(), hypr_c.as_ref()).await;
+                snap.wifi_networks = Some(nets);
+                snap.wifi_status = Some(status_msg);
+                let _ = tx.send(snap).await;
+            });
         }
         SystemControlCommand::DisconnectWifi(ssid) => {
-            let ok = Command::new("nmcli")
-                .args(["connection", "down", "id", &ssid])
-                .kill_on_drop(true)
-                .output()
-                .await
-                .is_ok_and(|o| o.status.success());
-            let nets = scan_wifi_networks(false).await;
-            let mut snap = query_snapshot(sys_conn, hypr).await;
-            snap.wifi_networks = Some(nets);
-            snap.wifi_status = Some(if ok {
-                format!("Disconnected from {ssid}")
-            } else {
-                format!("Could not disconnect {ssid}")
+            let tx = snap_tx.clone();
+            let conn = sys_conn.cloned();
+            let hypr_c = hypr.cloned();
+            tokio::spawn(async move {
+                let status_msg = disconnect_wifi_network(&ssid).await;
+                let nets = scan_wifi_networks(false).await;
+                let mut snap = query_snapshot(conn.as_ref(), hypr_c.as_ref()).await;
+                snap.wifi_networks = Some(nets);
+                snap.wifi_status = Some(status_msg);
+                let _ = tx.send(snap).await;
             });
-            let _ = snap_tx.send(snap).await;
         }
         SystemControlCommand::ToggleBluetooth(enable) => {
             set_bluetooth_enabled(sys_conn, enable).await;
@@ -392,13 +399,21 @@ fn split_nmcli_terse(line: &str) -> Vec<String> {
     parts
 }
 
+async fn run_nmcli_timeout(
+    args: &[&str],
+    timeout_secs: u64,
+) -> Result<std::process::Output, String> {
+    let fut = Command::new("nmcli").args(args).kill_on_drop(true).output();
+    match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), fut).await {
+        Ok(Ok(out)) => Ok(out),
+        Ok(Err(_)) => Err("nmcli unavailable".into()),
+        Err(_) => Err("Wi-Fi operation timed out".into()),
+    }
+}
+
 async fn list_saved_wifi_ssids() -> std::collections::HashSet<String> {
     let mut saved = std::collections::HashSet::new();
-    let Ok(out) = Command::new("nmcli")
-        .args(["-t", "-f", "NAME,TYPE", "connection", "show"])
-        .kill_on_drop(true)
-        .output()
-        .await
+    let Ok(out) = run_nmcli_timeout(&["-t", "-f", "NAME,TYPE", "connection", "show"], 4).await
     else {
         return saved;
     };
@@ -414,40 +429,85 @@ async fn list_saved_wifi_ssids() -> std::collections::HashSet<String> {
     saved
 }
 
+async fn disconnect_wifi_network(ssid: &str) -> String {
+    if let Ok(out) = run_nmcli_timeout(&["--wait", "6", "connection", "down", "id", ssid], 8).await
+        && out.status.success()
+    {
+        return format!("Disconnected from {ssid}");
+    }
+    // Fallback: profile name may differ from SSID (e.g. "Auto MyWifi"); disconnect active wireless UUID.
+    if let Ok(out) = run_nmcli_timeout(
+        &["-t", "-f", "UUID,TYPE", "connection", "show", "--active"],
+        4,
+    )
+    .await
+        && out.status.success()
+    {
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let fields = split_nmcli_terse(line);
+            if fields.len() >= 2
+                && fields[1] == "802-11-wireless"
+                && !fields[0].is_empty()
+                && let Ok(down) = run_nmcli_timeout(
+                    &["--wait", "6", "connection", "down", "uuid", &fields[0]],
+                    8,
+                )
+                .await
+                && down.status.success()
+            {
+                return format!("Disconnected from {ssid}");
+            }
+        }
+    }
+    format!("Could not disconnect {ssid}")
+}
+
+fn friendly_wifi_error(ssid: &str, stderr: &str) -> String {
+    let err = stderr.trim();
+    if err.contains("Secrets were required")
+        || err.contains("802-11-wireless-security")
+        || err.contains("No secrets were provided")
+    {
+        "Incorrect or missing password".into()
+    } else if err.contains("No network with SSID") {
+        format!("Network '{ssid}' not in range")
+    } else if err.is_empty() {
+        format!("Could not connect to {ssid}")
+    } else {
+        err.lines()
+            .next()
+            .unwrap_or("Connection failed")
+            .to_string()
+    }
+}
+
 async fn connect_wifi_network(ssid: &str, password: Option<&str>) -> String {
     let ssid = ssid.trim();
     if ssid.is_empty() || ssid.starts_with('-') || ssid.chars().any(|c| c.is_control()) {
         return "Invalid network name".into();
     }
 
+    let saved = list_saved_wifi_ssids().await;
+
     // If no password supplied and a saved profile exists, bring it up directly.
-    if password.is_none() {
-        let saved = list_saved_wifi_ssids().await;
-        if saved.contains(ssid) {
-            let out = Command::new("nmcli")
-                .args(["connection", "up", "id", ssid])
-                .kill_on_drop(true)
-                .output()
-                .await;
-            return match out {
-                Ok(o) if o.status.success() => format!("Connected to {ssid}"),
-                Ok(o) => {
-                    let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
-                    if err.is_empty() {
-                        format!("Failed to connect to {ssid}")
-                    } else {
-                        err.lines()
-                            .next()
-                            .unwrap_or("Connection failed")
-                            .to_string()
-                    }
-                }
-                Err(_) => "nmcli unavailable".into(),
-            };
+    if password.is_none() && saved.contains(ssid) {
+        match run_nmcli_timeout(&["--wait", "15", "connection", "up", "id", ssid], 18).await {
+            Ok(o) if o.status.success() => return format!("Connected to {ssid}"),
+            Ok(o) => {
+                let err = String::from_utf8_lossy(&o.stderr);
+                return friendly_wifi_error(ssid, &err);
+            }
+            Err(e) => return e,
         }
     }
 
-    let mut args: Vec<&str> = vec!["dev", "wifi", "connect", ssid];
+    // If a new password was provided for an already-saved profile, remove the stale profile first
+    // so NetworkManager doesn't reuse stale/broken secrets or create duplicate "<ssid> 1" profiles.
+    if password.is_some_and(|p| !p.is_empty()) && saved.contains(ssid) {
+        let _ = run_nmcli_timeout(&["connection", "delete", "id", ssid], 5).await;
+    }
+
+    let mut args: Vec<&str> = vec!["--wait", "15", "dev", "wifi", "connect", ssid];
     if let Some(pw) = password
         && !pw.is_empty()
     {
@@ -455,52 +515,61 @@ async fn connect_wifi_network(ssid: &str, password: Option<&str>) -> String {
         args.push(pw);
     }
 
-    let out = Command::new("nmcli")
-        .args(&args)
-        .kill_on_drop(true)
-        .output()
-        .await;
-    match out {
+    let first = run_nmcli_timeout(&args, 18).await;
+    match first {
         Ok(o) if o.status.success() => format!("Connected to {ssid}"),
         Ok(o) => {
-            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
-            if err.contains("Secrets were required") || err.contains("802-11-wireless-security") {
-                "Incorrect or missing password".into()
-            } else if err.is_empty() {
-                format!("Could not connect to {ssid}")
-            } else {
-                err.lines()
-                    .next()
-                    .unwrap_or("Connection failed")
-                    .to_string()
+            let err = String::from_utf8_lossy(&o.stderr).to_string();
+            // If AP wasn't in NM's cached scan list yet, do one bounded rescan and retry once.
+            if err.contains("No network with SSID") {
+                let _ = run_nmcli_timeout(&["--wait", "6", "dev", "wifi", "rescan"], 8).await;
+                if let Ok(retry) = run_nmcli_timeout(&args, 18).await {
+                    if retry.status.success() {
+                        return format!("Connected to {ssid}");
+                    }
+                    return friendly_wifi_error(ssid, &String::from_utf8_lossy(&retry.stderr));
+                }
             }
+            friendly_wifi_error(ssid, &err)
         }
-        Err(_) => "nmcli unavailable".into(),
+        Err(e) => e,
     }
 }
 
 async fn scan_wifi_networks(rescan: bool) -> Vec<WifiNetworkInfo> {
-    if rescan {
-        let _ = Command::new("nmcli")
-            .args(["dev", "wifi", "rescan"])
-            .kill_on_drop(true)
-            .output()
-            .await;
-    }
     let saved = list_saved_wifi_ssids().await;
-    let Ok(out) = Command::new("nmcli")
-        .args([
+    // Always pass explicit `--rescan no` for instant (<25ms) cached lists, or single-pass
+    // `--rescan yes` with fallback to `--rescan no` if NetworkManager rate-limits back-to-back rescans.
+    let rescan_flag = if rescan { "yes" } else { "no" };
+    let list_args = [
+        "--wait",
+        if rescan { "8" } else { "4" },
+        "-t",
+        "-f",
+        "IN-USE,SSID,SIGNAL,SECURITY",
+        "dev",
+        "wifi",
+        "list",
+        "--rescan",
+        rescan_flag,
+    ];
+    let mut out = run_nmcli_timeout(&list_args, if rescan { 10 } else { 5 }).await;
+    if rescan && !out.as_ref().is_ok_and(|o| o.status.success()) {
+        let fallback_args = [
+            "--wait",
+            "4",
             "-t",
             "-f",
             "IN-USE,SSID,SIGNAL,SECURITY",
             "dev",
             "wifi",
             "list",
-        ])
-        .kill_on_drop(true)
-        .output()
-        .await
-    else {
+            "--rescan",
+            "no",
+        ];
+        out = run_nmcli_timeout(&fallback_args, 5).await;
+    }
+    let Ok(out) = out else {
         return Vec::new();
     };
     if !out.status.success() {
