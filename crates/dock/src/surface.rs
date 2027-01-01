@@ -512,9 +512,6 @@ impl DockSurface {
                         addr: String,
                         close_dock: bool,
                     },
-                    Minimize {
-                        addr: String,
-                    },
                     Launch {
                         group: DockAppGroup,
                         apps: Vec<AppRecord>,
@@ -534,22 +531,11 @@ impl DockSurface {
                             rt.model.slots.iter().find(|s| s.class_key == class_key)
                         {
                             if let Some(win) = group.windows.first() {
-                                let on_active_ws = rt
-                                    .model
-                                    .active_workspace_id
-                                    .is_none_or(|ws| win.workspace_id == ws);
-                                // Only minimize if the app is actively focused on the CURRENT
-                                // workspace; clicking any app on another workspace or in the
-                                // background switches to and focuses it.
-                                if group.is_active && on_active_ws && !win.is_minimized() {
-                                    IconAction::Minimize {
-                                        addr: win.address.clone(),
-                                    }
-                                } else {
-                                    IconAction::Focus {
-                                        addr: win.address.clone(),
-                                        close_dock: false,
-                                    }
+                                // Always focus/restore the window on click; never minimize an
+                                // already-active window in the dock.
+                                IconAction::Focus {
+                                    addr: win.address.clone(),
+                                    close_dock: false,
                                 }
                             } else {
                                 IconAction::Launch {
@@ -573,12 +559,6 @@ impl DockSurface {
                         }
                         if close_dock {
                             h.close();
-                        }
-                    }
-                    IconAction::Minimize { addr } => {
-                        let cb = h.runtime.borrow().on_action.clone();
-                        if let Some(f) = cb {
-                            f(DockAction::Minimize(addr));
                         }
                     }
                     IconAction::Launch { group, apps } => {
