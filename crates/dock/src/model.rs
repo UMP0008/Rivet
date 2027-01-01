@@ -28,6 +28,7 @@ pub struct DockModel {
     pub slots: Vec<DockAppGroup>,
     pub pinned: Vec<PinnedDockApp>,
     pub active_class: Option<String>,
+    pub active_workspace_id: Option<i32>,
     pub hovered_class: Option<String>,
     pub drop_target_class: Option<String>,
     pub open: bool,
@@ -134,12 +135,19 @@ impl DockModel {
             list.sort_by_key(|w| w.focus_history_id);
         }
 
-        // Active application is the non-minimized running app holding the lowest focus_history_id.
+        // Active application is the non-minimized running app on the CURRENT workspace
+        // holding the lowest focus_history_id. Switching to another workspace makes apps
+        // from previous workspaces inactive so clicking them focuses/switches instead of minimizing.
         let active_key = by_class
             .iter()
             .filter_map(|(k, wins)| {
                 wins.iter()
-                    .find(|w| !w.is_minimized())
+                    .find(|w| {
+                        !w.is_minimized()
+                            && self
+                                .active_workspace_id
+                                .is_none_or(|ws_id| w.workspace_id == ws_id)
+                    })
                     .map(|w| (k.clone(), w.focus_history_id))
             })
             .min_by_key(|(_, fh)| *fh)
@@ -432,5 +440,33 @@ mod tests {
         assert_eq!(model.slots[0].class_key, "zeta");
         assert_eq!(model.slots[1].class_key, "center");
         assert_eq!(model.slots[2].class_key, "alpha");
+    }
+
+    #[test]
+    fn app_on_other_workspace_becomes_inactive_when_switching_workspace() {
+        let mut model = DockModel::default();
+        let mut code = win("0x1", "code", "Code", 0);
+        code.workspace_id = 1;
+        model.active_workspace_id = Some(1);
+        model.update_windows(vec![code.clone()], |_, _| (0.4, 0.6, 1.0));
+        assert_eq!(model.active_class.as_deref(), Some("code"));
+        assert!(
+            model
+                .slots
+                .iter()
+                .any(|s| s.class_key == "code" && s.is_active)
+        );
+
+        // Switch to empty workspace 2: VSCode is still open on workspace 1,
+        // so it must become inactive in the dock.
+        model.active_workspace_id = Some(2);
+        model.update_windows(vec![code], |_, _| (0.4, 0.6, 1.0));
+        assert_eq!(model.active_class, None);
+        assert!(
+            model
+                .slots
+                .iter()
+                .any(|s| s.class_key == "code" && !s.is_active)
+        );
     }
 }

@@ -532,9 +532,14 @@ impl DockSurface {
                             rt.model.slots.iter().find(|s| s.class_key == class_key)
                         {
                             if let Some(win) = group.windows.first() {
-                                // Clicking the currently focused active app minimizes it cleanly;
-                                // clicking any background or minimized app restores & focuses it!
-                                if group.is_active && !win.is_minimized() {
+                                let on_active_ws = rt
+                                    .model
+                                    .active_workspace_id
+                                    .is_none_or(|ws| win.workspace_id == ws);
+                                // Only minimize if the app is actively focused on the CURRENT
+                                // workspace; clicking any app on another workspace or in the
+                                // background switches to and focuses it.
+                                if group.is_active && on_active_ws && !win.is_minimized() {
                                     IconAction::Minimize {
                                         addr: win.address.clone(),
                                     }
@@ -689,7 +694,7 @@ impl DockSurface {
         self.area.queue_draw();
     }
 
-    pub fn update_windows(&self, windows: Vec<WindowInfo>) {
+    pub fn update_windows(&self, windows: Vec<WindowInfo>, active_workspace_id: Option<i32>) {
         let should_wake = {
             let mut rt = self.runtime.borrow_mut();
             rt.thumbnails
@@ -700,6 +705,9 @@ impl DockSurface {
                 ref mut accent_cache,
                 ..
             } = *rt;
+            if active_workspace_id.is_some() {
+                model.active_workspace_id = active_workspace_id;
+            }
             model.update_windows(windows, |class_key, hint| {
                 let icon_hint = hint
                     .map(ToOwned::to_owned)
