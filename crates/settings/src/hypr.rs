@@ -47,7 +47,7 @@ impl Default for HyprState {
             kb_options: String::new(),
             gaps_in: 6,
             gaps_out: 16,
-            rounding: 16,
+            rounding: 18,
             blur_enabled: true,
             shadow_enabled: true,
             animations_enabled: true,
@@ -125,7 +125,11 @@ pub fn load_hypr_state() -> HyprState {
         if let Some(v) = extract_lua_number(&raw, "gaps_out") {
             st.gaps_out = v as i32;
         }
-        if let Some(v) = extract_lua_number(&raw, "rounding") {
+        if let Some(after_deco) = raw.find("decoration = {")
+            && let Some(v) = extract_lua_number(&raw[after_deco..], "rounding")
+        {
+            st.rounding = v as i32;
+        } else if let Some(v) = extract_lua_number(&raw, "rounding") {
             st.rounding = v as i32;
         }
     }
@@ -371,7 +375,7 @@ pub fn apply_hypr_animations(enabled: bool) {
     hyprctl_keyword("animations:enabled", if enabled { "true" } else { "false" });
 }
 
-/// Applies Hyprland 0.57.2 GPU curved-edge optical refraction (`BLUR_ACRYLIC`) live
+/// Applies Hyprland 0.57.2 GPU border-only optical refraction (`BLUR_ACRYLIC`) live
 /// and persists key lens parameters in `~/.config/hypr/hyprland.lua`.
 pub fn apply_liquid_glass_compositor(
     preset: rivet_core::config::GlassMaterialPreset,
@@ -381,25 +385,29 @@ pub fn apply_liquid_glass_compositor(
     use rivet_core::config::GlassMaterialPreset;
     let refr_mul = refraction_scale.clamp(0.0, 1.6);
     let _spec_mul = specular_scale.clamp(0.2, 1.6);
-    let (base_refr, base_bulb, base_clarity, blur_size, aberration) = match preset {
-        GlassMaterialPreset::Clear => (48.0, 48.0, 0.72, 4, 0.036),
-        GlassMaterialPreset::Balanced => (34.0, 42.0, 0.48, 5, 0.024),
-        GlassMaterialPreset::Frosted => (22.0, 34.0, 0.18, 7, 0.012),
-    };
-    let refraction = (base_refr * refr_mul).clamp(0.0, 64.0);
-    let bulb = (base_bulb * (0.75 + 0.25 * refr_mul)).clamp(8.0, 72.0);
+    let (base_refr, base_bulb, base_clarity, blur_size, blur_passes, aberration, tint) =
+        match preset {
+            GlassMaterialPreset::Clear => (42.0, 18.0, 0.96, 2, 1, 0.036, "rgba(ffffff04)"),
+            GlassMaterialPreset::Balanced => (28.0, 18.0, 0.80, 3, 1, 0.022, "rgba(ffffff08)"),
+            GlassMaterialPreset::Frosted => (20.0, 20.0, 0.42, 5, 2, 0.012, "rgba(ffffff0c)"),
+        };
+    let refraction = (base_refr * refr_mul).clamp(0.0, 56.0);
+    let bulb = (base_bulb * (0.80 + 0.20 * refr_mul)).clamp(10.0, 26.0);
     let clarity = base_clarity;
 
     // Hyprland 0.57.2 Lua mode accepts `hyprctl eval 'hl.config(...)'` for live updates.
-    // Keep `new_optimizations = false` so popups refract parent window content cleanly.
+    // Keep `new_optimizations = false` so popups refract parent window content cleanly,
+    // and `bulb` tightly bounded so refraction stays strictly along the 3D border.
     let lua_expr = format!(
-        "hl.config({{ decoration = {{ blur = {{ variant = 8, size = {blur_size}, passes = 2, ignore_opacity = true, new_optimizations = false, contrast = 1.08, brightness = 1.06, vibrancy = 0.36, vibrancy_darkness = 0.0, popups = true, popups_ignorealpha = 0.10, acrylic = {{ refraction = {refraction:.1}, bulb = {bulb:.1}, clarity = {clarity:.2}, aberration = {aberration:.3}, tint = \"rgba(ffffff0c)\" }} }} }} }})"
+        "hl.config({{ decoration = {{ blur = {{ variant = 8, size = {blur_size}, passes = {blur_passes}, ignore_opacity = true, new_optimizations = false, contrast = 1.04, brightness = 1.03, vibrancy = 0.22, vibrancy_darkness = 0.0, popups = true, popups_ignorealpha = 0.20, acrylic = {{ refraction = {refraction:.1}, bulb = {bulb:.1}, clarity = {clarity:.2}, aberration = {aberration:.3}, tint = \"{tint}\" }} }} }} }})"
     );
     let _ = Command::new("/usr/bin/hyprctl")
         .args(["eval", &lua_expr])
         .spawn();
 
     update_hyprland_lua_key("size", &blur_size.to_string());
+    update_hyprland_lua_key("passes", &blur_passes.to_string());
+    update_hyprland_lua_key("popups_ignorealpha", "0.20");
     update_hyprland_lua_key("refraction", &format!("{refraction:.1}"));
     update_hyprland_lua_key("bulb", &format!("{bulb:.1}"));
     update_hyprland_lua_key("clarity", &format!("{clarity:.2}"));

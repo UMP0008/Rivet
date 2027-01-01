@@ -1016,7 +1016,7 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
     let ctx_refr = ctx.clone();
     targets_box.append(&slider_row(
         "Optical Edge Refraction",
-        "Curved-lens distortion along the edge of menus and translucent windows",
+        "Curved-lens distortion along the 3D glass border of menus and popovers",
         0.0,
         150.0,
         5.0,
@@ -1061,8 +1061,8 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
     let cur_sop = (ctx.cfg.borrow().theme.system_opacity * 100.0).round();
     let ctx_sop = ctx.clone();
     targets_box.append(&slider_row(
-        "Window Base Opacity",
-        "Keeps main windows grounded while menus, selections, and controls stay clear glass",
+        "Terminal Background Opacity",
+        "Adjusts terminal opacity while app windows and sidebars stay solid matte",
         65.0,
         96.0,
         1.0,
