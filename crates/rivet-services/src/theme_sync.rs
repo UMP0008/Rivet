@@ -416,12 +416,16 @@ pub fn render_gtk4_css(pal: &RivetPalette) -> String {
          popover.background > contents, popover.menu > contents, popover > contents {{\n\
              backdrop-filter: blur(0.5px) saturate(1.18) brightness(1.02);\n\
              background-color: rgba(10, 12, 18, {menu_op:.2});\n\
-             background-image: none;\n\
+             background-image: radial-gradient(110% 100% at 50% 42%, rgba(255, 255, 255, 0.0) 64%, rgba({ar}, {ag}, {ab}, {inner_tir:.2}) 93%, rgba(0, 0, 0, 0.16) 100%);\n\
              margin: 0;\n\
              padding: 6px;\n\
              border-radius: 18px;\n\
              border: none;\n\
-             box-shadow: none;\n\
+             box-shadow: inset 0 0 14px -5px rgba({ar}, {ag}, {ab}, {inner_tir:.2}),\n\
+                         inset 0 6px 12px -6px rgba(255, 255, 255, {f_top:.2}),\n\
+                         inset 0 -7px 14px -5px rgba(0, 0, 0, 0.56),\n\
+                         inset 5px 0 10px -6px rgba(255, 255, 255, {f_side:.2}),\n\
+                         inset -5px 0 10px -6px rgba(0, 0, 0, 0.34);\n\
              color: #ffffff;\n\
          {menu_anim}\
          }}\n\
