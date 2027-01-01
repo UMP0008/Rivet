@@ -19,8 +19,12 @@ use rivet_ui::fluid_surface::{
     BackdropCatcher, LayerKeyboardPolicy, OpenTriggerSource, apply_settled_input_region,
     configure_layer_window, set_target_monitor,
 };
+use rivet_ui::liquid_glass::{
+    BgPixelBuffer, HollowGlassParams, InnerLight, draw_hollow_liquid_glass_pill_with_lights,
+};
 use std::cell::{Cell, RefCell};
 use std::f64::consts::{FRAC_PI_2, PI};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -142,6 +146,8 @@ struct ControlsRuntime {
     cursor_name: Option<&'static str>,
     active_drag: Option<ActiveDrag>,
     last_slider_emit: Option<Instant>,
+    wallpaper_path: Option<PathBuf>,
+    cached_bg: Option<(i32, i32, BgPixelBuffer)>,
     hits: ControlsHitMap,
     on_command: Option<CommandCallback>,
     on_osd: Option<OsdCallback>,
@@ -312,25 +318,63 @@ impl SystemControlsSurface {
             cursor_name: None,
             active_drag: None,
             last_slider_emit: None,
+            wallpaper_path: None,
+            cached_bg: None,
             hits: ControlsHitMap::default(),
             on_command: None,
             on_osd: None,
         }));
 
         let rt_draw = runtime.clone();
+        let win_draw = window.clone();
         area.set_draw_func(move |_, cr, w, h| {
             let mut rt = rt_draw.borrow_mut();
+            if (rt.open || rt.closing)
+                && let Some(ref wall_path) = rt.wallpaper_path
+            {
+                let (mon_w, mon_h) = win_draw
+                    .surface()
+                    .and_then(|s| s.display().monitor_at_surface(&s))
+                    .map(|m| {
+                        let g = m.geometry();
+                        (g.width().max(w), g.height().max(h))
+                    })
+                    .unwrap_or((1920.max(w), 1080.max(h)));
+                let needs_rebuild = match rt.cached_bg {
+                    Some((cw, ch, _)) => cw != mon_w || ch != mon_h,
+                    None => true,
+                };
+                if needs_rebuild {
+                    let rx = mon_w - w;
+                    let ry = mon_h - h;
+                    rt.cached_bg =
+                        BgPixelBuffer::from_wallpaper_region(wall_path, mon_w, mon_h, rx, ry, w, h)
+                            .map(|buf| (mon_w, mon_h, buf));
+                }
+            }
             let mut hits = ControlsHitMap::default();
+            let ControlsRuntime {
+                ref contour,
+                anim_mode,
+                anim_panel_h,
+                drawer_t,
+                ref model,
+                pointer_xy,
+                ref cached_bg,
+                ..
+            } = *rt;
+            let bg = cached_bg.as_ref().map(|(_, _, b)| b);
             draw_system_controls(
                 cr,
                 w as f64,
                 h as f64,
-                &rt.contour,
-                rt.anim_mode,
-                rt.anim_panel_h,
-                rt.drawer_t,
-                &rt.model,
-                rt.pointer_xy,
+                contour,
+                anim_mode,
+                anim_panel_h,
+                drawer_t,
+                model,
+                pointer_xy,
+                bg,
                 &mut hits,
             );
             rt.hits = hits;
@@ -1200,6 +1244,18 @@ impl SystemControlsSurface {
         }
     }
 
+    pub fn set_wallpaper(&self, path: Option<PathBuf>) {
+        let mut rt = self.runtime.borrow_mut();
+        if rt.wallpaper_path != path {
+            rt.wallpaper_path = path;
+            rt.cached_bg = None;
+        }
+        drop(rt);
+        if self.is_open() {
+            self.area.queue_draw();
+        }
+    }
+
     pub fn apply_snapshot(&self, snap: SystemControlSnapshot) {
         self.runtime.borrow_mut().model.apply_snapshot(snap);
         if self.is_open() {
@@ -1594,6 +1650,7 @@ fn draw_system_controls(
     drawer_t: f64,
     model: &ControlsModel,
     pointer_xy: Option<(f64, f64)>,
+    bg: Option<&BgPixelBuffer>,
     hits: &mut ControlsHitMap,
 ) {
     let pts = contour.sample_polygon(view_w, view_h);
@@ -1605,7 +1662,12 @@ fn draw_system_controls(
         return;
     }
 
-    // 1. Bottom-right fluid AMOLED black membrane welded to bottom + right edges.
+    let (accent, dark_ink) = resolve_solid_wallpaper_accent(model.accent_rgb);
+    let panel_h = anim_panel_h.clamp(180.0, view_h - 20.0);
+    let px = (view_w - PANEL_W).round();
+    let py = (view_h - panel_h).round();
+
+    // 1. Borderless Snell's Law Liquid Glass panel clipped cleanly to the fluid contour.
     cr.save().ok();
     cr.new_path();
     cr.move_to(pts[0].x, pts[0].y);
@@ -1613,9 +1675,51 @@ fn draw_system_controls(
         cr.line_to(pt.x, pt.y);
     }
     cr.close_path();
-    cr.set_source_rgba(0.0, 0.0, 0.0, bg_alpha);
-    let _ = cr.fill_preserve();
     cr.clip();
+
+    let panel_lights = [
+        InnerLight {
+            x: PANEL_W * 0.28,
+            y: panel_h * 0.28,
+            radius: 76.0,
+            r: accent.0,
+            g: accent.1,
+            b: accent.2,
+            intensity: 0.92 * bg_alpha,
+        },
+        InnerLight {
+            x: PANEL_W * 0.72,
+            y: panel_h * 0.74,
+            radius: 72.0,
+            r: accent.0,
+            g: accent.1,
+            b: accent.2,
+            intensity: 0.78 * bg_alpha,
+        },
+    ];
+    let glass_params = HollowGlassParams {
+        thickness_px: 16.0,
+        lift_px: 14.0,
+        inner_light_strength: 1.15,
+        ..HollowGlassParams::default()
+    };
+    draw_hollow_liquid_glass_pill_with_lights(
+        cr,
+        px,
+        py,
+        PANEL_W,
+        panel_h,
+        24.0,
+        bg,
+        bg_alpha,
+        false,
+        &glass_params,
+        &panel_lights,
+    );
+    // Whisper-light dark optical cavity tint inside the glass so controls stay legible on bright wallpapers
+    rounded_rect_path(cr, px, py, PANEL_W, panel_h, 24.0);
+    cr.set_source_rgba(0.02, 0.025, 0.04, 0.42 * bg_alpha);
+    let _ = cr.fill();
 
     let alpha = contour.content_opacity() * bg_alpha;
     if alpha <= 0.02 {
@@ -1623,7 +1727,6 @@ fn draw_system_controls(
         return;
     }
 
-    let (accent, dark_ink) = resolve_solid_wallpaper_accent(model.accent_rgb);
     let card_bg = (
         0.075 + accent.0 * 0.032,
         0.075 + accent.1 * 0.032,
@@ -1640,9 +1743,6 @@ fn draw_system_controls(
         0.175 + accent.2 * 0.065,
     );
 
-    let panel_h = anim_panel_h.clamp(180.0, view_h - 20.0);
-    let px = (view_w - PANEL_W).round();
-    let py = (view_h - panel_h).round();
     let inner_x = px + PANEL_PAD;
     let inner_w = PANEL_W - PANEL_PAD * 2.0; // 312 px
     let mut cur_y = py + PANEL_PAD;
@@ -2395,13 +2495,16 @@ fn draw_adaptive_tile_widget(
             (accent.2 * boost).min(1.0),
             alpha,
         );
-        let _ = cr.fill();
-        draw_liquid_glass_meniscus_sheen(cr, rect.x, rect.y, rect.w, rect.h, radius, alpha);
     } else {
         let bg = if hovered { item_hover } else { card_bg };
-        cr.set_source_rgba(bg.0, bg.1, bg.2, alpha);
-        let _ = cr.fill();
+        cr.set_source_rgba(
+            bg.0,
+            bg.1,
+            bg.2,
+            (if hovered { 0.72 } else { 0.56 }) * alpha,
+        );
     }
+    let _ = cr.fill();
 
     let fg = if active {
         ink_color(dark_ink, alpha)
@@ -2688,7 +2791,12 @@ fn draw_adaptive_slider_widget(
     cr.save().ok();
     rounded_rect_path(cr, rect.x, rect.y, rect.w, rect.h, radius);
     let bg = if hovered { item_hover } else { card_bg };
-    cr.set_source_rgba(bg.0, bg.1, bg.2, alpha);
+    cr.set_source_rgba(
+        bg.0,
+        bg.1,
+        bg.2,
+        (if hovered { 0.72 } else { 0.56 }) * alpha,
+    );
     let _ = cr.fill_preserve();
     cr.clip();
 
@@ -2703,24 +2811,6 @@ fn draw_adaptive_slider_widget(
             if fill_w > 1.0 {
                 rounded_rect_path(cr, rect.x, rect.y, fill_w, rect.h, radius);
                 cr.set_source_rgba(fill_accent.0, fill_accent.1, fill_accent.2, alpha);
-                let _ = cr.fill();
-                draw_liquid_glass_meniscus_sheen(cr, rect.x, rect.y, fill_w, rect.h, radius, alpha);
-                // Subtle liquid glass droplet bead at the leading edge of the slider
-                let drop_x = (rect.x + fill_w - 11.0).max(rect.x + 12.0);
-                let drop_y = rect.y + rect.h * 0.5;
-                let drop = cairo::RadialGradient::new(
-                    drop_x - 1.5,
-                    drop_y - 2.0,
-                    0.5,
-                    drop_x,
-                    drop_y,
-                    6.0,
-                );
-                drop.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.36 * alpha);
-                drop.add_color_stop_rgba(0.55, 1.0, 1.0, 1.0, 0.10 * alpha);
-                drop.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.0);
-                let _ = cr.set_source(&drop);
-                cr.arc(drop_x, drop_y, 6.0, 0.0, 2.0 * PI);
                 let _ = cr.fill();
             }
 
@@ -2768,15 +2858,6 @@ fn draw_adaptive_slider_widget(
                 rounded_rect_path(cr, rect.x, rect.y + rect.h - fill_h, rect.w, fill_h, radius);
                 cr.set_source_rgba(fill_accent.0, fill_accent.1, fill_accent.2, alpha);
                 let _ = cr.fill();
-                draw_liquid_glass_meniscus_sheen(
-                    cr,
-                    rect.x,
-                    rect.y + rect.h - fill_h,
-                    rect.w,
-                    fill_h,
-                    radius,
-                    alpha,
-                );
             }
 
             let icon_cx = (rect.x + rect.w * 0.5).round();
@@ -2811,54 +2892,6 @@ fn draw_adaptive_slider_widget(
             );
         }
     }
-    cr.restore().ok();
-}
-
-/// Restrained curved liquid-glass meniscus sheen for lifted active tiles & slider fills
-/// (soft top-left Fresnel specular + subtle bottom-right optical depth, zero wireframe stroke).
-fn draw_liquid_glass_meniscus_sheen(
-    cr: &cairo::Context,
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-    radius: f64,
-    alpha: f64,
-) {
-    if w < 8.0 || h < 8.0 || alpha <= 0.01 {
-        return;
-    }
-    cr.save().ok();
-    rounded_rect_path(cr, x, y, w, h, radius);
-    cr.clip();
-
-    // Soft curved top-left specular meniscus
-    let top_grad = cairo::LinearGradient::new(x, y, x + w * 0.35, y + h * 0.72);
-    top_grad.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.24 * alpha);
-    top_grad.add_color_stop_rgba(0.28, 1.0, 1.0, 1.0, 0.06 * alpha);
-    top_grad.add_color_stop_rgba(0.62, 1.0, 1.0, 1.0, 0.0);
-    top_grad.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.14 * alpha);
-    let _ = cr.set_source(&top_grad);
-    cr.rectangle(x, y, w, h);
-    let _ = cr.fill();
-
-    // Delicate inner grazing Fresnel rim along top edge only
-    let rim_grad = cairo::LinearGradient::new(x, y, x, y + h);
-    rim_grad.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.32 * alpha);
-    rim_grad.add_color_stop_rgba(0.35, 1.0, 1.0, 1.0, 0.04 * alpha);
-    rim_grad.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.16 * alpha);
-    rounded_rect_path(
-        cr,
-        x + 0.75,
-        y + 0.75,
-        w - 1.5,
-        h - 1.5,
-        (radius - 0.75).max(1.0),
-    );
-    let _ = cr.set_source(&rim_grad);
-    cr.set_line_width(1.2);
-    let _ = cr.stroke();
-
     cr.restore().ok();
 }
 
