@@ -223,6 +223,22 @@ pub fn configure_layer_window(
     }
 }
 
+/// Updates the Wayland layer-shell exclusive zone so Hyprland automatically resizes
+/// tiled and maximized windows around pinned (non-auto-hiding) surfaces.
+pub fn set_layer_exclusive_zone(window: &ApplicationWindow, zone: i32) {
+    #[cfg(feature = "layer-shell")]
+    {
+        use gtk4_layer_shell::LayerShell;
+        if gtk4_layer_shell::is_supported() {
+            window.set_exclusive_zone(zone);
+        }
+    }
+    #[cfg(not(feature = "layer-shell"))]
+    {
+        let _ = (window, zone);
+    }
+}
+
 /// Dynamically updates a layer-shell window's keyboard interactivity (e.g. Dynamic Island sudo prompt).
 pub fn set_layer_keyboard_mode(window: &ApplicationWindow, policy: LayerKeyboardPolicy) {
     #[cfg(feature = "layer-shell")]

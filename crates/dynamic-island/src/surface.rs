@@ -32,7 +32,7 @@ use rivet_services::sysmon::{SysResourceSampler, SysResourceSnapshot};
 use rivet_services::system_controls::PowerAction;
 use rivet_services::weather::WeatherSnapshot;
 use rivet_ui::fluid_surface::{
-    LayerKeyboardPolicy, configure_layer_window, set_layer_keyboard_mode,
+    LayerKeyboardPolicy, configure_layer_window, set_layer_exclusive_zone, set_layer_keyboard_mode,
 };
 use std::cell::{Cell, RefCell};
 use std::f64::consts::{FRAC_PI_2, PI};
@@ -251,6 +251,7 @@ impl DynamicIslandSurface {
         let mut initial_state = IslandState::default();
         initial_state.clock_style = ClockStyle::from_str_id(&notch_cfg.clock_style);
         let always_show_init = !notch_cfg.auto_hide;
+        set_layer_exclusive_zone(&window, if always_show_init { 40 } else { -1 });
         if always_show_init {
             initial_state.peek_open = true;
         }
@@ -1382,6 +1383,7 @@ impl DynamicIslandSurface {
             rt.state.peek_expanded = false;
         }
         drop(rt);
+        set_layer_exclusive_zone(&self.window, if cfg.notch.auto_hide { -1 } else { 40 });
         self.wake();
     }
 

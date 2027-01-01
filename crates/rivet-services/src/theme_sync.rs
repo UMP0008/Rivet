@@ -218,7 +218,8 @@ fn apply_gtk(config_dir: &Path, pal: &RivetPalette, font_family: &str) -> Result
         "[Settings]\n\
          gtk-application-prefer-dark-theme=1\n\
          gtk-theme-name=adw-gtk3-dark\n\
-         gtk-font-name={font} 10\n"
+         gtk-font-name={font} 10\n\
+         gtk-decoration-layout=icon:maximize,close\n"
     );
 
     let dir3 = config_dir.join("gtk-3.0");
@@ -244,6 +245,14 @@ fn apply_gtk(config_dir: &Path, pal: &RivetPalette, font_family: &str) -> Result
             "org.gnome.desktop.interface",
             "gtk-theme",
             "adw-gtk3-dark",
+        ])
+        .status();
+    let _ = Command::new("gsettings")
+        .args([
+            "set",
+            "org.gnome.desktop.wm.preferences",
+            "button-layout",
+            "icon:maximize,close",
         ])
         .status();
     Ok(())

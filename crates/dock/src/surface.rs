@@ -17,7 +17,9 @@ use rivet_core::state::{DockState, PinnedDockApp};
 use rivet_dynamic_island::accent::IconAccentCache;
 use rivet_services::compositor::WindowInfo;
 use rivet_services::desktop::{AppRecord, load_applications};
-use rivet_ui::fluid_surface::{LayerKeyboardPolicy, configure_layer_window};
+use rivet_ui::fluid_surface::{
+    LayerKeyboardPolicy, configure_layer_window, set_layer_exclusive_zone,
+};
 use rivet_ui::liquid_glass::{
     BgPixelBuffer, HollowGlassParams, InnerLight, draw_hollow_liquid_glass_pill_with_lights,
 };
@@ -231,6 +233,7 @@ impl DockSurface {
             let cfg = config.borrow();
             (cfg.animation_mode, cfg.dock.auto_hide)
         };
+        set_layer_exclusive_zone(&window, if auto_hide { 0 } else { 62 });
         let desktop_apps = load_applications();
         let mut accent_cache = IconAccentCache::default();
         let mut initial_model = DockModel::default();
@@ -778,6 +781,7 @@ impl DockSurface {
                 rt.model.picker_open = false;
             }
         }
+        set_layer_exclusive_zone(&self.window, if cfg.dock.auto_hide { 0 } else { 62 });
         self.wake();
     }
 
