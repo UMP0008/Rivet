@@ -596,10 +596,29 @@ pub fn render_gtk4_css(pal: &RivetPalette) -> String {
              box-shadow: none;\n\
              color: #ffffff;\n\
          }}\n\
-         scrollbar, scrollbar.overlay-indicator, scrollbar.overlay-indicator.hovering, scrollbar.overlay-indicator.dragging, scrollbar > range > trough {{\n\
+         scrollbar,\n\
+         scrollbar.vertical,\n\
+         scrollbar.horizontal,\n\
+         scrollbar.overlay-indicator,\n\
+         scrollbar.overlay-indicator.vertical,\n\
+         scrollbar.overlay-indicator.horizontal,\n\
+         scrollbar.overlay-indicator.hovering,\n\
+         scrollbar.overlay-indicator.dragging,\n\
+         scrollbar > range > trough,\n\
+         scrollbar.vertical > range > trough,\n\
+         scrollbar.horizontal > range > trough,\n\
+         scrollbar.overlay-indicator > range > trough,\n\
+         scrollbar.overlay-indicator.vertical > range > trough,\n\
+         scrollbar.overlay-indicator.horizontal > range > trough,\n\
+         scrollbar.overlay-indicator.hovering > range > trough,\n\
+         scrollbar.overlay-indicator.dragging > range > trough,\n\
+         scrollbar.overlay-indicator.vertical:not(.hovering) > range > trough,\n\
+         scrollbar.overlay-indicator.horizontal:not(.hovering) > range > trough {{\n\
              background-color: transparent;\n\
              background-image: none;\n\
              border: none;\n\
+             outline: none;\n\
+             outline-offset: 0;\n\
              box-shadow: none;\n\
              padding: 0;\n\
              margin: 0;\n\
@@ -607,46 +626,74 @@ pub fn render_gtk4_css(pal: &RivetPalette) -> String {
              min-height: 0;\n\
          }}\n\
          scrollbar.vertical > range > trough > slider,\n\
+         scrollbar.overlay-indicator.vertical > range > trough > slider,\n\
+         scrollbar.overlay-indicator.vertical:not(.hovering) > range > trough > slider,\n\
          scrollbar.overlay-indicator.vertical:not(.dragging):not(.hovering) > range > trough > slider {{\n\
              background-color: rgba(255, 255, 255, 0.24);\n\
-             background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.30) 0%, rgba(255, 255, 255, 0.04) 100%);\n\
+             background-image: none;\n\
+             background-clip: border-box;\n\
              border: none;\n\
              outline: none;\n\
+             outline-offset: 0;\n\
              box-shadow: none;\n\
              border-radius: 999px;\n\
              min-width: 3px;\n\
-             min-height: 24px;\n\
-             margin: 2px 3px;\n\
+             min-height: 22px;\n\
+             margin: 3px 3px;\n\
              padding: 0;\n\
          }}\n\
          scrollbar.vertical.hovering > range > trough > slider,\n\
          scrollbar.vertical.dragging > range > trough > slider,\n\
+         scrollbar.overlay-indicator.vertical.hovering > range > trough > slider,\n\
+         scrollbar.overlay-indicator.vertical.dragging > range > trough > slider,\n\
          scrollbar.vertical > range > trough > slider:hover,\n\
-         scrollbar.vertical > range > trough > slider:active {{\n\
-             min-width: 5px;\n\
-             background-color: rgba(255, 255, 255, 0.44);\n\
-             box-shadow: 0 1px 4px rgba(0, 0, 0, 0.34);\n\
-         }}\n\
-         scrollbar.horizontal > range > trough > slider,\n\
-         scrollbar.overlay-indicator.horizontal:not(.dragging):not(.hovering) > range > trough > slider {{\n\
-             background-color: rgba(255, 255, 255, 0.24);\n\
-             background-image: linear-gradient(90deg, rgba(255, 255, 255, 0.30) 0%, rgba(255, 255, 255, 0.04) 100%);\n\
+         scrollbar.vertical > range > trough > slider:active,\n\
+         scrollbar.overlay-indicator.vertical > range > trough > slider:hover,\n\
+         scrollbar.overlay-indicator.vertical > range > trough > slider:active {{\n\
+             min-width: 4px;\n\
+             min-height: 22px;\n\
+             margin: 3px 3px;\n\
              border: none;\n\
              outline: none;\n\
+             outline-offset: 0;\n\
+             background-color: rgba(255, 255, 255, 0.44);\n\
+             background-image: none;\n\
+             box-shadow: none;\n\
+         }}\n\
+         scrollbar.horizontal > range > trough > slider,\n\
+         scrollbar.overlay-indicator.horizontal > range > trough > slider,\n\
+         scrollbar.overlay-indicator.horizontal:not(.hovering) > range > trough > slider,\n\
+         scrollbar.overlay-indicator.horizontal:not(.dragging):not(.hovering) > range > trough > slider {{\n\
+             background-color: rgba(255, 255, 255, 0.24);\n\
+             background-image: none;\n\
+             background-clip: border-box;\n\
+             border: none;\n\
+             outline: none;\n\
+             outline-offset: 0;\n\
              box-shadow: none;\n\
              border-radius: 999px;\n\
              min-height: 3px;\n\
-             min-width: 24px;\n\
-             margin: 3px 2px;\n\
+             min-width: 22px;\n\
+             margin: 3px 3px;\n\
              padding: 0;\n\
          }}\n\
          scrollbar.horizontal.hovering > range > trough > slider,\n\
          scrollbar.horizontal.dragging > range > trough > slider,\n\
+         scrollbar.overlay-indicator.horizontal.hovering > range > trough > slider,\n\
+         scrollbar.overlay-indicator.horizontal.dragging > range > trough > slider,\n\
          scrollbar.horizontal > range > trough > slider:hover,\n\
-         scrollbar.horizontal > range > trough > slider:active {{\n\
-             min-height: 5px;\n\
+         scrollbar.horizontal > range > trough > slider:active,\n\
+         scrollbar.overlay-indicator.horizontal > range > trough > slider:hover,\n\
+         scrollbar.overlay-indicator.horizontal > range > trough > slider:active {{\n\
+             min-height: 4px;\n\
+             min-width: 22px;\n\
+             margin: 3px 3px;\n\
+             border: none;\n\
+             outline: none;\n\
+             outline-offset: 0;\n\
              background-color: rgba(255, 255, 255, 0.44);\n\
-             box-shadow: 0 1px 4px rgba(0, 0, 0, 0.34);\n\
+             background-image: none;\n\
+             box-shadow: none;\n\
          }}\n",
         accent = pal.accent,
         accent_fg = pal.accent_fg,

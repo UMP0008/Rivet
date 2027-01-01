@@ -505,13 +505,28 @@ progressbar progress {
 
 /* ── Tiny Floating Liquid Glass Scrollbars ────────────────────────────── */
 scrollbar,
+scrollbar.vertical,
+scrollbar.horizontal,
 scrollbar.overlay-indicator,
+scrollbar.overlay-indicator.vertical,
+scrollbar.overlay-indicator.horizontal,
 scrollbar.overlay-indicator.hovering,
 scrollbar.overlay-indicator.dragging,
-scrollbar > range > trough {
+scrollbar > range > trough,
+scrollbar.vertical > range > trough,
+scrollbar.horizontal > range > trough,
+scrollbar.overlay-indicator > range > trough,
+scrollbar.overlay-indicator.vertical > range > trough,
+scrollbar.overlay-indicator.horizontal > range > trough,
+scrollbar.overlay-indicator.hovering > range > trough,
+scrollbar.overlay-indicator.dragging > range > trough,
+scrollbar.overlay-indicator.vertical:not(.hovering) > range > trough,
+scrollbar.overlay-indicator.horizontal:not(.hovering) > range > trough {
     background-color: transparent;
     background-image: none;
     border: none;
+    outline: none;
+    outline-offset: 0;
     box-shadow: none;
     padding: 0;
     margin: 0;
@@ -520,48 +535,76 @@ scrollbar > range > trough {
 }
 
 scrollbar.vertical > range > trough > slider,
+scrollbar.overlay-indicator.vertical > range > trough > slider,
+scrollbar.overlay-indicator.vertical:not(.hovering) > range > trough > slider,
 scrollbar.overlay-indicator.vertical:not(.dragging):not(.hovering) > range > trough > slider {
     background-color: rgba(255, 255, 255, 0.24);
-    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.30) 0%, rgba(255, 255, 255, 0.04) 100%);
+    background-image: none;
+    background-clip: border-box;
     border: none;
     outline: none;
+    outline-offset: 0;
     box-shadow: none;
     border-radius: 999px;
     min-width: 3px;
-    min-height: 24px;
-    margin: 2px 3px;
+    min-height: 22px;
+    margin: 3px 3px;
     padding: 0;
 }
 
 scrollbar.vertical.hovering > range > trough > slider,
 scrollbar.vertical.dragging > range > trough > slider,
+scrollbar.overlay-indicator.vertical.hovering > range > trough > slider,
+scrollbar.overlay-indicator.vertical.dragging > range > trough > slider,
 scrollbar.vertical > range > trough > slider:hover,
-scrollbar.vertical > range > trough > slider:active {
-    min-width: 5px;
+scrollbar.vertical > range > trough > slider:active,
+scrollbar.overlay-indicator.vertical > range > trough > slider:hover,
+scrollbar.overlay-indicator.vertical > range > trough > slider:active {
+    min-width: 4px;
+    min-height: 22px;
+    margin: 3px 3px;
+    border: none;
+    outline: none;
+    outline-offset: 0;
     background-color: rgba(255, 255, 255, 0.44);
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.34);
+    background-image: none;
+    box-shadow: none;
 }
 
 scrollbar.horizontal > range > trough > slider,
+scrollbar.overlay-indicator.horizontal > range > trough > slider,
+scrollbar.overlay-indicator.horizontal:not(.hovering) > range > trough > slider,
 scrollbar.overlay-indicator.horizontal:not(.dragging):not(.hovering) > range > trough > slider {
     background-color: rgba(255, 255, 255, 0.24);
-    background-image: linear-gradient(90deg, rgba(255, 255, 255, 0.30) 0%, rgba(255, 255, 255, 0.04) 100%);
+    background-image: none;
+    background-clip: border-box;
     border: none;
     outline: none;
+    outline-offset: 0;
     box-shadow: none;
     border-radius: 999px;
     min-height: 3px;
-    min-width: 24px;
-    margin: 3px 2px;
+    min-width: 22px;
+    margin: 3px 3px;
     padding: 0;
 }
 
 scrollbar.horizontal.hovering > range > trough > slider,
 scrollbar.horizontal.dragging > range > trough > slider,
+scrollbar.overlay-indicator.horizontal.hovering > range > trough > slider,
+scrollbar.overlay-indicator.horizontal.dragging > range > trough > slider,
 scrollbar.horizontal > range > trough > slider:hover,
-scrollbar.horizontal > range > trough > slider:active {
-    min-height: 5px;
+scrollbar.horizontal > range > trough > slider:active,
+scrollbar.overlay-indicator.horizontal > range > trough > slider:hover,
+scrollbar.overlay-indicator.horizontal > range > trough > slider:active {
+    min-height: 4px;
+    min-width: 22px;
+    margin: 3px 3px;
+    border: none;
+    outline: none;
+    outline-offset: 0;
     background-color: rgba(255, 255, 255, 0.44);
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.34);
+    background-image: none;
+    box-shadow: none;
 }
 
