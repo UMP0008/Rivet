@@ -18,6 +18,9 @@ use rivet_dynamic_island::accent::IconAccentCache;
 use rivet_services::compositor::WindowInfo;
 use rivet_services::desktop::{AppRecord, load_applications};
 use rivet_ui::fluid_surface::{LayerKeyboardPolicy, configure_layer_window};
+use rivet_ui::liquid_glass::{
+    BgPixelBuffer, HollowGlassParams, InnerLight, draw_hollow_liquid_glass_pill_with_lights,
+};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, PI};
@@ -96,6 +99,8 @@ struct DockRuntime {
     accent_cache: IconAccentCache,
     desktop_apps: Vec<AppRecord>,
     thumbnails: HashMap<String, cairo::ImageSurface>,
+    wallpaper_path: Option<PathBuf>,
+    cached_bg: Option<(i32, i32, BgPixelBuffer)>,
     hits: DockHitRegions,
     pointer_xy: Option<(f64, f64)>,
     pointer_cursor: bool,
@@ -247,6 +252,8 @@ impl DockSurface {
             accent_cache,
             desktop_apps,
             thumbnails: HashMap::new(),
+            wallpaper_path: None,
+            cached_bg: None,
             hits: DockHitRegions::default(),
             pointer_xy: None,
             pointer_cursor: false,
@@ -256,8 +263,32 @@ impl DockSurface {
         }));
 
         let rt_draw = runtime.clone();
+        let win_draw = window.clone();
         area.set_draw_func(move |_, cr, w, h| {
             let mut rt = rt_draw.borrow_mut();
+            let needs_glass_bg =
+                rt.last_frame.preview_alpha > 0.03 || rt.last_frame.picker_alpha > 0.03;
+            if needs_glass_bg && let Some(ref wall_path) = rt.wallpaper_path {
+                let (mon_w, mon_h) = win_draw
+                    .surface()
+                    .and_then(|s| s.display().monitor_at_surface(&s))
+                    .map(|m| {
+                        let g = m.geometry();
+                        (g.width().max(w), g.height().max(h))
+                    })
+                    .unwrap_or((1920.max(w), 1080.max(h)));
+                let needs_rebuild = match rt.cached_bg {
+                    Some((cw, ch, _)) => cw != mon_w || ch != mon_h,
+                    None => true,
+                };
+                if needs_rebuild {
+                    let rx = (mon_w - w) / 2;
+                    let ry = mon_h - h;
+                    rt.cached_bg =
+                        BgPixelBuffer::from_wallpaper_region(wall_path, mon_w, mon_h, rx, ry, w, h)
+                            .map(|buf| (mon_w, mon_h, buf));
+                }
+            }
             let mut hits = DockHitRegions::default();
             let DockRuntime {
                 ref model,
@@ -266,8 +297,10 @@ impl DockSurface {
                 ref desktop_apps,
                 ref mut accent_cache,
                 ref thumbnails,
+                ref cached_bg,
                 ..
             } = *rt;
+            let dock_bg = cached_bg.as_ref().map(|(_, _, b)| b);
             draw_dock_and_shelves(
                 cr,
                 w as f64,
@@ -278,6 +311,7 @@ impl DockSurface {
                 desktop_apps,
                 accent_cache,
                 thumbnails,
+                dock_bg,
                 &mut hits,
             );
             rt.hits = hits;
@@ -630,6 +664,16 @@ impl DockSurface {
         self.runtime.borrow_mut().on_action = Some(Rc::new(handler));
     }
 
+    pub fn set_wallpaper(&self, path: Option<PathBuf>) {
+        let mut rt = self.runtime.borrow_mut();
+        if rt.wallpaper_path != path {
+            rt.wallpaper_path = path;
+            rt.cached_bg = None;
+        }
+        drop(rt);
+        self.area.queue_draw();
+    }
+
     pub fn update_windows(&self, windows: Vec<WindowInfo>) {
         let should_wake = {
             let mut rt = self.runtime.borrow_mut();
@@ -824,6 +868,7 @@ fn draw_dock_and_shelves(
     desktop_apps: &[AppRecord],
     cache: &mut IconAccentCache,
     thumbnails: &HashMap<String, cairo::ImageSurface>,
+    dock_bg: Option<&BgPixelBuffer>,
     hits: &mut DockHitRegions,
 ) {
     if !frame.visible || frame.dock_alpha <= 0.01 {
@@ -1033,6 +1078,7 @@ fn draw_dock_and_shelves(
                 desktop_apps,
                 cache,
                 thumbnails,
+                dock_bg,
                 hits,
             );
         } else {
@@ -1044,6 +1090,7 @@ fn draw_dock_and_shelves(
                 icon_frame.cx,
                 p_alpha,
                 pointer_xy,
+                dock_bg,
                 hits,
             );
         }
@@ -1062,6 +1109,7 @@ fn draw_dock_and_shelves(
             pointer_xy,
             desktop_apps,
             cache,
+            dock_bg,
             hits,
         );
     }
@@ -1079,6 +1127,7 @@ fn draw_running_preview_shelf(
     desktop_apps: &[AppRecord],
     cache: &mut IconAccentCache,
     thumbnails: &HashMap<String, cairo::ImageSurface>,
+    dock_bg: Option<&BgPixelBuffer>,
     hits: &mut DockHitRegions,
 ) {
     let has_any_thumb = group
@@ -1107,26 +1156,37 @@ fn draw_running_preview_shelf(
     });
 
     cr.save().ok();
-    rounded_rect_path(cr, shelf_x, shelf_y, shelf_w, shelf_h, 16.0);
-    cr.set_source_rgba(0.0, 0.0, 0.0, 0.98 * p_alpha);
-    let _ = cr.fill();
-
-    rounded_rect_path(
+    let shelf_lights = [InnerLight {
+        x: shelf_w * 0.5,
+        y: shelf_h * 0.45,
+        radius: (shelf_w * 0.36).max(48.0),
+        r: group.accent_rgb.0,
+        g: group.accent_rgb.1,
+        b: group.accent_rgb.2,
+        intensity: 0.92 * p_alpha,
+    }];
+    let glass_params = HollowGlassParams {
+        thickness_px: 14.0,
+        lift_px: 12.0,
+        inner_light_strength: 1.10,
+        ..HollowGlassParams::default()
+    };
+    draw_hollow_liquid_glass_pill_with_lights(
         cr,
-        shelf_x + 0.5,
-        shelf_y + 0.5,
-        shelf_w - 1.0,
-        shelf_h - 1.0,
-        16.0,
+        shelf_x,
+        shelf_y,
+        shelf_w,
+        shelf_h,
+        18.0,
+        dock_bg,
+        p_alpha,
+        false,
+        &glass_params,
+        &shelf_lights,
     );
-    cr.set_source_rgba(
-        group.accent_rgb.0,
-        group.accent_rgb.1,
-        group.accent_rgb.2,
-        0.30 * p_alpha,
-    );
-    cr.set_line_width(1.0);
-    let _ = cr.stroke();
+    rounded_rect_path(cr, shelf_x, shelf_y, shelf_w, shelf_h, 18.0);
+    cr.set_source_rgba(0.02, 0.025, 0.04, 0.46 * p_alpha);
+    let _ = cr.fill();
 
     // Compact shelf header: App Name + Pin/Unpin pill button.
     draw_pango_text(
@@ -1321,6 +1381,7 @@ fn draw_pinned_tooltip_shelf(
     icon_cx: f64,
     p_alpha: f64,
     pointer_xy: Option<(f64, f64)>,
+    dock_bg: Option<&BgPixelBuffer>,
     hits: &mut DockHitRegions,
 ) {
     let shelf_w = 186.0;
@@ -1338,25 +1399,37 @@ fn draw_pinned_tooltip_shelf(
     });
 
     cr.save().ok();
-    pill_path(cr, shelf_x, shelf_y, shelf_w, shelf_h);
-    cr.set_source_rgba(0.0, 0.0, 0.0, 0.98 * p_alpha);
-    let _ = cr.fill();
-
-    pill_path(
+    let pill_lights = [InnerLight {
+        x: shelf_w * 0.35,
+        y: shelf_h * 0.5,
+        radius: 36.0,
+        r: group.accent_rgb.0,
+        g: group.accent_rgb.1,
+        b: group.accent_rgb.2,
+        intensity: 0.90 * p_alpha,
+    }];
+    let glass_params = HollowGlassParams {
+        thickness_px: 10.0,
+        lift_px: 10.0,
+        inner_light_strength: 1.08,
+        ..HollowGlassParams::default()
+    };
+    draw_hollow_liquid_glass_pill_with_lights(
         cr,
-        shelf_x + 0.5,
-        shelf_y + 0.5,
-        shelf_w - 1.0,
-        shelf_h - 1.0,
+        shelf_x,
+        shelf_y,
+        shelf_w,
+        shelf_h,
+        shelf_h * 0.5,
+        dock_bg,
+        p_alpha,
+        false,
+        &glass_params,
+        &pill_lights,
     );
-    cr.set_source_rgba(
-        group.accent_rgb.0,
-        group.accent_rgb.1,
-        group.accent_rgb.2,
-        0.30 * p_alpha,
-    );
-    cr.set_line_width(1.0);
-    let _ = cr.stroke();
+    pill_path(cr, shelf_x, shelf_y, shelf_w, shelf_h);
+    cr.set_source_rgba(0.02, 0.025, 0.04, 0.42 * p_alpha);
+    let _ = cr.fill();
 
     draw_pango_text(
         cr,
@@ -1408,6 +1481,7 @@ fn draw_favourite_picker_shelf(
     pointer_xy: Option<(f64, f64)>,
     desktop_apps: &[AppRecord],
     cache: &mut IconAccentCache,
+    dock_bg: Option<&BgPixelBuffer>,
     hits: &mut DockHitRegions,
 ) {
     let shelf_x = ((view_w - PICKER_W) * 0.5).round();
@@ -1420,21 +1494,37 @@ fn draw_favourite_picker_shelf(
     });
 
     cr.save().ok();
-    rounded_rect_path(cr, shelf_x, shelf_y, PICKER_W, PICKER_H, 18.0);
-    cr.set_source_rgba(0.0, 0.0, 0.0, 0.98 * p_alpha);
-    let _ = cr.fill();
-
-    rounded_rect_path(
+    let picker_lights = [InnerLight {
+        x: PICKER_W * 0.5,
+        y: PICKER_H * 0.42,
+        radius: 90.0,
+        r: accent.0,
+        g: accent.1,
+        b: accent.2,
+        intensity: 0.85 * p_alpha,
+    }];
+    let glass_params = HollowGlassParams {
+        thickness_px: 15.0,
+        lift_px: 12.0,
+        inner_light_strength: 1.05,
+        ..HollowGlassParams::default()
+    };
+    draw_hollow_liquid_glass_pill_with_lights(
         cr,
-        shelf_x + 0.5,
-        shelf_y + 0.5,
-        PICKER_W - 1.0,
-        PICKER_H - 1.0,
+        shelf_x,
+        shelf_y,
+        PICKER_W,
+        PICKER_H,
         18.0,
+        dock_bg,
+        p_alpha,
+        false,
+        &glass_params,
+        &picker_lights,
     );
-    cr.set_source_rgba(accent.0, accent.1, accent.2, 0.30 * p_alpha);
-    cr.set_line_width(1.0);
-    let _ = cr.stroke();
+    rounded_rect_path(cr, shelf_x, shelf_y, PICKER_W, PICKER_H, 18.0);
+    cr.set_source_rgba(0.02, 0.025, 0.04, 0.50 * p_alpha);
+    let _ = cr.fill();
 
     // Header
     draw_pango_text(

@@ -139,15 +139,30 @@ void main() {
         col = vec3(1.0) - (vec3(1.0) - col) * (vec3(1.0) - pipe);
     }
 
-    // Crisp Schlick Fresnel grazing sheen + tight directional specular catchlight
+    // Crisp Schlick Fresnel grazing sheen + subtle external environmental reflection (~10-15%)
     float fresnel = schlickFresnel(cosT1, iorBase);
     float dirLight = 0.24 + 0.76 * pow(ndl1, 2.0) + 0.30 * pow(ndl2, 2.4);
     float rimZone = smoothstep(0.32, 1.0, uRim);
+
+    vec3 envCol = vec3(1.0);
+    if (rimZone > 0.01) {
+        vec2 envUV1 = clamp((basePx + n * (bevelPx * 0.85)) / srcSize, vec2(0.001), vec2(0.999));
+        vec2 envUV2 = clamp((basePx + n * (bevelPx * 1.65)) / srcSize, vec2(0.001), vec2(0.999));
+        envCol = texture(bgTex, envUV1).rgb * 0.62 + texture(bgTex, envUV2).rgb * 0.38;
+        float envDir = 0.58 + 0.42 * min(pow(ndl1, 1.4) + 0.35 * pow(ndl2, 1.8), 1.0);
+        float envFresnel = 0.30 + 0.70 * pow(max(fresnel, 0.0), 0.55);
+        float envMix = min(0.16, rimZone * rimZone * envFresnel * envDir * 0.15);
+        col = clamp(mix(col, envCol, envMix), 0.0, 1.0);
+    }
+
     float fMix = min(0.42, fresnel * rimZone * dirLight * 0.28);
     float inMax = max(innerCol.r, max(innerCol.g, innerCol.b));
     vec3 tint = inMax > 0.02
         ? mix(vec3(1.0), clamp(innerCol / inMax, 0.0, 1.0), clamp(inMax * 1.35, 0.0, 0.84))
         : vec3(1.0);
+    if (rimZone > 0.01) {
+        tint = mix(tint, envCol, 0.32);
+    }
     col = clamp(mix(col, tint, fMix), 0.0, 1.0);
 
     float outAlpha = (m + sh * (1.0 - m)) * qt_Opacity;

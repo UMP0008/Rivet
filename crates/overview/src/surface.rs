@@ -17,9 +17,13 @@ use rivet_core::config::{AnimationMode, RivetConfig};
 use rivet_dynamic_island::accent::IconAccentCache;
 use rivet_services::compositor::{WindowInfo, WorkspaceInfo};
 use rivet_services::desktop::{AppRecord, load_applications};
+use rivet_ui::liquid_glass::{
+    BgPixelBuffer, HollowGlassParams, InnerLight, draw_hollow_liquid_glass_pill_with_lights,
+};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, PI};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,6 +115,8 @@ struct OverviewRuntime {
     desktop_apps: Vec<AppRecord>,
     accent_cache: IconAccentCache,
     thumbnails: HashMap<String, cairo::ImageSurface>,
+    wallpaper_path: Option<PathBuf>,
+    cached_top_bg: Option<(i32, i32, BgPixelBuffer)>,
     hits: OverviewHitMap,
     on_action: Option<ActionCallback>,
 }
@@ -171,6 +177,8 @@ impl OverviewSurface {
             desktop_apps: load_applications(),
             accent_cache: IconAccentCache::default(),
             thumbnails: HashMap::new(),
+            wallpaper_path: None,
+            cached_top_bg: None,
             hits: OverviewHitMap::default(),
             on_action: None,
         }));
@@ -178,6 +186,20 @@ impl OverviewSurface {
         let rt_draw = runtime.clone();
         area.set_draw_func(move |_, cr, w, h| {
             let mut rt = rt_draw.borrow_mut();
+            if rt.progress > 0.005
+                && let Some(ref wall_path) = rt.wallpaper_path
+            {
+                let needs_rebuild = match rt.cached_top_bg {
+                    Some((cw, ch, _)) => cw != w || ch != h,
+                    None => true,
+                };
+                if needs_rebuild {
+                    let strip_h = 120.min(h).max(1);
+                    rt.cached_top_bg =
+                        BgPixelBuffer::from_wallpaper_region(wall_path, w, h, 0, 0, w, strip_h)
+                            .map(|buf| (w, h, buf));
+                }
+            }
             let mut hits = OverviewHitMap::default();
             let OverviewRuntime {
                 ref model,
@@ -188,8 +210,10 @@ impl OverviewSurface {
                 ref desktop_apps,
                 ref mut accent_cache,
                 ref thumbnails,
+                ref cached_top_bg,
                 ..
             } = *rt;
+            let top_bg = cached_top_bg.as_ref().map(|(_, _, b)| b);
             draw_overview(
                 cr,
                 w as f64,
@@ -202,6 +226,7 @@ impl OverviewSurface {
                 desktop_apps,
                 accent_cache,
                 thumbnails,
+                top_bg,
                 &mut hits,
             );
             rt.hits = hits;
@@ -531,6 +556,18 @@ impl OverviewSurface {
         }
     }
 
+    pub fn set_wallpaper(&self, path: Option<PathBuf>) {
+        let mut rt = self.runtime.borrow_mut();
+        if rt.wallpaper_path != path {
+            rt.wallpaper_path = path;
+            rt.cached_top_bg = None;
+        }
+        drop(rt);
+        if self.is_open() {
+            self.area.queue_draw();
+        }
+    }
+
     pub fn update_state(
         &self,
         active_ws: i32,
@@ -698,6 +735,7 @@ fn draw_overview(
     desktop_apps: &[AppRecord],
     cache: &mut IconAccentCache,
     thumbnails: &HashMap<String, cairo::ImageSurface>,
+    top_bg: Option<&BgPixelBuffer>,
     hits: &mut OverviewHitMap,
 ) {
     if raw_progress <= 0.005 {
@@ -712,7 +750,7 @@ fn draw_overview(
     cr.rectangle(0.0, 0.0, view_w, view_h);
     let _ = cr.fill();
 
-    // 2. Top-Center Floating Workspace Switcher Strip
+    // 2. Top-Center Floating Workspace Switcher Strip (Borderless Liquid Glass)
     let ws_pill_w = 48.0;
     let ws_pill_h = 34.0;
     let ws_gap = 8.0;
@@ -722,20 +760,46 @@ fn draw_overview(
     let strip_x = ((view_w - strip_w) * 0.5).round();
     let strip_y = (28.0 - (1.0 - t) * 16.0).round();
 
-    rounded_rect_path(cr, strip_x, strip_y, strip_w, strip_h, 24.0);
-    cr.set_source_rgba(0.0, 0.0, 0.0, 0.94 * t);
-    let _ = cr.fill();
-    rounded_rect_path(
+    let active_idx = model
+        .workspaces
+        .iter()
+        .position(|ws| ws.id == model.active_workspace_id)
+        .unwrap_or(0);
+    let active_light_x = 10.0 + active_idx as f64 * (ws_pill_w + ws_gap) + ws_pill_w * 0.5;
+    let strip_lights = [InnerLight {
+        x: active_light_x,
+        y: strip_h * 0.5,
+        radius: 30.0,
+        r: ar,
+        g: ag,
+        b: ab,
+        intensity: 1.05 * t,
+    }];
+    let strip_glass_params = HollowGlassParams {
+        thickness_px: 13.0,
+        lift_px: 12.0,
+        inner_light_strength: 1.15,
+        ..HollowGlassParams::default()
+    };
+    draw_hollow_liquid_glass_pill_with_lights(
         cr,
-        strip_x + 0.5,
-        strip_y + 0.5,
-        strip_w - 1.0,
-        strip_h - 1.0,
+        strip_x,
+        strip_y,
+        strip_w,
+        strip_h,
         24.0,
+        top_bg,
+        t,
+        false,
+        &strip_glass_params,
+        &strip_lights,
     );
-    cr.set_source_rgba(1.0, 1.0, 1.0, 0.13 * t);
-    cr.set_line_width(1.0);
-    let _ = cr.stroke();
+    // Whisper-light dark optical cavity tint inside the glass so pills stay crisp on bright wallpapers
+    cr.save().ok();
+    rounded_rect_path(cr, strip_x, strip_y, strip_w, strip_h, 24.0);
+    cr.set_source_rgba(0.02, 0.025, 0.04, 0.34 * t);
+    let _ = cr.fill();
+    cr.restore().ok();
 
     let mut hovered_ws_peek: Option<(i32, f64)> = None;
     for (idx, ws) in model.workspaces.iter().enumerate() {

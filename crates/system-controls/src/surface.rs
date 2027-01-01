@@ -2395,11 +2395,13 @@ fn draw_adaptive_tile_widget(
             (accent.2 * boost).min(1.0),
             alpha,
         );
+        let _ = cr.fill();
+        draw_liquid_glass_meniscus_sheen(cr, rect.x, rect.y, rect.w, rect.h, radius, alpha);
     } else {
         let bg = if hovered { item_hover } else { card_bg };
         cr.set_source_rgba(bg.0, bg.1, bg.2, alpha);
+        let _ = cr.fill();
     }
-    let _ = cr.fill();
 
     let fg = if active {
         ink_color(dark_ink, alpha)
@@ -2702,6 +2704,24 @@ fn draw_adaptive_slider_widget(
                 rounded_rect_path(cr, rect.x, rect.y, fill_w, rect.h, radius);
                 cr.set_source_rgba(fill_accent.0, fill_accent.1, fill_accent.2, alpha);
                 let _ = cr.fill();
+                draw_liquid_glass_meniscus_sheen(cr, rect.x, rect.y, fill_w, rect.h, radius, alpha);
+                // Subtle liquid glass droplet bead at the leading edge of the slider
+                let drop_x = (rect.x + fill_w - 11.0).max(rect.x + 12.0);
+                let drop_y = rect.y + rect.h * 0.5;
+                let drop = cairo::RadialGradient::new(
+                    drop_x - 1.5,
+                    drop_y - 2.0,
+                    0.5,
+                    drop_x,
+                    drop_y,
+                    6.0,
+                );
+                drop.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.36 * alpha);
+                drop.add_color_stop_rgba(0.55, 1.0, 1.0, 1.0, 0.10 * alpha);
+                drop.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.0);
+                let _ = cr.set_source(&drop);
+                cr.arc(drop_x, drop_y, 6.0, 0.0, 2.0 * PI);
+                let _ = cr.fill();
             }
 
             let icon_cx = (rect.x + 24.0).round();
@@ -2748,6 +2768,15 @@ fn draw_adaptive_slider_widget(
                 rounded_rect_path(cr, rect.x, rect.y + rect.h - fill_h, rect.w, fill_h, radius);
                 cr.set_source_rgba(fill_accent.0, fill_accent.1, fill_accent.2, alpha);
                 let _ = cr.fill();
+                draw_liquid_glass_meniscus_sheen(
+                    cr,
+                    rect.x,
+                    rect.y + rect.h - fill_h,
+                    rect.w,
+                    fill_h,
+                    radius,
+                    alpha,
+                );
             }
 
             let icon_cx = (rect.x + rect.w * 0.5).round();
@@ -2782,6 +2811,54 @@ fn draw_adaptive_slider_widget(
             );
         }
     }
+    cr.restore().ok();
+}
+
+/// Restrained curved liquid-glass meniscus sheen for lifted active tiles & slider fills
+/// (soft top-left Fresnel specular + subtle bottom-right optical depth, zero wireframe stroke).
+fn draw_liquid_glass_meniscus_sheen(
+    cr: &cairo::Context,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    radius: f64,
+    alpha: f64,
+) {
+    if w < 8.0 || h < 8.0 || alpha <= 0.01 {
+        return;
+    }
+    cr.save().ok();
+    rounded_rect_path(cr, x, y, w, h, radius);
+    cr.clip();
+
+    // Soft curved top-left specular meniscus
+    let top_grad = cairo::LinearGradient::new(x, y, x + w * 0.35, y + h * 0.72);
+    top_grad.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.24 * alpha);
+    top_grad.add_color_stop_rgba(0.28, 1.0, 1.0, 1.0, 0.06 * alpha);
+    top_grad.add_color_stop_rgba(0.62, 1.0, 1.0, 1.0, 0.0);
+    top_grad.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.14 * alpha);
+    let _ = cr.set_source(&top_grad);
+    cr.rectangle(x, y, w, h);
+    let _ = cr.fill();
+
+    // Delicate inner grazing Fresnel rim along top edge only
+    let rim_grad = cairo::LinearGradient::new(x, y, x, y + h);
+    rim_grad.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.32 * alpha);
+    rim_grad.add_color_stop_rgba(0.35, 1.0, 1.0, 1.0, 0.04 * alpha);
+    rim_grad.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.16 * alpha);
+    rounded_rect_path(
+        cr,
+        x + 0.75,
+        y + 0.75,
+        w - 1.5,
+        h - 1.5,
+        (radius - 0.75).max(1.0),
+    );
+    let _ = cr.set_source(&rim_grad);
+    cr.set_line_width(1.2);
+    let _ = cr.stroke();
+
     cr.restore().ok();
 }
 

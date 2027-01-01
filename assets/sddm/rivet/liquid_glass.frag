@@ -150,17 +150,33 @@ void main() {
         col = vec3(1.0) - (vec3(1.0) - col) * (vec3(1.0) - pipe);
     }
 
-    // Physical Schlick Fresnel grazing sheen tinted by local inner light (zero painted border)
+    // Physical Schlick Fresnel grazing sheen + subtle external environmental reflection
+    // (~10-15% strictly on grazing rim) tinted by surrounding wallpaper & local inner light.
     float sinEff = sinBody * (1.0 - u) + sinRim * u;
     float cosT1 = sqrt(max(1.0 - sinEff * sinEff, 0.0));
     float fresnel = schlickFresnel(cosT1, iorBase);
     float dirLight = 0.26 + 0.74 * pow(ndl1, 1.9) + 0.30 * pow(ndl2, 2.3);
     float rimZone = smoothstep(0.32, 1.0, uVol);
+
+    vec3 envCol = vec3(1.0);
+    if (isError <= 0.5 && rimZone > 0.01) {
+        vec2 envUV1 = clamp((basePx + n * (edgeDist + bw * 0.65)) / srcSize, vec2(0.001), vec2(0.999));
+        vec2 envUV2 = clamp((basePx + n * (edgeDist + bw * 1.45)) / srcSize, vec2(0.001), vec2(0.999));
+        envCol = texture(source, envUV1).rgb * 0.62 + texture(source, envUV2).rgb * 0.38;
+        float envDir = 0.58 + 0.42 * min(pow(ndl1, 1.4) + 0.35 * pow(ndl2, 1.8), 1.0);
+        float envFresnel = 0.30 + 0.70 * pow(max(fresnel, 0.0), 0.55);
+        float envMix = min(0.18, rimZone * rimZone * envFresnel * envDir * 0.16);
+        col = clamp(mix(col, envCol, envMix), 0.0, 1.0);
+    }
+
     float fMix = isError > 0.5 ? min(0.42, rimZone * 0.42) : min(0.36, fresnel * rimZone * dirLight * 0.24);
     float inMax = max(innerCol.r, max(innerCol.g, innerCol.b));
     vec3 tint = (isError > 0.5)
         ? vec3(1.0, 0.36, 0.32)
         : (inMax > 0.02 ? mix(vec3(1.0), clamp(innerCol / inMax, 0.0, 1.0), clamp(inMax * 1.4, 0.0, 0.86)) : vec3(1.0));
+    if (isError <= 0.5 && rimZone > 0.01) {
+        tint = mix(tint, envCol, 0.35);
+    }
     col = clamp(mix(col, tint, fMix), 0.0, 1.0);
 
     vec3 finalRGB = col * mask * qt_Opacity;

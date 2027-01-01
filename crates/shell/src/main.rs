@@ -637,6 +637,12 @@ fn handle_request_on_gtk_thread(req: IpcRequest) -> IpcResponse {
                 shell
                     .desktop_menu
                     .set_wallpaper(Some(std::path::PathBuf::from(&path)));
+                shell
+                    .dock
+                    .set_wallpaper(Some(std::path::PathBuf::from(&path)));
+                shell
+                    .overview
+                    .set_wallpaper(Some(std::path::PathBuf::from(&path)));
 
                 let mut saved = ThemeState::load();
                 saved.active_wallpaper = Some(path.clone());
@@ -1687,6 +1693,8 @@ fn main() -> glib::ExitCode {
         if let Some(ref saved_wall) = theme_state.active_wallpaper {
             lock_screen.set_wallpaper(Some(std::path::PathBuf::from(saved_wall)));
             desktop_menu.set_wallpaper(Some(std::path::PathBuf::from(saved_wall)));
+            dock.set_wallpaper(Some(std::path::PathBuf::from(saved_wall)));
+            overview.set_wallpaper(Some(std::path::PathBuf::from(saved_wall)));
             rivet_services::wallpaper::restore_wallpaper_on_startup(std::path::Path::new(
                 saved_wall,
             ));
@@ -1720,6 +1728,7 @@ fn main() -> glib::ExitCode {
         let lock_for_accent = lock_screen.clone();
         let dw_for_accent = desktop_widgets.clone();
         let dm_for_accent = desktop_menu.clone();
+        let dock_for_accent = dock.clone();
         let touch_for_accent = touch_ripple.clone();
         let wallpaper_switcher = WallpaperSwitcherSurface::mount(
             app,
@@ -1734,8 +1743,11 @@ fn main() -> glib::ExitCode {
                 lock_for_accent.set_accent_rgb(accent_rgb);
                 dw_for_accent.set_accent_rgb(accent_rgb);
                 dm_for_accent.set_accent_rgb(accent_rgb);
-                lock_for_accent.set_wallpaper(wall_path.as_ref().map(std::path::PathBuf::from));
-                dm_for_accent.set_wallpaper(wall_path.as_ref().map(std::path::PathBuf::from));
+                let wall_pb = wall_path.as_ref().map(std::path::PathBuf::from);
+                lock_for_accent.set_wallpaper(wall_pb.clone());
+                dm_for_accent.set_wallpaper(wall_pb.clone());
+                dock_for_accent.set_wallpaper(wall_pb.clone());
+                overview_for_accent.set_wallpaper(wall_pb);
                 touch_for_accent.set_accent_rgb(accent_rgb);
                 let mut saved = ThemeState::load();
                 saved.active_wallpaper = wall_path;

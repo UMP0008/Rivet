@@ -2072,13 +2072,41 @@ fn draw_liquid_glass_clock_text(
                     cb_v = 1.0 - (1.0 - cb_v) * (1.0 - pb);
                 }
 
-                // Schlick Fresnel grazing sheen tinted by the local inner light (zero white outline).
+                // Subtle external environmental Fresnel reflection (10-15% on grazing rim)
+                // sampling surrounding wallpaper just outside each digit's contour.
                 let rim_zone = smoothstep(0.35, 1.0, u_rim);
                 let fresnel = rivet_ui::liquid_glass::schlick_fresnel(cos_t1, ior_base);
                 let dir_light = 0.28 + 0.72 * ndl1.powf(1.8) + 0.32 * ndl2.powf(2.2);
+
+                let mut env_r = 1.0;
+                let mut env_g = 1.0;
+                let mut env_b = 1.0;
+                let mut has_env = false;
+                if rim_zone > 0.01
+                    && let Some(bg) = cached_bg_pixels
+                {
+                    let d_near = (edge_dist + bevel_px * 0.65) * cur_scale;
+                    let d_far = (edge_dist + bevel_px * 1.45) * cur_scale;
+                    let (e1r, e1g, e1b) = bg.sample_bilinear(wx + nx * d_near, wy + ny * d_near);
+                    let (e2r, e2g, e2b) = bg.sample_bilinear(wx + nx * d_far, wy + ny * d_far);
+                    env_r = e1r * 0.62 + e2r * 0.38;
+                    env_g = e1g * 0.62 + e2g * 0.38;
+                    env_b = e1b * 0.62 + e2b * 0.38;
+                    has_env = true;
+
+                    let env_dir = 0.58 + 0.42 * (ndl1.powf(1.4) + 0.35 * ndl2.powf(1.8)).min(1.0);
+                    let env_fresnel = 0.30 + 0.70 * fresnel.powf(0.55);
+                    let env_mix =
+                        (rim_zone * rim_zone * env_fresnel * env_dir * 0.15 * rim_scale).min(0.16);
+                    cr_v = (cr_v + (env_r - cr_v) * env_mix).clamp(0.0, 1.0);
+                    cg_v = (cg_v + (env_g - cg_v) * env_mix).clamp(0.0, 1.0);
+                    cb_v = (cb_v + (env_b - cb_v) * env_mix).clamp(0.0, 1.0);
+                }
+
+                // Schlick Fresnel grazing sheen tinted by local inner light & surrounding env.
                 let spec_mix = (fresnel * rim_zone * dir_light * 0.24 * rim_scale).min(0.38);
                 let in_max = in_r.max(in_g).max(in_b);
-                let (fr_r, fr_g, fr_b) = if in_max > 0.02 {
+                let (mut fr_r, mut fr_g, mut fr_b) = if in_max > 0.02 {
                     let w_in = (in_max * 1.4).clamp(0.0, 0.88);
                     (
                         1.0 + ((in_r / in_max) - 1.0) * w_in,
@@ -2088,6 +2116,11 @@ fn draw_liquid_glass_clock_text(
                 } else {
                     (1.0, 1.0, 1.0)
                 };
+                if has_env {
+                    fr_r = fr_r * 0.68 + env_r * 0.32;
+                    fr_g = fr_g * 0.68 + env_g * 0.32;
+                    fr_b = fr_b * 0.68 + env_b * 0.32;
+                }
                 cr_v = (cr_v + (fr_r - cr_v) * spec_mix).clamp(0.0, 1.0);
                 cg_v = (cg_v + (fr_g - cg_v) * spec_mix).clamp(0.0, 1.0);
                 cb_v = (cb_v + (fr_b - cb_v) * spec_mix).clamp(0.0, 1.0);

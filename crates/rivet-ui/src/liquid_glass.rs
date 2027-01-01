@@ -18,6 +18,52 @@ pub struct BgPixelBuffer {
 }
 
 impl BgPixelBuffer {
+    /// Copies pixels out of an ARgb32 Cairo image surface into a reusable `BgPixelBuffer`.
+    pub fn from_image_surface(surf: &mut cairo::ImageSurface) -> Option<Self> {
+        surf.flush();
+        let w = surf.width();
+        let h = surf.height();
+        let stride = surf.stride();
+        let data = surf.data().ok()?.to_vec();
+        Some(Self { w, h, stride, data })
+    }
+
+    /// Loads `path` cover-fitted to `(screen_w, screen_h)` and extracts the sub-region
+    /// `(region_x, region_y, region_w, region_h)` in screen coordinates.
+    pub fn from_wallpaper_region(
+        path: &std::path::Path,
+        screen_w: i32,
+        screen_h: i32,
+        region_x: i32,
+        region_y: i32,
+        region_w: i32,
+        region_h: i32,
+    ) -> Option<Self> {
+        if !path.is_file() || screen_w <= 0 || screen_h <= 0 || region_w <= 0 || region_h <= 0 {
+            return None;
+        }
+        let pb = gtk::gdk_pixbuf::Pixbuf::from_file(path).ok()?;
+        let src_w = pb.width().max(1) as f64;
+        let src_h = pb.height().max(1) as f64;
+        let dst_w = screen_w as f64;
+        let dst_h = screen_h as f64;
+        let scale = (dst_w / src_w).max(dst_h / src_h);
+        let draw_w = (src_w * scale).round().max(1.0) as i32;
+        let draw_h = (src_h * scale).round().max(1.0) as i32;
+        let scaled = pb.scale_simple(draw_w, draw_h, gtk::gdk_pixbuf::InterpType::Bilinear)?;
+
+        let mut surf =
+            cairo::ImageSurface::create(cairo::Format::ARgb32, region_w, region_h).ok()?;
+        {
+            let cr = cairo::Context::new(&surf).ok()?;
+            let ox = ((dst_w - draw_w as f64) * 0.5).floor() - region_x as f64;
+            let oy = ((dst_h - draw_h as f64) * 0.5).floor() - region_y as f64;
+            gtk::gdk::prelude::GdkCairoContextExt::set_source_pixbuf(&cr, &scaled, ox, oy);
+            let _ = cr.paint();
+        }
+        Self::from_image_surface(&mut surf)
+    }
+
     #[inline]
     pub fn sample_bilinear(&self, fx: f64, fy: f64) -> (f64, f64, f64) {
         let max_x = (self.w - 1).max(0) as f64;
@@ -464,18 +510,52 @@ pub fn draw_hollow_liquid_glass_pill_with_lights(
                         }
                     }
 
-                    // Pure physical Schlick Fresnel grazing highlight tinted by the local inner light
-                    // color (never a painted white wireframe border).
+                    // Subtle external environmental Fresnel reflection (10-15% strictly on the
+                    // grazing outer rim): samples the surrounding wallpaper just outside the
+                    // glass contour along +normal so bright nearby colors subtly kiss the edge
+                    // without ever clouding the clear hollow interior.
                     let rim_zone = smoothstep(0.35, 1.0, u_vol);
                     let fresnel = schlick_fresnel(cos_t1, ior_base);
                     let dir_light = 0.28 + 0.72 * ndl1.powf(1.8) + 0.32 * ndl2.powf(2.2);
+
+                    let mut env_r = tint_r;
+                    let mut env_g = tint_g;
+                    let mut env_b = tint_b;
+                    let mut has_env = false;
+                    if !is_error
+                        && rim_zone > 0.01
+                        && let Some(buf) = bg
+                    {
+                        let d_near = edge_dist + border_w * 0.65;
+                        let d_far = edge_dist + border_w * 1.45;
+                        let (e1r, e1g, e1b) =
+                            buf.sample_bilinear(wx + nx * d_near, wy + ny * d_near);
+                        let (e2r, e2g, e2b) = buf.sample_bilinear(wx + nx * d_far, wy + ny * d_far);
+                        env_r = e1r * 0.62 + e2r * 0.38;
+                        env_g = e1g * 0.62 + e2g * 0.38;
+                        env_b = e1b * 0.62 + e2b * 0.38;
+                        has_env = true;
+
+                        let env_dir =
+                            0.58 + 0.42 * (ndl1.powf(1.4) + 0.35 * ndl2.powf(1.8)).min(1.0);
+                        let env_fresnel = 0.30 + 0.70 * fresnel.powf(0.55);
+                        let env_mix =
+                            (rim_zone * rim_zone * env_fresnel * env_dir * 0.16 * fresnel_scale)
+                                .min(0.18);
+                        cr_v = (cr_v + (env_r - cr_v) * env_mix).clamp(0.0, 1.0);
+                        cg_v = (cg_v + (env_g - cg_v) * env_mix).clamp(0.0, 1.0);
+                        cb_v = (cb_v + (env_b - cb_v) * env_mix).clamp(0.0, 1.0);
+                    }
+
+                    // Pure physical Schlick Fresnel grazing highlight tinted by local inner light
+                    // and surrounding environment (never a painted white wireframe border).
                     let f_mix = if is_error {
                         (rim_zone * 0.42).min(0.42)
                     } else {
                         (fresnel * rim_zone * dir_light * 0.20 * fresnel_scale).min(0.34)
                     };
                     let inner_max = inner_r.max(inner_g).max(inner_b);
-                    let (fr_r, fr_g, fr_b) = if is_error || inner_max <= 0.02 {
+                    let (mut fr_r, mut fr_g, mut fr_b) = if is_error || inner_max <= 0.02 {
                         (tint_r, tint_g, tint_b)
                     } else {
                         let w_in = (inner_max * 1.4).clamp(0.0, 0.88);
@@ -488,6 +568,11 @@ pub fn draw_hollow_liquid_glass_pill_with_lights(
                             tint_b + (nb - tint_b) * w_in,
                         )
                     };
+                    if has_env {
+                        fr_r = fr_r * 0.65 + env_r * 0.35;
+                        fr_g = fr_g * 0.65 + env_g * 0.35;
+                        fr_b = fr_b * 0.65 + env_b * 0.35;
+                    }
                     cr_v = (cr_v + (fr_r - cr_v) * f_mix).clamp(0.0, 1.0);
                     cg_v = (cg_v + (fr_g - cg_v) * f_mix).clamp(0.0, 1.0);
                     cb_v = (cb_v + (fr_b - cb_v) * f_mix).clamp(0.0, 1.0);
@@ -610,6 +695,62 @@ mod tests {
         assert!(
             left_r > right_r + 25,
             "left border ({left_r}) should glow warmer than far right border ({right_r})"
+        );
+    }
+
+    #[test]
+    fn environmental_reflection_tints_grazing_rim_without_clouding_interior() {
+        let make_bg = |outer_r: u8| {
+            let mut buf = cairo::ImageSurface::create(cairo::Format::ARgb32, 240, 120).unwrap();
+            let cr = cairo::Context::new(&buf).unwrap();
+            // Bright exterior surroundings, dark interior behind the pill (x in 30..210, y in 28..92)
+            cr.set_source_rgb(outer_r as f64 / 255.0, 0.04, 0.04);
+            cr.paint().unwrap();
+            cr.set_source_rgb(0.05, 0.05, 0.07);
+            cr.rectangle(30.0, 28.0, 180.0, 64.0);
+            cr.fill().unwrap();
+            drop(cr);
+            BgPixelBuffer::from_image_surface(&mut buf).unwrap()
+        };
+
+        let render_pill = |bg: &BgPixelBuffer| {
+            let mut surf = cairo::ImageSurface::create(cairo::Format::ARgb32, 240, 120).unwrap();
+            let cr = cairo::Context::new(&surf).unwrap();
+            let params = HollowGlassParams {
+                thickness_px: 18.0,
+                ..HollowGlassParams::default()
+            };
+            draw_hollow_liquid_glass_pill_with_lights(
+                &cr,
+                30.0,
+                28.0,
+                180.0,
+                64.0,
+                32.0,
+                Some(bg),
+                1.0,
+                false,
+                &params,
+                &[],
+            );
+            drop(cr);
+            let stride = surf.stride() as usize;
+            let data = surf.data().unwrap();
+            // Grazing left rim pixel (x=31, y=60) and hollow center pixel (x=120, y=60)
+            let rim_r = data[60 * stride + 31 * 4 + 2];
+            let center_r = data[60 * stride + 120 * 4 + 2];
+            (rim_r, center_r)
+        };
+
+        let (rim_bright, center_bright) = render_pill(&make_bg(250));
+        let (rim_dark, center_dark) = render_pill(&make_bg(12));
+        assert!(
+            rim_bright > rim_dark + 10,
+            "bright surroundings should subtly reflect on grazing rim ({rim_bright} vs {rim_dark})"
+        );
+        assert!(
+            (center_bright as i32 - center_dark as i32).abs() <= 2,
+            "hollow interior must stay unaffected by outer environmental reflection ({center_bright} vs {center_dark})"
         );
     }
 }
