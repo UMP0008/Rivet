@@ -1671,6 +1671,10 @@ fn main() -> glib::ExitCode {
                 }
             },
         );
+        let desktop_menu_for_dw = desktop_menu.clone();
+        desktop_widgets.set_secondary_click_handler(move |x, y| {
+            desktop_menu_for_dw.open_at(x, y);
+        });
         if let Some(bat) = read_sysfs_battery() {
             dynamic_island.set_ambient_battery(bat.percent, bat.charging);
             system_controls.set_battery(bat.percent, bat.charging);

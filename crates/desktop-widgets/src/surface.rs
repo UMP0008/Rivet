@@ -61,6 +61,7 @@ enum DragAction {
 }
 
 type MediaCallback = Rc<dyn Fn(MediaCommand)>;
+type SecondaryClickCallback = Rc<dyn Fn(f64, f64)>;
 
 struct WidgetsRuntime {
     layout: DesktopWidgetsLayout,
@@ -77,9 +78,11 @@ struct WidgetsRuntime {
     drag_action: Option<DragAction>,
     hits: Vec<(WidgetHit, RectF)>,
     input_rects: Vec<RectF>,
+    input_region_applied: bool,
     mon_w: f64,
     mon_h: f64,
     on_media: Option<MediaCallback>,
+    on_secondary_click: Option<SecondaryClickCallback>,
 }
 
 impl WidgetsRuntime {
@@ -149,9 +152,11 @@ impl DesktopWidgetsSurface {
             drag_action: None,
             hits: Vec::new(),
             input_rects: Vec::new(),
+            input_region_applied: false,
             mon_w: mon_w as f64,
             mon_h: mon_h as f64,
             on_media: None,
+            on_secondary_click: None,
         }));
 
         let this = Self {
@@ -171,7 +176,8 @@ impl DesktopWidgetsSurface {
             let mut rects = Vec::new();
             draw_widgets_canvas(cr, w as f64, h as f64, &mut rt, &mut hits, &mut rects);
             rt.hits = hits;
-            if rects.len() != rt.input_rects.len()
+            if !rt.input_region_applied
+                || rects.len() != rt.input_rects.len()
                 || rects.iter().zip(rt.input_rects.iter()).any(|(a, b)| {
                     (a.x - b.x).abs() > 1.0
                         || (a.y - b.y).abs() > 1.0
@@ -180,7 +186,9 @@ impl DesktopWidgetsSurface {
                 })
             {
                 rt.input_rects = rects.clone();
-                apply_input_regions(&win_draw, &rects);
+                if apply_input_regions(&win_draw, &rects) {
+                    rt.input_region_applied = true;
+                }
             }
         });
 
@@ -213,12 +221,23 @@ impl DesktopWidgetsSurface {
         });
         area.add_controller(motion);
 
-        // Left-clicks only (media / edit bar buttons); Edit Mode is opened from the desktop menu or Settings.
+        // Left-clicks handle media/edit controls; right-clicks forward to the desktop context menu.
         let click = GestureClick::new();
-        click.set_button(gdk::BUTTON_PRIMARY);
+        click.set_button(0);
         let rt_c = runtime.clone();
         let area_c = area.clone();
-        click.connect_pressed(move |_, _, x, y| {
+        click.connect_pressed(move |g, _, x, y| {
+            let button = g.current_button();
+            if button == gdk::BUTTON_SECONDARY {
+                let cb = rt_c.borrow().on_secondary_click.clone();
+                if let Some(cb) = cb {
+                    cb(x, y);
+                }
+                return;
+            }
+            if button != gdk::BUTTON_PRIMARY {
+                return;
+            }
             let hit = {
                 let rt = rt_c.borrow();
                 rt.hits
@@ -392,6 +411,10 @@ impl DesktopWidgetsSurface {
         self.runtime.borrow_mut().on_media = Some(Rc::new(cb));
     }
 
+    pub fn set_secondary_click_handler(&self, cb: impl Fn(f64, f64) + 'static) {
+        self.runtime.borrow_mut().on_secondary_click = Some(Rc::new(cb));
+    }
+
     pub fn set_accent_rgb(&self, rgb: [u8; 3]) {
         self.runtime.borrow_mut().accent_rgb = (
             rgb[0] as f64 / 255.0,
@@ -440,6 +463,7 @@ impl DesktopWidgetsSurface {
         if !show {
             rt.edit_mode = false;
         }
+        rt.input_region_applied = false;
         rt.save();
         drop(rt);
         self.window.set_visible(show);
@@ -456,6 +480,7 @@ impl DesktopWidgetsSurface {
             self.window.set_visible(true);
         }
         rt.edit_mode = !rt.edit_mode;
+        rt.input_region_applied = false;
         drop(rt);
         self.area.queue_draw();
     }
@@ -463,7 +488,11 @@ impl DesktopWidgetsSurface {
     pub fn reload_layout(&self) {
         let fresh = DesktopWidgetsLayout::load();
         let show = fresh.enabled;
-        self.runtime.borrow_mut().layout = fresh;
+        {
+            let mut rt = self.runtime.borrow_mut();
+            rt.layout = fresh;
+            rt.input_region_applied = false;
+        }
         self.window.set_visible(show);
         if show {
             self.area.queue_draw();
@@ -471,9 +500,9 @@ impl DesktopWidgetsSurface {
     }
 }
 
-fn apply_input_regions(win: &ApplicationWindow, rects: &[RectF]) {
+fn apply_input_regions(win: &ApplicationWindow, rects: &[RectF]) -> bool {
     let Some(surface) = win.surface() else {
-        return;
+        return false;
     };
     let region = cairo::Region::create();
     for r in rects {
@@ -485,6 +514,7 @@ fn apply_input_regions(win: &ApplicationWindow, rects: &[RectF]) {
         ));
     }
     surface.set_input_region(&region);
+    true
 }
 
 fn draw_widgets_canvas(
