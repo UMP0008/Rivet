@@ -86,7 +86,8 @@ impl AppCtx {
             if ctx_c.save_gen.get() != seq {
                 return;
             }
-            if let Some(m) = ctx_c.pending_save_msg.borrow_mut().take() {
+            let pending = ctx_c.pending_save_msg.borrow_mut().take();
+            if let Some(m) = pending {
                 ctx_c.save_and_reload(&m);
             }
         });
@@ -139,7 +140,8 @@ impl AppCtx {
         for (_, f) in persist_tasks {
             f();
         }
-        if let Some(m) = self.pending_save_msg.borrow_mut().take() {
+        let pending = self.pending_save_msg.borrow_mut().take();
+        if let Some(m) = pending {
             self.save_and_reload(&m);
         }
     }
