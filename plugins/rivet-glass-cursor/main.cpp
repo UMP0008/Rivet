@@ -13,7 +13,10 @@
 #include <hyprland/src/render/Context.hpp>
 #include <hyprland/src/render/Framebuffer.hpp>
 #include <hyprland/src/render/Texture.hpp>
+#include <hyprland/src/render/pass/PassElement.hpp>
+#include <hyprland/src/render/pass/TexPassElement.hpp>
 #include <hyprland/src/state/MonitorState.hpp>
+#include <cstdio>
 #include <hyprutils/math/Box.hpp>
 #include <hyprutils/math/Mat3x3.hpp>
 #include <hyprutils/math/Region.hpp>
@@ -314,6 +317,12 @@ GLuint compileShader(GLenum type, const char* src) {
     GLint ok = GL_FALSE;
     glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
     if (!ok) {
+        char logBuf[1024] = {};
+        glGetShaderInfoLog(sh, sizeof(logBuf) - 1, nullptr, logBuf);
+        if (FILE* f = std::fopen("/tmp/rivet-glass-cursor.log", "a")) {
+            std::fprintf(f, "Shader compile failed (type=0x%x): %s\n", type, logBuf);
+            std::fclose(f);
+        }
         glDeleteShader(sh);
         return 0;
     }
@@ -343,6 +352,12 @@ bool ensureGLResources(int minBgW, int minBgH) {
         GLint linked = GL_FALSE;
         glGetProgramiv(prog, GL_LINK_STATUS, &linked);
         if (!linked) {
+            char logBuf[1024] = {};
+            glGetProgramInfoLog(prog, sizeof(logBuf) - 1, nullptr, logBuf);
+            if (FILE* f = std::fopen("/tmp/rivet-glass-cursor.log", "a")) {
+                std::fprintf(f, "Program link failed: %s\n", logBuf);
+                std::fclose(f);
+            }
             glDeleteProgram(prog);
             g_gl.compileFailed = true;
             return false;
@@ -391,6 +406,180 @@ bool ensureGLResources(int minBgW, int minBgH) {
     return true;
 }
 
+class CGlassCursorPassElement : public IPassElement {
+  public:
+    SP<Render::ITexture> tex;
+    CBox                 logicalBox;
+    CBox                 scaledBox;
+    float                monScale = 1.0f;
+    float                press    = 0.0f;
+
+    CGlassCursorPassElement(SP<Render::ITexture> t, CBox lBox, CBox sBox, float scale, float p)
+        : tex(std::move(t)), logicalBox(lBox), scaledBox(sBox), monScale(scale), press(p) {}
+
+    bool needsLiveBlur(Render::CRenderContext&) override { return false; }
+    bool needsPrecomputeBlur(Render::CRenderContext&) override { return false; }
+    const char* passName() override { return "CGlassCursorPassElement"; }
+    ePassElementType type() override { return EK_CUSTOM; }
+    bool undiscardable(Render::CRenderContext&) override { return true; }
+    bool disableSimplification(Render::CRenderContext&) override { return true; }
+    std::optional<CBox> boundingBox(Render::CRenderContext&) override { return logicalBox; }
+
+    std::vector<UP<IPassElement>> draw(Render::CRenderContext& ctx) override {
+        if (!tex || tex->m_texID == 0 || !ctx.m_data.currentFB) {
+            return {};
+        }
+
+        // Project cursor quad through Hyprland's exact active projection matrix
+        Mat3x3 proj = ctx.m_data.targetProjection.projectBox(scaledBox, HYPRUTILS_TRANSFORM_NORMAL, 0.0f);
+        auto m = proj.getMatrix();
+
+        auto projectUv = [&](float u, float v) -> std::pair<float, float> {
+            return {m[0] * u + m[1] * v + m[2], m[3] * u + m[4] * v + m[5]};
+        };
+
+        auto [nx00, ny00] = projectUv(0.0f, 0.0f);
+        auto [nx10, ny10] = projectUv(1.0f, 0.0f);
+        auto [nx01, ny01] = projectUv(0.0f, 1.0f);
+        auto [nx11, ny11] = projectUv(1.0f, 1.0f);
+
+        GLint vp[4] = {0, 0, 0, 0};
+        glGetIntegerv(GL_VIEWPORT, vp);
+        int fbW = vp[2] > 0 ? vp[2] : static_cast<int>(std::round(ctx.m_data.currentFB->m_size.x));
+        int fbH = vp[3] > 0 ? vp[3] : static_cast<int>(std::round(ctx.m_data.currentFB->m_size.y));
+        if (fbW <= 0 || fbH <= 0) {
+            return {};
+        }
+
+        auto ndcToFb = [&](float nx, float ny) -> std::pair<float, float> {
+            return {static_cast<float>(vp[0]) + (nx * 0.5f + 0.5f) * static_cast<float>(fbW),
+                    static_cast<float>(vp[1]) + (ny * 0.5f + 0.5f) * static_cast<float>(fbH)};
+        };
+
+        auto [fx00, fy00] = ndcToFb(nx00, ny00);
+        auto [fx10, fy10] = ndcToFb(nx10, ny10);
+        auto [fx01, fy01] = ndcToFb(nx01, ny01);
+        auto [fx11, fy11] = ndcToFb(nx11, ny11);
+
+        float minFx = std::min({fx00, fx10, fx01, fx11});
+        float maxFx = std::max({fx00, fx10, fx01, fx11});
+        float minFy = std::min({fy00, fy10, fy01, fy11});
+        float maxFy = std::max({fy00, fy10, fy01, fy11});
+
+        // Tiny padded VRAM capture patch around cursor for refraction & env Fresnel
+        int pad = static_cast<int>(std::ceil(14.0f * monScale));
+        int capX = std::clamp(static_cast<int>(std::floor(minFx)) - pad, vp[0], vp[0] + fbW - 1);
+        int capY = std::clamp(static_cast<int>(std::floor(minFy)) - pad, vp[1], vp[1] + fbH - 1);
+        int capX2 = std::clamp(static_cast<int>(std::ceil(maxFx)) + pad, capX + 1, vp[0] + fbW);
+        int capY2 = std::clamp(static_cast<int>(std::ceil(maxFy)) + pad, capY + 1, vp[1] + fbH);
+        int capW = capX2 - capX;
+        int capH = capY2 - capY;
+        if (capW <= 1 || capH <= 1) {
+            return {};
+        }
+
+        // Save GL state we touch so Hyprland's renderer state stays untouched
+        GLint prevProg = 0, prevVao = 0, prevVbo = 0, prevActiveTex = 0;
+        GLint prevTex0 = 0, prevTex1 = 0;
+        GLint prevBlendSrcRgb = 0, prevBlendDstRgb = 0, prevBlendSrcA = 0, prevBlendDstA = 0;
+        GLboolean prevBlend = glIsEnabled(GL_BLEND);
+        GLboolean prevScissor = glIsEnabled(GL_SCISSOR_TEST);
+        glGetIntegerv(GL_CURRENT_PROGRAM, &prevProg);
+        glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prevVao);
+        glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prevVbo);
+        glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActiveTex);
+        glActiveTexture(GL_TEXTURE0);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex0);
+        glActiveTexture(GL_TEXTURE1);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex1);
+        glGetIntegerv(GL_BLEND_SRC_RGB, &prevBlendSrcRgb);
+        glGetIntegerv(GL_BLEND_DST_RGB, &prevBlendDstRgb);
+        glGetIntegerv(GL_BLEND_SRC_ALPHA, &prevBlendSrcA);
+        glGetIntegerv(GL_BLEND_DST_ALPHA, &prevBlendDstA);
+
+        if (!ensureGLResources(capW, capH)) {
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prevTex0));
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prevTex1));
+            glActiveTexture(static_cast<GLenum>(prevActiveTex));
+            // Fallback to normal cursor pass element so cursor never disappears
+            CTexPassElement::SRenderData td;
+            td.tex = tex;
+            td.box = logicalBox;
+            std::vector<UP<IPassElement>> fallback;
+            fallback.emplace_back(makeUnique<CTexPassElement>(std::move(td)));
+            return fallback;
+        }
+
+        // 1) Copy tiny live framebuffer patch under cursor (VRAM-to-VRAM, ~0.01ms)
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, g_gl.bgTex);
+        glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, capX, capY, capW, capH);
+
+        // 2) Bind live cursor silhouette texture
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, tex->m_texID);
+
+        // 3) Draw single 4-vertex refracting Liquid Glass cursor quad
+        float axisX0 = fx10 - fx00, axisX1 = fy10 - fy00;
+        float axisXLen = std::hypot(axisX0, axisX1);
+        if (axisXLen > 1e-4f) { axisX0 /= axisXLen; axisX1 /= axisXLen; } else { axisX0 = 1.0f; axisX1 = 0.0f; }
+
+        float axisY0 = fx01 - fx00, axisY1 = fy01 - fy00;
+        float axisYLen = std::hypot(axisY0, axisY1);
+        if (axisYLen > 1e-4f) { axisY0 /= axisYLen; axisY1 /= axisYLen; } else { axisY0 = 0.0f; axisY1 = 1.0f; }
+
+        const float verts[16] = {
+            nx00, ny00, 0.0f, 0.0f,
+            nx10, ny10, 1.0f, 0.0f,
+            nx01, ny01, 0.0f, 1.0f,
+            nx11, ny11, 1.0f, 1.0f,
+        };
+
+        glDisable(GL_SCISSOR_TEST);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+
+        glUseProgram(g_gl.program);
+        glUniform1i(g_gl.locCursorTex, 0);
+        glUniform1i(g_gl.locBgTex, 1);
+        glUniform2f(g_gl.locCursorSize, static_cast<float>(tex->m_size.x), static_cast<float>(tex->m_size.y));
+        glUniform2f(g_gl.locCapOrigin, static_cast<float>(capX), static_cast<float>(capY));
+        glUniform2f(g_gl.locBgTexSize, static_cast<float>(g_gl.bgTexW), static_cast<float>(g_gl.bgTexH));
+        glUniform2f(g_gl.locCapSize, static_cast<float>(capW), static_cast<float>(capH));
+        glUniform2f(g_gl.locAxisX, axisX0, axisX1);
+        glUniform2f(g_gl.locAxisY, axisY0, axisY1);
+        glUniform1f(g_gl.locSpring, press);
+        glUniform1f(g_gl.locScale, monScale);
+
+        glBindVertexArray(g_gl.vao);
+        glBindBuffer(GL_ARRAY_BUFFER, g_gl.vbo);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(verts), verts);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+        // Restore GL state cleanly
+        glBindVertexArray(static_cast<GLuint>(prevVao));
+        glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(prevVbo));
+        glUseProgram(static_cast<GLuint>(prevProg));
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prevTex0));
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prevTex1));
+        glActiveTexture(static_cast<GLenum>(prevActiveTex));
+        glBlendFuncSeparate(
+            static_cast<GLenum>(prevBlendSrcRgb),
+            static_cast<GLenum>(prevBlendDstRgb),
+            static_cast<GLenum>(prevBlendSrcA),
+            static_cast<GLenum>(prevBlendDstA)
+        );
+        if (!prevBlend) glDisable(GL_BLEND);
+        if (prevScissor) glEnable(GL_SCISSOR_TEST);
+
+        return {};
+    }
+};
+
 using RenderSoftwareCursorsFn = void (*)(
     Pointer::CPointerManager* thisptr,
     Render::CRenderContext& ctx,
@@ -420,8 +609,8 @@ void hkRenderSoftwareCursorsFor(
         thisptr->damageCursor(pMonitor, false);
     }
 
-    // Fallback safely on screencopy, missing monitor/FB, or missing cursor texture
-    if (screencopy || !pMonitor || !ctx.m_data.currentFB) {
+    // Fallback safely on screencopy, missing monitor, or missing render pass
+    if (screencopy || !pMonitor || !ctx.m_currentPass) {
         orig(thisptr, ctx, pMonitor, now, damage, overridePos, screencopy, forceRender);
         return;
     }
@@ -458,154 +647,22 @@ void hkRenderSoftwareCursorsFor(
     Vector2D scaledSize = logicalSize * static_cast<double>(clickScale);
     Vector2D scaledHotspot = hotspot * static_cast<double>(clickScale);
 
-    // Convert logical box to monitor-scaled coordinates for targetProjection
+    CBox logicalBox = {
+        localPos.x - scaledHotspot.x,
+        localPos.y - scaledHotspot.y,
+        scaledSize.x,
+        scaledSize.y
+    };
+
     float monScale = std::max(0.5f, pMonitor->m_scale);
-    CBox cursorBox = {
-        (localPos.x - scaledHotspot.x) * monScale,
-        (localPos.y - scaledHotspot.y) * monScale,
-        scaledSize.x * monScale,
-        scaledSize.y * monScale
+    CBox scaledBox = {
+        logicalBox.x * monScale,
+        logicalBox.y * monScale,
+        logicalBox.w * monScale,
+        logicalBox.h * monScale
     };
 
-    // Project cursor quad through Hyprland's exact active projection matrix
-    Mat3x3 proj = ctx.m_data.targetProjection.projectBox(cursorBox, HYPRUTILS_TRANSFORM_NORMAL, 0.0f);
-    auto m = proj.getMatrix();
-
-    auto projectUv = [&](float u, float v) -> std::pair<float, float> {
-        return {m[0] * u + m[1] * v + m[2], m[3] * u + m[4] * v + m[5]};
-    };
-
-    auto [nx00, ny00] = projectUv(0.0f, 0.0f);
-    auto [nx10, ny10] = projectUv(1.0f, 0.0f);
-    auto [nx01, ny01] = projectUv(0.0f, 1.0f);
-    auto [nx11, ny11] = projectUv(1.0f, 1.0f);
-
-    int fbW = static_cast<int>(std::round(ctx.m_data.currentFB->m_size.x));
-    int fbH = static_cast<int>(std::round(ctx.m_data.currentFB->m_size.y));
-    if (fbW <= 0 || fbH <= 0) {
-        orig(thisptr, ctx, pMonitor, now, damage, overridePos, screencopy, forceRender);
-        return;
-    }
-
-    auto ndcToFb = [&](float nx, float ny) -> std::pair<float, float> {
-        return {(nx * 0.5f + 0.5f) * static_cast<float>(fbW),
-                (ny * 0.5f + 0.5f) * static_cast<float>(fbH)};
-    };
-
-    auto [fx00, fy00] = ndcToFb(nx00, ny00);
-    auto [fx10, fy10] = ndcToFb(nx10, ny10);
-    auto [fx01, fy01] = ndcToFb(nx01, ny01);
-    auto [fx11, fy11] = ndcToFb(nx11, ny11);
-
-    float minFx = std::min({fx00, fx10, fx01, fx11});
-    float maxFx = std::max({fx00, fx10, fx01, fx11});
-    float minFy = std::min({fy00, fy10, fy01, fy11});
-    float maxFy = std::max({fy00, fy10, fy01, fy11});
-
-    // Tiny padded VRAM capture patch around cursor for refraction & env Fresnel
-    int pad = static_cast<int>(std::ceil(14.0f * monScale));
-    int capX = std::clamp(static_cast<int>(std::floor(minFx)) - pad, 0, fbW - 1);
-    int capY = std::clamp(static_cast<int>(std::floor(minFy)) - pad, 0, fbH - 1);
-    int capX2 = std::clamp(static_cast<int>(std::ceil(maxFx)) + pad, capX + 1, fbW);
-    int capY2 = std::clamp(static_cast<int>(std::ceil(maxFy)) + pad, capY + 1, fbH);
-    int capW = capX2 - capX;
-    int capH = capY2 - capY;
-    if (capW <= 1 || capH <= 1) {
-        return;
-    }
-
-    // Save GL state we touch so Hyprland's renderer state stays untouched
-    GLint prevProg = 0, prevVao = 0, prevVbo = 0, prevActiveTex = 0;
-    GLint prevTex0 = 0, prevTex1 = 0;
-    GLint prevBlendSrcRgb = 0, prevBlendDstRgb = 0, prevBlendSrcA = 0, prevBlendDstA = 0;
-    GLboolean prevBlend = glIsEnabled(GL_BLEND);
-    GLboolean prevScissor = glIsEnabled(GL_SCISSOR_TEST);
-    glGetIntegerv(GL_CURRENT_PROGRAM, &prevProg);
-    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prevVao);
-    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prevVbo);
-    glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActiveTex);
-    glActiveTexture(GL_TEXTURE0);
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex0);
-    glActiveTexture(GL_TEXTURE1);
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex1);
-    glGetIntegerv(GL_BLEND_SRC_RGB, &prevBlendSrcRgb);
-    glGetIntegerv(GL_BLEND_DST_RGB, &prevBlendDstRgb);
-    glGetIntegerv(GL_BLEND_SRC_ALPHA, &prevBlendSrcA);
-    glGetIntegerv(GL_BLEND_DST_ALPHA, &prevBlendDstA);
-
-    if (!ensureGLResources(capW, capH)) {
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prevTex0));
-        glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prevTex1));
-        glActiveTexture(static_cast<GLenum>(prevActiveTex));
-        orig(thisptr, ctx, pMonitor, now, damage, overridePos, screencopy, forceRender);
-        return;
-    }
-
-    // 1) Copy tiny live framebuffer patch under cursor (VRAM-to-VRAM, ~0.01ms)
-    glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, g_gl.bgTex);
-    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, capX, capY, capW, capH);
-
-    // 2) Bind live cursor silhouette texture
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, tex->m_texID);
-
-    // 3) Draw single 4-vertex refracting Liquid Glass cursor quad
-    float axisX0 = fx10 - fx00, axisX1 = fy10 - fy00;
-    float axisXLen = std::hypot(axisX0, axisX1);
-    if (axisXLen > 1e-4f) { axisX0 /= axisXLen; axisX1 /= axisXLen; } else { axisX0 = 1.0f; axisX1 = 0.0f; }
-
-    float axisY0 = fx01 - fx00, axisY1 = fy01 - fy00;
-    float axisYLen = std::hypot(axisY0, axisY1);
-    if (axisYLen > 1e-4f) { axisY0 /= axisYLen; axisY1 /= axisYLen; } else { axisY0 = 0.0f; axisY1 = 1.0f; }
-
-    const float verts[16] = {
-        nx00, ny00, 0.0f, 0.0f,
-        nx10, ny10, 1.0f, 0.0f,
-        nx01, ny01, 0.0f, 1.0f,
-        nx11, ny11, 1.0f, 1.0f,
-    };
-
-    glDisable(GL_SCISSOR_TEST);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-
-    glUseProgram(g_gl.program);
-    glUniform1i(g_gl.locCursorTex, 0);
-    glUniform1i(g_gl.locBgTex, 1);
-    glUniform2f(g_gl.locCursorSize, static_cast<float>(tex->m_size.x), static_cast<float>(tex->m_size.y));
-    glUniform2f(g_gl.locCapOrigin, static_cast<float>(capX), static_cast<float>(capY));
-    glUniform2f(g_gl.locBgTexSize, static_cast<float>(g_gl.bgTexW), static_cast<float>(g_gl.bgTexH));
-    glUniform2f(g_gl.locCapSize, static_cast<float>(capW), static_cast<float>(capH));
-    glUniform2f(g_gl.locAxisX, axisX0, axisX1);
-    glUniform2f(g_gl.locAxisY, axisY0, axisY1);
-    glUniform1f(g_gl.locSpring, press);
-    glUniform1f(g_gl.locScale, monScale);
-
-    glBindVertexArray(g_gl.vao);
-    glBindBuffer(GL_ARRAY_BUFFER, g_gl.vbo);
-    glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(verts), verts);
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-
-    // Restore GL state cleanly
-    glBindVertexArray(static_cast<GLuint>(prevVao));
-    glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(prevVbo));
-    glUseProgram(static_cast<GLuint>(prevProg));
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prevTex0));
-    glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prevTex1));
-    glActiveTexture(static_cast<GLenum>(prevActiveTex));
-    glBlendFuncSeparate(
-        static_cast<GLenum>(prevBlendSrcRgb),
-        static_cast<GLenum>(prevBlendDstRgb),
-        static_cast<GLenum>(prevBlendSrcA),
-        static_cast<GLenum>(prevBlendDstA)
-    );
-    if (!prevBlend) glDisable(GL_BLEND);
-    if (prevScissor) glEnable(GL_SCISSOR_TEST);
+    ctx.m_currentPass->add(makeUnique<CGlassCursorPassElement>(tex, logicalBox, scaledBox, monScale, press));
 }
 
 void damageAllMonitorCursors() {
