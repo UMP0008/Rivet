@@ -360,7 +360,11 @@ fn extract_lua_string_scoped(src: &str, section: &[&str], key: &str) -> Option<S
 }
 
 fn escape_lua_string(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
+    s.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+        .replace('\0', "")
 }
 
 /// Applies multiple `(section_path, key, formatted_lua_value)` replacements in a single pass.
@@ -482,6 +486,37 @@ pub fn update_hyprland_local_var(var_name: &str, value: &str) {
     }
 }
 
+/// Builds a safe `hl.config({ ... })` Lua expression for a colon-separated Hyprland key.
+/// Returns `None` if any key segment contains non-identifier characters.
+fn build_hyprctl_lua_config_expr(key: &str, value: &str) -> Option<String> {
+    let segments: Vec<String> = key
+        .split(':')
+        .map(|s| s.replace('-', "_"))
+        .filter(|s| !s.is_empty())
+        .collect();
+    if segments.is_empty()
+        || segments
+            .iter()
+            .any(|s| !s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+    {
+        return None;
+    }
+
+    let trimmed = value.trim();
+    let lua_val = match trimmed {
+        "true" => "true".to_string(),
+        "false" => "false".to_string(),
+        v if v.parse::<f64>().is_ok_and(|n| n.is_finite()) => v.to_string(),
+        v => format!("\"{}\"", escape_lua_string(v)),
+    };
+
+    let mut expr = lua_val;
+    for seg in segments.into_iter().rev() {
+        expr = format!("{{ {seg} = {expr} }}");
+    }
+    Some(format!("hl.config({expr})"))
+}
+
 pub fn hyprctl_keyword(key: &str, value: &str) {
     if key == "monitor" || !key.contains(':') {
         let _ = Command::new("/usr/bin/hyprctl")
@@ -490,30 +525,9 @@ pub fn hyprctl_keyword(key: &str, value: &str) {
         return;
     }
 
-    let lua_val = match value.trim() {
-        "true" => "true".to_string(),
-        "false" => "false".to_string(),
-        v if v.parse::<f64>().is_ok() => v.to_string(),
-        v => {
-            let escaped = v.replace('\\', "\\\\").replace('"', "\\\"");
-            format!("\"{escaped}\"")
-        }
-    };
-
-    let segments: Vec<String> = key
-        .split(':')
-        .map(|s| s.replace('-', "_"))
-        .filter(|s| !s.is_empty())
-        .collect();
-    if segments.is_empty() {
+    let Some(lua_expr) = build_hyprctl_lua_config_expr(key, value) else {
         return;
-    }
-
-    let mut expr = lua_val;
-    for seg in segments.into_iter().rev() {
-        expr = format!("{{ {seg} = {expr} }}");
-    }
-    let lua_expr = format!("hl.config({expr})");
+    };
     let _ = Command::new("/usr/bin/hyprctl")
         .args(["eval", &lua_expr])
         .spawn();
@@ -1107,8 +1121,8 @@ pub fn scan_wifi_networks(rescan: bool) -> Vec<WifiNetwork> {
 
 pub fn connect_wifi(ssid: &str, password: Option<&str>, hidden: bool) -> Result<String, String> {
     let ssid = ssid.trim();
-    if ssid.is_empty() {
-        return Err("Network name cannot be empty".into());
+    if ssid.is_empty() || ssid.starts_with('-') || ssid.chars().any(|c| c.is_control()) {
+        return Err("Invalid network name".into());
     }
 
     if password.is_none() && !hidden {
@@ -2155,5 +2169,21 @@ hl.bind("SUPER + W", hl.dsp.exec_cmd("brave-origin"))
                 }
             }
         }
+    }
+
+    #[test]
+    fn hyprctl_lua_config_expr_rejects_injection_and_escapes_strings() {
+        assert_eq!(
+            build_hyprctl_lua_config_expr("input:kb_layout", "us\"\n; os.execute('id')"),
+            Some("hl.config({ input = { kb_layout = \"us\\\"\\n; os.execute('id')\" } })".into())
+        );
+        assert_eq!(
+            build_hyprctl_lua_config_expr("input:kb_layout}; os.execute('id')--", "us"),
+            None
+        );
+        assert_eq!(
+            build_hyprctl_lua_config_expr("decoration:blur:enabled", "true"),
+            Some("hl.config({ decoration = { blur = { enabled = true } } })".into())
+        );
     }
 }

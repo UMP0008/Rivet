@@ -283,7 +283,7 @@ impl LockRuntime {
             .model
             .wallpaper_path
             .as_deref()
-            .and_then(|p| Pixbuf::from_file(p).ok());
+            .and_then(|p| rivet_ui::liquid_glass::load_cover_scaled_pixbuf(p, 1920, 1080));
         self.cached_bg = None;
         self.cached_bg_pixels = None;
         self.cached_clock = None;

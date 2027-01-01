@@ -121,10 +121,14 @@ where
     F: Fn(IpcRequest) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = IpcResponse> + Send,
 {
-    // Enforce same-UID peer authentication via SO_PEERCRED before reading any bytes.
-    if let Ok(cred) = stream.peer_cred()
-        && cred.uid() != current_uid()
-    {
+    // Enforce same-UID peer authentication via SO_PEERCRED before reading any bytes (fail-closed).
+    let cred = stream.peer_cred().map_err(|err| {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("IPC peer credential check failed: {err}"),
+        )
+    })?;
+    if cred.uid() != current_uid() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "IPC peer UID mismatch",
@@ -179,13 +183,21 @@ pub async fn send_request(path: &Path, req: &IpcRequest) -> io::Result<IpcRespon
     writer.write_all(encoded.as_bytes()).await?;
     writer.flush().await?;
 
-    let mut reader = BufReader::new(reader);
+    let mut reader = BufReader::new(reader.take(MAX_IPC_LINE_BYTES));
     let mut line = String::new();
-    let n = reader.read_line(&mut line).await?;
+    let n = tokio::time::timeout(IPC_READ_TIMEOUT, reader.read_line(&mut line))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "IPC response read timed out"))??;
     if n == 0 {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
             "rivet-shell closed IPC socket without response",
+        ));
+    }
+    if n as u64 >= MAX_IPC_LINE_BYTES && !line.ends_with('\n') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "IPC response exceeds maximum allowed size",
         ));
     }
 

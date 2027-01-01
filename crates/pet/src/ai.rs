@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 const AGENT_RULES: &str = "\
 Keep your final reply concise, natural, and expressive (1-2 short sentences, under 200 characters) so it fits cleanly in a desktop speech bubble and sounds natural when spoken aloud. \
@@ -690,24 +691,87 @@ fn run_observation_tool(cfg: &CompanionAiConfig, tool: &AgentTool) -> String {
             if !cfg.allow_shell_commands {
                 return "Shell tool is disabled. Tell the user to set allow_shell_commands = true in ~/.config/rivet/companion-ai.toml to enable it.".into();
             }
-            let out = Command::new("bash")
-                .args(["-lc", cmd])
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output();
-            match out {
-                Ok(o) => {
-                    let mut combined = String::from_utf8_lossy(&o.stdout).into_owned();
-                    let err = String::from_utf8_lossy(&o.stderr);
-                    if !err.trim().is_empty() {
-                        combined.push_str("\nstderr: ");
-                        combined.push_str(&err);
-                    }
-                    truncate_chars(combined.trim(), 1800)
-                }
-                Err(e) => format!("Failed to run shell command: {e}"),
+            if is_dangerous_shell_command(cmd) {
+                return "Blocked potentially destructive shell command for safety.".into();
             }
+            run_shell_with_timeout(cmd, Duration::from_secs(15))
         }
+    }
+}
+
+/// Blocks obviously catastrophic shell commands even when `allow_shell_commands = true`.
+fn is_dangerous_shell_command(cmd: &str) -> bool {
+    let lower = cmd.to_ascii_lowercase();
+    let compact: String = lower.split_whitespace().collect::<Vec<_>>().join(" ");
+    const BLOCKED_SUBSTRINGS: &[&str] = &[
+        "rm -rf /",
+        "rm -fr /",
+        "rm -rf /*",
+        "rm -fr /*",
+        "rm -rf ~",
+        "rm -fr ~",
+        "mkfs.",
+        "dd if=",
+        ":(){:|:&};:",
+        "chmod -r 777 /",
+        "> /dev/sd",
+        "> /dev/nvme",
+        "shutdown ",
+        "reboot",
+        "poweroff",
+    ];
+    BLOCKED_SUBSTRINGS.iter().any(|pat| {
+        if *pat == "rm -rf /" || *pat == "rm -fr /" {
+            compact.ends_with(pat)
+                || compact.contains(&format!("{pat} "))
+                || compact.contains(&format!("{pat};"))
+                || compact.contains(&format!("{pat}&"))
+                || compact.contains(&format!("{pat}|"))
+        } else {
+            compact.contains(pat)
+        }
+    })
+}
+
+fn run_shell_with_timeout(cmd: &str, timeout: Duration) -> String {
+    let mut child = match Command::new("bash")
+        .args(["-lc", cmd])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => return format!("Failed to run shell command: {e}"),
+    };
+
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return format!("Shell command timed out after {}s", timeout.as_secs());
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => return format!("Failed waiting on shell command: {e}"),
+        }
+    }
+
+    match child.wait_with_output() {
+        Ok(o) => {
+            let mut combined = String::from_utf8_lossy(&o.stdout).into_owned();
+            let err = String::from_utf8_lossy(&o.stderr);
+            if !err.trim().is_empty() {
+                combined.push_str("\nstderr: ");
+                combined.push_str(&err);
+            }
+            truncate_chars(combined.trim(), 1800)
+        }
+        Err(e) => format!("Failed to read shell output: {e}"),
     }
 }
 
@@ -1415,5 +1479,15 @@ mod tests {
         assert!(prompt.contains("roasts bad variable names"));
         assert!(prompt.contains("Uzair"));
         assert!(prompt.contains("[tool:sysinfo]"));
+    }
+
+    #[test]
+    fn blocks_catastrophic_shell_commands() {
+        assert!(is_dangerous_shell_command("rm -rf /"));
+        assert!(is_dangerous_shell_command("sudo rm  -fr  / ; echo hi"));
+        assert!(is_dangerous_shell_command("dd if=/dev/zero of=/dev/sda"));
+        assert!(is_dangerous_shell_command("mkfs.ext4 /dev/nvme0n1"));
+        assert!(!is_dangerous_shell_command("rm -rf ./target/tmp"));
+        assert!(!is_dangerous_shell_command("uname -r"));
     }
 }

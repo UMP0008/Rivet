@@ -17,6 +17,38 @@ pub struct BgPixelBuffer {
     pub data: Vec<u8>,
 }
 
+/// Decodes `path` directly at cover-fit dimensions for `(target_w, target_h)` using header-only
+/// `Pixbuf::file_info` + `Pixbuf::from_file_at_scale`, avoiding full 4K/5K RGBA decode spikes.
+pub fn load_cover_scaled_pixbuf(
+    path: &std::path::Path,
+    target_w: i32,
+    target_h: i32,
+) -> Option<gtk::gdk_pixbuf::Pixbuf> {
+    if !path.is_file() || target_w <= 0 || target_h <= 0 {
+        return None;
+    }
+    if let Some((_, iw, ih)) = gtk::gdk_pixbuf::Pixbuf::file_info(path)
+        && iw > 0
+        && ih > 0
+    {
+        let src_w = iw as f64;
+        let src_h = ih as f64;
+        let scale = (target_w as f64 / src_w).max(target_h as f64 / src_h);
+        let draw_w = (src_w * scale).round().max(1.0) as i32;
+        let draw_h = (src_h * scale).round().max(1.0) as i32;
+        if let Ok(pb) = gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(path, draw_w, draw_h, false) {
+            return Some(pb);
+        }
+    }
+    let pb = gtk::gdk_pixbuf::Pixbuf::from_file(path).ok()?;
+    let src_w = pb.width().max(1) as f64;
+    let src_h = pb.height().max(1) as f64;
+    let scale = (target_w as f64 / src_w).max(target_h as f64 / src_h);
+    let draw_w = (src_w * scale).round().max(1.0) as i32;
+    let draw_h = (src_h * scale).round().max(1.0) as i32;
+    pb.scale_simple(draw_w, draw_h, gtk::gdk_pixbuf::InterpType::Bilinear)
+}
+
 impl BgPixelBuffer {
     /// Copies pixels out of an ARgb32 Cairo image surface into a reusable `BgPixelBuffer`.
     pub fn from_image_surface(surf: &mut cairo::ImageSurface) -> Option<Self> {
@@ -42,22 +74,16 @@ impl BgPixelBuffer {
         if !path.is_file() || screen_w <= 0 || screen_h <= 0 || region_w <= 0 || region_h <= 0 {
             return None;
         }
-        let pb = gtk::gdk_pixbuf::Pixbuf::from_file(path).ok()?;
-        let src_w = pb.width().max(1) as f64;
-        let src_h = pb.height().max(1) as f64;
-        let dst_w = screen_w as f64;
-        let dst_h = screen_h as f64;
-        let scale = (dst_w / src_w).max(dst_h / src_h);
-        let draw_w = (src_w * scale).round().max(1.0) as i32;
-        let draw_h = (src_h * scale).round().max(1.0) as i32;
-        let scaled = pb.scale_simple(draw_w, draw_h, gtk::gdk_pixbuf::InterpType::Bilinear)?;
+        let scaled = load_cover_scaled_pixbuf(path, screen_w, screen_h)?;
+        let draw_w = scaled.width();
+        let draw_h = scaled.height();
 
         let mut surf =
             cairo::ImageSurface::create(cairo::Format::ARgb32, region_w, region_h).ok()?;
         {
             let cr = cairo::Context::new(&surf).ok()?;
-            let ox = ((dst_w - draw_w as f64) * 0.5).floor() - region_x as f64;
-            let oy = ((dst_h - draw_h as f64) * 0.5).floor() - region_y as f64;
+            let ox = ((screen_w as f64 - draw_w as f64) * 0.5).floor() - region_x as f64;
+            let oy = ((screen_h as f64 - draw_h as f64) * 0.5).floor() - region_y as f64;
             gtk::gdk::prelude::GdkCairoContextExt::set_source_pixbuf(&cr, &scaled, ox, oy);
             let _ = cr.paint();
         }
@@ -441,141 +467,148 @@ pub fn draw_hollow_liquid_glass_pill_with_lights(
                         (0.14, 0.16, 0.21, 1.0)
                     };
 
-                    // Subtle 3D internal volume darkening strictly along the curved border shell.
-                    let u_vol = if edge_dist < border_w * 1.15 {
-                        (1.0 - edge_dist / (border_w * 1.15)).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    };
-                    let ndl1 = (nx * l1x + ny * l1y).max(0.0);
-                    let ndl2 = (nx * l2x + ny * l2y).max(0.0);
-                    let vol_shade = 1.0 - (0.03 + 0.10 * ndl2.powf(1.2)) * u_vol * u_vol;
-                    cr_v *= vol_shade;
-                    cg_v *= vol_shade;
-                    cb_v *= vol_shade;
+                    // Fast-path clear hollow interior pixels (u_vol == 0): skip volume darkening,
+                    // TIR inner-light piping, environmental reflection, and Fresnel powf math.
+                    if edge_dist < border_w * 1.15 {
+                        let u_vol = (1.0 - edge_dist / (border_w * 1.15)).clamp(0.0, 1.0);
+                        let ndl1 = (nx * l1x + ny * l1y).max(0.0);
+                        let ndl2 = (nx * l2x + ny * l2y).max(0.0);
+                        let vol_shade = 1.0 - (0.03 + 0.10 * ndl2.powf(1.2)) * u_vol * u_vol;
+                        cr_v *= vol_shade;
+                        cg_v *= vol_shade;
+                        cb_v *= vol_shade;
 
-                    // Inner-light border illumination (Total Internal Reflection / light piping):
-                    // light from inside the hollow cavity travels outward and lights up the curved
-                    // glass border it strikes with its own local color and brightness.
-                    let mut inner_r = 0.0;
-                    let mut inner_g = 0.0;
-                    let mut inner_b = 0.0;
-                    if edge_dist < border_w * 1.25 && inner_strength > 0.001 {
-                        let u_rim = (1.0 - edge_dist / border_w).clamp(0.0, 1.0);
-                        let u_sm = u_rim * u_rim * (3.0 - 2.0 * u_rim);
-                        let sin_rim = u_sm.powf(0.75) * 0.965;
-                        let tir_factor = compute_tir_coupling(sin_rim, ior_base)
-                            * smoothstep(0.0, 0.22, u_rim)
-                            * inner_strength;
+                        // Inner-light border illumination (Total Internal Reflection / light piping):
+                        // light from inside the hollow cavity travels outward and lights up the curved
+                        // glass border it strikes with its own local color and brightness.
+                        let mut inner_r = 0.0;
+                        let mut inner_g = 0.0;
+                        let mut inner_b = 0.0;
+                        if inner_strength > 0.001 {
+                            let u_rim = (1.0 - edge_dist / border_w).clamp(0.0, 1.0);
+                            let u_sm = u_rim * u_rim * (3.0 - 2.0 * u_rim);
+                            let sin_rim = u_sm.powf(0.75) * 0.965;
+                            let tir_factor = compute_tir_coupling(sin_rim, ior_base)
+                                * smoothstep(0.0, 0.22, u_rim)
+                                * inner_strength;
 
-                        if tir_factor > 0.001 {
-                            // 1) Transmitted backdrop light traced radially inward along -normal.
-                            if let Some(buf) = bg {
-                                for &(depth_mul, wt) in &[(0.55, 0.50), (1.15, 0.32), (1.90, 0.18)]
-                                {
-                                    let dist_in = border_w * depth_mul;
-                                    let (sr, sg, sb) =
-                                        buf.sample_bilinear(wx - nx * dist_in, wy - ny * dist_in);
-                                    let lum = 0.2126 * sr + 0.7152 * sg + 0.0722 * sb;
-                                    let sat = sr.max(sg).max(sb) - sr.min(sg).min(sb);
-                                    let energy = smoothstep(0.14, 0.85, lum + sat * 0.65);
-                                    let boost = wt * energy * 0.92;
-                                    inner_r += sr * boost;
-                                    inner_g += sg * boost;
-                                    inner_b += sb * boost;
+                            if tir_factor > 0.001 {
+                                // 1) Transmitted backdrop light traced radially inward along -normal.
+                                if let Some(buf) = bg {
+                                    for &(depth_mul, wt) in
+                                        &[(0.55, 0.50), (1.15, 0.32), (1.90, 0.18)]
+                                    {
+                                        let dist_in = border_w * depth_mul;
+                                        let (sr, sg, sb) = buf
+                                            .sample_bilinear(wx - nx * dist_in, wy - ny * dist_in);
+                                        let lum = 0.2126 * sr + 0.7152 * sg + 0.0722 * sb;
+                                        let sat = sr.max(sg).max(sb) - sr.min(sg).min(sb);
+                                        let energy = smoothstep(0.14, 0.85, lum + sat * 0.65);
+                                        let boost = wt * energy * 0.92;
+                                        inner_r += sr * boost;
+                                        inner_g += sg * boost;
+                                        inner_b += sb * boost;
+                                    }
                                 }
+
+                                // 2) Analytic inner UI light emitters hitting the curved wall from inside.
+                                for l in inner_lights {
+                                    let vx = fx - l.x;
+                                    let vy = fy - l.y;
+                                    let dist = (vx * vx + vy * vy).sqrt().max(1e-4);
+                                    let hit = ((vx / dist) * nx + (vy / dist) * ny).max(0.0);
+                                    let falloff = l.radius.max(4.0) + border_w * 1.8;
+                                    let att = l.intensity / (1.0 + (dist / falloff).powi(2));
+                                    let w_dir = att * (0.25 + 0.75 * hit.powf(1.2));
+                                    inner_r += l.r * w_dir;
+                                    inner_g += l.g * w_dir;
+                                    inner_b += l.b * w_dir;
+                                }
+
+                                // Screen-blend piped inner light onto the curved border (keep interior clear).
+                                let pipe_r = (inner_r * tir_factor * 0.72).clamp(0.0, 0.85);
+                                let pipe_g = (inner_g * tir_factor * 0.72).clamp(0.0, 0.85);
+                                let pipe_b = (inner_b * tir_factor * 0.72).clamp(0.0, 0.85);
+                                cr_v = 1.0 - (1.0 - cr_v) * (1.0 - pipe_r);
+                                cg_v = 1.0 - (1.0 - cg_v) * (1.0 - pipe_g);
+                                cb_v = 1.0 - (1.0 - cb_v) * (1.0 - pipe_b);
+                            }
+                        }
+
+                        // Subtle external environmental Fresnel reflection (10-15% strictly on the
+                        // grazing outer rim): samples the surrounding wallpaper just outside the
+                        // glass contour along +normal so bright nearby colors subtly kiss the edge
+                        // without ever clouding the clear hollow interior.
+                        let rim_zone = smoothstep(0.35, 1.0, u_vol);
+                        if rim_zone > 0.001 {
+                            let fresnel = schlick_fresnel(cos_t1, ior_base);
+                            let dir_light = 0.28 + 0.72 * ndl1.powf(1.8) + 0.32 * ndl2.powf(2.2);
+
+                            let mut env_r = tint_r;
+                            let mut env_g = tint_g;
+                            let mut env_b = tint_b;
+                            let mut has_env = false;
+                            if !is_error
+                                && rim_zone > 0.01
+                                && let Some(buf) = bg
+                            {
+                                let d_near = edge_dist + border_w * 0.65;
+                                let d_far = edge_dist + border_w * 1.45;
+                                let (e1r, e1g, e1b) =
+                                    buf.sample_bilinear(wx + nx * d_near, wy + ny * d_near);
+                                let (e2r, e2g, e2b) =
+                                    buf.sample_bilinear(wx + nx * d_far, wy + ny * d_far);
+                                env_r = e1r * 0.62 + e2r * 0.38;
+                                env_g = e1g * 0.62 + e2g * 0.38;
+                                env_b = e1b * 0.62 + e2b * 0.38;
+                                has_env = true;
+
+                                let env_dir =
+                                    0.58 + 0.42 * (ndl1.powf(1.4) + 0.35 * ndl2.powf(1.8)).min(1.0);
+                                let env_fresnel = 0.30 + 0.70 * fresnel.powf(0.55);
+                                let env_mix = (rim_zone
+                                    * rim_zone
+                                    * env_fresnel
+                                    * env_dir
+                                    * 0.16
+                                    * fresnel_scale)
+                                    .min(0.18);
+                                cr_v = (cr_v + (env_r - cr_v) * env_mix).clamp(0.0, 1.0);
+                                cg_v = (cg_v + (env_g - cg_v) * env_mix).clamp(0.0, 1.0);
+                                cb_v = (cb_v + (env_b - cb_v) * env_mix).clamp(0.0, 1.0);
                             }
 
-                            // 2) Analytic inner UI light emitters hitting the curved wall from inside.
-                            for l in inner_lights {
-                                let vx = fx - l.x;
-                                let vy = fy - l.y;
-                                let dist = (vx * vx + vy * vy).sqrt().max(1e-4);
-                                let hit = ((vx / dist) * nx + (vy / dist) * ny).max(0.0);
-                                let falloff = l.radius.max(4.0) + border_w * 1.8;
-                                let att = l.intensity / (1.0 + (dist / falloff).powi(2));
-                                let w_dir = att * (0.25 + 0.75 * hit.powf(1.2));
-                                inner_r += l.r * w_dir;
-                                inner_g += l.g * w_dir;
-                                inner_b += l.b * w_dir;
+                            // Pure physical Schlick Fresnel grazing highlight tinted by local inner light
+                            // and surrounding environment (never a painted white wireframe border).
+                            let f_mix = if is_error {
+                                (rim_zone * 0.42).min(0.42)
+                            } else {
+                                (fresnel * rim_zone * dir_light * 0.20 * fresnel_scale).min(0.34)
+                            };
+                            let inner_max = inner_r.max(inner_g).max(inner_b);
+                            let (mut fr_r, mut fr_g, mut fr_b) = if is_error || inner_max <= 0.02 {
+                                (tint_r, tint_g, tint_b)
+                            } else {
+                                let w_in = (inner_max * 1.4).clamp(0.0, 0.88);
+                                let nr = (inner_r / inner_max).clamp(0.0, 1.0);
+                                let ng = (inner_g / inner_max).clamp(0.0, 1.0);
+                                let nb = (inner_b / inner_max).clamp(0.0, 1.0);
+                                (
+                                    tint_r + (nr - tint_r) * w_in,
+                                    tint_g + (ng - tint_g) * w_in,
+                                    tint_b + (nb - tint_b) * w_in,
+                                )
+                            };
+                            if has_env {
+                                fr_r = fr_r * 0.65 + env_r * 0.35;
+                                fr_g = fr_g * 0.65 + env_g * 0.35;
+                                fr_b = fr_b * 0.65 + env_b * 0.35;
                             }
-
-                            // Screen-blend piped inner light onto the curved border (keep interior clear).
-                            let pipe_r = (inner_r * tir_factor * 0.72).clamp(0.0, 0.85);
-                            let pipe_g = (inner_g * tir_factor * 0.72).clamp(0.0, 0.85);
-                            let pipe_b = (inner_b * tir_factor * 0.72).clamp(0.0, 0.85);
-                            cr_v = 1.0 - (1.0 - cr_v) * (1.0 - pipe_r);
-                            cg_v = 1.0 - (1.0 - cg_v) * (1.0 - pipe_g);
-                            cb_v = 1.0 - (1.0 - cb_v) * (1.0 - pipe_b);
+                            cr_v = (cr_v + (fr_r - cr_v) * f_mix).clamp(0.0, 1.0);
+                            cg_v = (cg_v + (fr_g - cg_v) * f_mix).clamp(0.0, 1.0);
+                            cb_v = (cb_v + (fr_b - cb_v) * f_mix).clamp(0.0, 1.0);
                         }
                     }
-
-                    // Subtle external environmental Fresnel reflection (10-15% strictly on the
-                    // grazing outer rim): samples the surrounding wallpaper just outside the
-                    // glass contour along +normal so bright nearby colors subtly kiss the edge
-                    // without ever clouding the clear hollow interior.
-                    let rim_zone = smoothstep(0.35, 1.0, u_vol);
-                    let fresnel = schlick_fresnel(cos_t1, ior_base);
-                    let dir_light = 0.28 + 0.72 * ndl1.powf(1.8) + 0.32 * ndl2.powf(2.2);
-
-                    let mut env_r = tint_r;
-                    let mut env_g = tint_g;
-                    let mut env_b = tint_b;
-                    let mut has_env = false;
-                    if !is_error
-                        && rim_zone > 0.01
-                        && let Some(buf) = bg
-                    {
-                        let d_near = edge_dist + border_w * 0.65;
-                        let d_far = edge_dist + border_w * 1.45;
-                        let (e1r, e1g, e1b) =
-                            buf.sample_bilinear(wx + nx * d_near, wy + ny * d_near);
-                        let (e2r, e2g, e2b) = buf.sample_bilinear(wx + nx * d_far, wy + ny * d_far);
-                        env_r = e1r * 0.62 + e2r * 0.38;
-                        env_g = e1g * 0.62 + e2g * 0.38;
-                        env_b = e1b * 0.62 + e2b * 0.38;
-                        has_env = true;
-
-                        let env_dir =
-                            0.58 + 0.42 * (ndl1.powf(1.4) + 0.35 * ndl2.powf(1.8)).min(1.0);
-                        let env_fresnel = 0.30 + 0.70 * fresnel.powf(0.55);
-                        let env_mix =
-                            (rim_zone * rim_zone * env_fresnel * env_dir * 0.16 * fresnel_scale)
-                                .min(0.18);
-                        cr_v = (cr_v + (env_r - cr_v) * env_mix).clamp(0.0, 1.0);
-                        cg_v = (cg_v + (env_g - cg_v) * env_mix).clamp(0.0, 1.0);
-                        cb_v = (cb_v + (env_b - cb_v) * env_mix).clamp(0.0, 1.0);
-                    }
-
-                    // Pure physical Schlick Fresnel grazing highlight tinted by local inner light
-                    // and surrounding environment (never a painted white wireframe border).
-                    let f_mix = if is_error {
-                        (rim_zone * 0.42).min(0.42)
-                    } else {
-                        (fresnel * rim_zone * dir_light * 0.20 * fresnel_scale).min(0.34)
-                    };
-                    let inner_max = inner_r.max(inner_g).max(inner_b);
-                    let (mut fr_r, mut fr_g, mut fr_b) = if is_error || inner_max <= 0.02 {
-                        (tint_r, tint_g, tint_b)
-                    } else {
-                        let w_in = (inner_max * 1.4).clamp(0.0, 0.88);
-                        let nr = (inner_r / inner_max).clamp(0.0, 1.0);
-                        let ng = (inner_g / inner_max).clamp(0.0, 1.0);
-                        let nb = (inner_b / inner_max).clamp(0.0, 1.0);
-                        (
-                            tint_r + (nr - tint_r) * w_in,
-                            tint_g + (ng - tint_g) * w_in,
-                            tint_b + (nb - tint_b) * w_in,
-                        )
-                    };
-                    if has_env {
-                        fr_r = fr_r * 0.65 + env_r * 0.35;
-                        fr_g = fr_g * 0.65 + env_g * 0.35;
-                        fr_b = fr_b * 0.65 + env_b * 0.35;
-                    }
-                    cr_v = (cr_v + (fr_r - cr_v) * f_mix).clamp(0.0, 1.0);
-                    cg_v = (cg_v + (fr_g - cg_v) * f_mix).clamp(0.0, 1.0);
-                    cb_v = (cb_v + (fr_b - cb_v) * f_mix).clamp(0.0, 1.0);
 
                     let out_a = (mask * alpha).clamp(0.0, 1.0);
                     data[idx] = (cb_v * out_a * 255.0 + 0.5) as u8;

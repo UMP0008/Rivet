@@ -8,7 +8,6 @@
 
 use gtk::cairo;
 use gtk::gdk;
-use gtk::gdk_pixbuf::Pixbuf;
 use gtk::glib;
 use gtk::pango;
 use gtk::prelude::*;
@@ -266,36 +265,7 @@ impl MenuRuntime {
 }
 
 fn build_bg_pixel_buffer(path: &Path, target_w: i32, target_h: i32) -> Option<BgPixelBuffer> {
-    if !path.is_file() || target_w <= 0 || target_h <= 0 {
-        return None;
-    }
-    let pb = Pixbuf::from_file(path).ok()?;
-    let src_w = pb.width().max(1) as f64;
-    let src_h = pb.height().max(1) as f64;
-    let dst_w = target_w as f64;
-    let dst_h = target_h as f64;
-    let scale = (dst_w / src_w).max(dst_h / src_h);
-    let draw_w = (src_w * scale).round().max(1.0) as i32;
-    let draw_h = (src_h * scale).round().max(1.0) as i32;
-    let scaled = pb.scale_simple(draw_w, draw_h, gtk::gdk_pixbuf::InterpType::Bilinear)?;
-
-    let mut surf = cairo::ImageSurface::create(cairo::Format::ARgb32, target_w, target_h).ok()?;
-    {
-        let cr = cairo::Context::new(&surf).ok()?;
-        let ox = ((dst_w - draw_w as f64) * 0.5).floor();
-        let oy = ((dst_h - draw_h as f64) * 0.5).floor();
-        gtk::gdk::prelude::GdkCairoContextExt::set_source_pixbuf(&cr, &scaled, ox, oy);
-        let _ = cr.paint();
-    }
-    surf.flush();
-    let stride = surf.stride();
-    let data = surf.data().ok()?.to_vec();
-    Some(BgPixelBuffer {
-        w: target_w,
-        h: target_h,
-        stride,
-        data,
-    })
+    BgPixelBuffer::from_wallpaper_region(path, target_w, target_h, 0, 0, target_w, target_h)
 }
 
 fn calibrate_accent(rgb: [u8; 3]) -> (f64, f64, f64) {

@@ -184,8 +184,11 @@ async fn execute_single_cmd(
             snap.wifi_networks = Some(nets);
             let _ = snap_tx.send(snap).await;
         }
-        SystemControlCommand::ConnectWifi { ssid, password } => {
+        SystemControlCommand::ConnectWifi { ssid, mut password } => {
             let status_msg = connect_wifi_network(&ssid, password.as_deref()).await;
+            if let Some(ref mut pw) = password {
+                crate::auth::zeroize_string(pw);
+            }
             let nets = scan_wifi_networks(false).await;
             let mut snap = query_snapshot(sys_conn, hypr).await;
             snap.wifi_networks = Some(nets);
@@ -413,7 +416,7 @@ async fn list_saved_wifi_ssids() -> std::collections::HashSet<String> {
 
 async fn connect_wifi_network(ssid: &str, password: Option<&str>) -> String {
     let ssid = ssid.trim();
-    if ssid.is_empty() {
+    if ssid.is_empty() || ssid.starts_with('-') || ssid.chars().any(|c| c.is_control()) {
         return "Invalid network name".into();
     }
 
