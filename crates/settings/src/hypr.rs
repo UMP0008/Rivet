@@ -642,9 +642,9 @@ fn liquid_glass_params(
         f64,
         &'static str,
     ) = match preset {
-        GlassMaterialPreset::Clear => (16.0, 0.95, 5, 2, 0.018, "rgba(ffffff00)"),
-        GlassMaterialPreset::Balanced => (14.0, 0.84, 7, 2, 0.015, "rgba(ffffff04)"),
-        GlassMaterialPreset::Frosted => (11.0, 0.48, 10, 3, 0.010, "rgba(ffffff08)"),
+        GlassMaterialPreset::Clear => (16.0, 0.95, 1, 1, 0.018, "rgba(ffffff00)"),
+        GlassMaterialPreset::Balanced => (14.0, 0.84, 3, 1, 0.015, "rgba(ffffff04)"),
+        GlassMaterialPreset::Frosted => (11.0, 0.48, 8, 2, 0.010, "rgba(ffffff08)"),
     };
     // Curved refraction border width scales smoothly with glass thickness.
     // Cap refraction strictly below 58% of bulb width so rays never fold over and tear edges.
@@ -674,7 +674,7 @@ pub fn apply_liquid_glass_compositor_live(
     // never suffer from `BLUR_ACRYLIC`'s misaligned square-bounding-box edge tearing, while
     // keeping `popups_ignorealpha = 0.05` smoothly below `Clear` menu alpha (`0.14`).
     let lua_expr = format!(
-        "hl.config({{ decoration = {{ blur = {{ variant = 0, size = {blur_size}, passes = {blur_passes}, ignore_opacity = true, new_optimizations = false, contrast = 1.05, brightness = 1.04, vibrancy = 0.36, vibrancy_darkness = 0.0, popups = true, popups_ignorealpha = 0.05, acrylic = {{ refraction = {refraction:.1}, bulb = {bulb:.1}, clarity = {clarity:.2}, aberration = {aberration:.3}, tint = \"{tint}\" }} }} }} }})"
+        "hl.config({{ decoration = {{ blur = {{ variant = 0, size = {blur_size}, passes = {blur_passes}, ignore_opacity = true, new_optimizations = false, contrast = 1.06, brightness = 1.05, vibrancy = 0.42, vibrancy_darkness = 0.0, popups = true, popups_ignorealpha = 0.05, acrylic = {{ refraction = {refraction:.1}, bulb = {bulb:.1}, clarity = {clarity:.2}, aberration = {aberration:.3}, tint = \"{tint}\" }} }} }} }})"
     );
     let _ = Command::new("/usr/bin/hyprctl")
         .args(["eval", &lua_expr])
