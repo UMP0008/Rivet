@@ -78,6 +78,7 @@ pub struct NotchConfig {
     pub show_system_resources: bool,
     pub show_connectivity_icons: bool,
     pub show_lyrics_on_hover: bool,
+    pub auto_hide: bool,
 }
 
 impl Default for NotchConfig {
@@ -94,6 +95,7 @@ impl Default for NotchConfig {
             show_system_resources: true,
             show_connectivity_icons: true,
             show_lyrics_on_hover: true,
+            auto_hide: true,
         }
     }
 }

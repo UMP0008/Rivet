@@ -250,6 +250,10 @@ impl DynamicIslandSurface {
         let mut physics = IslandPhysics::new();
         let mut initial_state = IslandState::default();
         initial_state.clock_style = ClockStyle::from_str_id(&notch_cfg.clock_style);
+        let always_show_init = !notch_cfg.auto_hide;
+        if always_show_init {
+            initial_state.peek_open = true;
+        }
         let last_frame = physics.step(&initial_state, 0, 1.0 / 60.0, anim_mode);
 
         let runtime = Rc::new(RefCell::new(IslandRuntime {
@@ -431,7 +435,9 @@ impl DynamicIslandSurface {
                 rt.state.hovered = next_hovered;
                 rt.state.hovered_card_seq = next_card;
                 if !next_hovered && rt.state.peek_open {
-                    rt.state.peek_open = false;
+                    if rt.notch_cfg.auto_hide {
+                        rt.state.peek_open = false;
+                    }
                     rt.state.peek_expanded = false;
                     rt.state.idle_tab = IdleHubTab::Now;
                 }
@@ -470,7 +476,7 @@ impl DynamicIslandSurface {
                 let mut rt = handle.runtime.borrow_mut();
                 rt.pointer_xy = None;
                 rt.state.hovered = false;
-                rt.state.peek_open = false;
+                rt.state.peek_open = !rt.notch_cfg.auto_hide;
                 rt.state.peek_expanded = false;
                 rt.state.idle_tab = IdleHubTab::Now;
                 rt.state.pinned_expanded = false;
@@ -821,6 +827,30 @@ impl DynamicIslandSurface {
             });
         }
         area.add_controller(click);
+
+        // Keep the idle clock fresh when Dynamic Island is pinned always-visible (auto_hide = false).
+        {
+            let rt_clk = runtime.clone();
+            let area_clk = area.clone();
+            let win_clk = window.clone();
+            glib::timeout_add_seconds_local(15, move || {
+                let mut rt = rt_clk.borrow_mut();
+                if !rt.notch_cfg.auto_hide {
+                    if !rt.state.peek_open {
+                        rt.state.peek_open = true;
+                    }
+                    drop(rt);
+                    if win_clk.is_visible() {
+                        area_clk.queue_draw();
+                    }
+                }
+                glib::ControlFlow::Continue
+            });
+        }
+
+        if always_show_init {
+            surface_handle.wake();
+        }
 
         surface_handle
     }
@@ -1345,8 +1375,14 @@ impl DynamicIslandSurface {
         rt.notch_cfg = cfg.notch.clone();
         ACTIVE_NOTCH_CFG.with(|c| *c.borrow_mut() = cfg.notch.clone());
         rt.state.clock_style = ClockStyle::from_str_id(&cfg.notch.clock_style);
+        if !cfg.notch.auto_hide {
+            rt.state.peek_open = true;
+        } else if !rt.state.hovered {
+            rt.state.peek_open = false;
+            rt.state.peek_expanded = false;
+        }
         drop(rt);
-        self.area.queue_draw();
+        self.wake();
     }
 
     fn wake(&self) {

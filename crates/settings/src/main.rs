@@ -1651,6 +1651,19 @@ fn build_notch_page(ctx: &AppCtx) -> GtkBox {
             ctx_lyr.save_and_reload("Hover lyrics updated");
         },
     ));
+    g2.append(&row_sep());
+
+    let cur_nah = ctx.cfg.borrow().notch.auto_hide;
+    let ctx_nah = ctx.clone();
+    g2.append(&switch_row(
+        "Auto-Hide Dynamic Island",
+        "Hide the notch when idle; turn off to always show it",
+        cur_nah,
+        move |v| {
+            ctx_nah.cfg.borrow_mut().notch.auto_hide = v;
+            ctx_nah.save_and_reload("Dynamic Island auto-hide updated");
+        },
+    ));
     page.append(&g2);
     page
 }
@@ -2079,7 +2092,7 @@ fn build_dock_page(ctx: &AppCtx) -> GtkBox {
     let ctx_ah = ctx.clone();
     g1.append(&switch_row(
         "Auto-Hide Dock",
-        "Keep dock tucked away until bottom-edge hover",
+        "Hide dock until bottom-edge hover; turn off to always show it",
         cur_ah,
         move |v| {
             ctx_ah.cfg.borrow_mut().dock.auto_hide = v;

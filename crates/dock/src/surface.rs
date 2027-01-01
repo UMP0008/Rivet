@@ -96,6 +96,7 @@ struct DockRuntime {
     last_frame: DockRenderFrame,
     last_tick_us: Option<i64>,
     anim_mode: AnimationMode,
+    auto_hide: bool,
     accent_cache: IconAccentCache,
     desktop_apps: Vec<AppRecord>,
     thumbnails: HashMap<String, cairo::ImageSurface>,
@@ -226,10 +227,16 @@ impl DockSurface {
         area.set_vexpand(true);
         window.set_child(Some(&area));
 
-        let anim_mode = config.borrow().animation_mode;
+        let (anim_mode, auto_hide) = {
+            let cfg = config.borrow();
+            (cfg.animation_mode, cfg.dock.auto_hide)
+        };
         let desktop_apps = load_applications();
         let mut accent_cache = IconAccentCache::default();
         let mut initial_model = DockModel::default();
+        if !auto_hide {
+            initial_model.open = true;
+        }
         let saved = DockState::load();
         if !saved.pinned.is_empty() {
             initial_model.set_pinned(saved.pinned, |k, hint| {
@@ -249,6 +256,7 @@ impl DockSurface {
             last_frame,
             last_tick_us: None,
             anim_mode,
+            auto_hide,
             accent_cache,
             desktop_apps,
             thumbnails: HashMap::new(),
@@ -392,7 +400,7 @@ impl DockSurface {
                 rt.model.hovered_surface = false;
                 rt.model.hovered_class = None;
                 rt.model.picker_open = false;
-                rt.model.open = false;
+                rt.model.open = !rt.auto_hide;
                 rt.dragging_class = None;
                 let cursor_changed = rt.pointer_cursor;
                 rt.pointer_cursor = false;
@@ -657,6 +665,10 @@ impl DockSurface {
         }
         area.add_controller(drop_target);
 
+        if !auto_hide {
+            handle.wake();
+        }
+
         handle
     }
 
@@ -737,7 +749,7 @@ impl DockSurface {
     pub fn close(&self) {
         {
             let mut rt = self.runtime.borrow_mut();
-            rt.model.open = false;
+            rt.model.open = !rt.auto_hide;
             rt.model.hovered_class = None;
             rt.model.picker_open = false;
             rt.model.drop_target_class = None;
@@ -754,8 +766,19 @@ impl DockSurface {
     }
 
     pub fn reload_config(&self, cfg: &RivetConfig) {
-        self.runtime.borrow_mut().anim_mode = cfg.animation_mode;
-        self.area.queue_draw();
+        {
+            let mut rt = self.runtime.borrow_mut();
+            rt.anim_mode = cfg.animation_mode;
+            rt.auto_hide = cfg.dock.auto_hide;
+            if !rt.auto_hide {
+                rt.model.open = true;
+            } else if !rt.model.hovered_surface {
+                rt.model.open = false;
+                rt.model.hovered_class = None;
+                rt.model.picker_open = false;
+            }
+        }
+        self.wake();
     }
 
     fn wake(&self) {
