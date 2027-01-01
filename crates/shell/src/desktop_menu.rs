@@ -34,7 +34,7 @@ const SEP_SPACE: f64 = 9.0;
 const MARGIN_PX: f64 = 14.0;
 const OUTER_RADIUS: f64 = 18.0;
 const ROW_RADIUS: f64 = 12.0;
-const ANIM_DURATION_SECS: f64 = 0.14;
+const ANIM_DURATION_SECS: f64 = 0.19;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DesktopMenuAction {
@@ -195,11 +195,16 @@ struct MenuRuntime {
     open: bool,
     menu_x: f64,
     menu_y: f64,
+    origin_x: f64,
+    origin_y: f64,
     menu_w: f64,
     menu_h: f64,
     mon_w: i32,
     mon_h: i32,
     hovered_idx: Option<usize>,
+    hover_y: f64,
+    hover_alpha: f64,
+    last_tick: Instant,
     open_started: Instant,
     anim_progress: f64,
     tick_active: bool,
@@ -419,11 +424,16 @@ impl DesktopMenuSurface {
             open: false,
             menu_x: 0.0,
             menu_y: 0.0,
+            origin_x: 0.0,
+            origin_y: 0.0,
             menu_w: MENU_WIDTH,
             menu_h: compute_menu_height(),
             mon_w,
             mon_h,
             hovered_idx: None,
+            hover_y: MENU_PAD,
+            hover_alpha: 0.0,
+            last_tick: Instant::now(),
             open_started: Instant::now(),
             anim_progress: 1.0,
             tick_active: false,
@@ -471,33 +481,45 @@ impl DesktopMenuSurface {
         });
         catcher_box.add_controller(catcher_click);
 
-        // Motion hover inside menu
+        // Motion hover inside menu (smooth gliding liquid-glass pill + flowing TIR inner light)
         let motion = EventControllerMotion::new();
-        let rt_m = runtime.clone();
-        let area_m = area.clone();
+        let this_m = this.clone();
         motion.connect_motion(move |_, x, y| {
-            let mut rt = rt_m.borrow_mut();
-            if !rt.open {
-                return;
-            }
-            let next = rt.hit_test_row(x, y);
-            if next != rt.hovered_idx {
-                rt.hovered_idx = next;
-                if next.is_some() {
-                    area_m.set_cursor_from_name(Some("pointer"));
-                } else {
-                    area_m.set_cursor_from_name(None);
+            let changed = {
+                let mut rt = this_m.runtime.borrow_mut();
+                if !rt.open {
+                    return;
                 }
-                area_m.queue_draw();
+                let next = rt.hit_test_row(x, y);
+                if next != rt.hovered_idx {
+                    if rt.hovered_idx.is_none()
+                        && let Some(idx) = next
+                    {
+                        rt.hover_y = row_y_offset(idx);
+                    }
+                    rt.hovered_idx = next;
+                    if next.is_some() {
+                        this_m.area.set_cursor_from_name(Some("pointer"));
+                    } else {
+                        this_m.area.set_cursor_from_name(None);
+                    }
+                    true
+                } else {
+                    false
+                }
+            };
+            if changed {
+                this_m.ensure_ticking();
+                this_m.area.queue_draw();
             }
         });
-        let rt_leave = runtime.clone();
-        let area_leave = area.clone();
+        let this_leave = this.clone();
         motion.connect_leave(move |_| {
-            let mut rt = rt_leave.borrow_mut();
-            if rt.hovered_idx.take().is_some() {
-                area_leave.set_cursor_from_name(None);
-                area_leave.queue_draw();
+            let changed = this_leave.runtime.borrow_mut().hovered_idx.take().is_some();
+            if changed {
+                this_leave.area.set_cursor_from_name(None);
+                this_leave.ensure_ticking();
+                this_leave.area.queue_draw();
             }
         });
         area.add_controller(motion);
@@ -539,24 +561,34 @@ impl DesktopMenuSurface {
                 glib::Propagation::Stop
             }
             gdk::Key::Down | gdk::Key::j => {
-                let mut rt = this_k.runtime.borrow_mut();
-                let next = match rt.hovered_idx {
-                    Some(i) => (i + 1) % MENU_ITEMS.len(),
-                    None => 0,
-                };
-                rt.hovered_idx = Some(next);
-                drop(rt);
+                {
+                    let mut rt = this_k.runtime.borrow_mut();
+                    let next = match rt.hovered_idx {
+                        Some(i) => (i + 1) % MENU_ITEMS.len(),
+                        None => 0,
+                    };
+                    if rt.hovered_idx.is_none() {
+                        rt.hover_y = row_y_offset(next);
+                    }
+                    rt.hovered_idx = Some(next);
+                }
+                this_k.ensure_ticking();
                 this_k.area.queue_draw();
                 glib::Propagation::Stop
             }
             gdk::Key::Up | gdk::Key::k => {
-                let mut rt = this_k.runtime.borrow_mut();
-                let next = match rt.hovered_idx {
-                    Some(0) | None => MENU_ITEMS.len() - 1,
-                    Some(i) => i - 1,
-                };
-                rt.hovered_idx = Some(next);
-                drop(rt);
+                {
+                    let mut rt = this_k.runtime.borrow_mut();
+                    let next = match rt.hovered_idx {
+                        Some(0) | None => MENU_ITEMS.len() - 1,
+                        Some(i) => i - 1,
+                    };
+                    if rt.hovered_idx.is_none() {
+                        rt.hover_y = row_y_offset(next);
+                    }
+                    rt.hovered_idx = Some(next);
+                }
+                this_k.ensure_ticking();
                 this_k.area.queue_draw();
                 glib::Propagation::Stop
             }
@@ -583,8 +615,78 @@ impl DesktopMenuSurface {
         this
     }
 
+    fn ensure_ticking(&self) {
+        let should_start = {
+            let mut rt = self.runtime.borrow_mut();
+            if rt.animation_mode == AnimationMode::Off {
+                rt.anim_progress = 1.0;
+                if let Some(idx) = rt.hovered_idx {
+                    rt.hover_y = row_y_offset(idx);
+                    rt.hover_alpha = 1.0;
+                } else {
+                    rt.hover_alpha = 0.0;
+                }
+                false
+            } else if rt.tick_active {
+                false
+            } else {
+                rt.tick_active = true;
+                rt.last_tick = Instant::now();
+                true
+            }
+        };
+        if !should_start {
+            return;
+        }
+        let rt_t = self.runtime.clone();
+        let area_t = self.area.clone();
+        self.area.add_tick_callback(move |_, _| {
+            let mut rt = rt_t.borrow_mut();
+            if !rt.open {
+                rt.tick_active = false;
+                return glib::ControlFlow::Break;
+            }
+            let now = Instant::now();
+            let dt = now
+                .saturating_duration_since(rt.last_tick)
+                .as_secs_f64()
+                .clamp(0.001, 0.05);
+            rt.last_tick = now;
+
+            let p = (rt.open_started.elapsed().as_secs_f64() / ANIM_DURATION_SECS).clamp(0.0, 1.0);
+            rt.anim_progress = p;
+
+            let target_alpha = if rt.hovered_idx.is_some() { 1.0 } else { 0.0 };
+            let alpha_k = 1.0 - (-dt * 24.0).exp();
+            rt.hover_alpha += (target_alpha - rt.hover_alpha) * alpha_k;
+            if (target_alpha - rt.hover_alpha).abs() < 0.005 {
+                rt.hover_alpha = target_alpha;
+            }
+
+            let mut hover_settled = (target_alpha - rt.hover_alpha).abs() < 0.005;
+            if let Some(idx) = rt.hovered_idx {
+                let target_y = row_y_offset(idx);
+                let y_k = 1.0 - (-dt * 26.0).exp();
+                rt.hover_y += (target_y - rt.hover_y) * y_k;
+                if (target_y - rt.hover_y).abs() < 0.25 {
+                    rt.hover_y = target_y;
+                } else {
+                    hover_settled = false;
+                }
+            }
+
+            area_t.queue_draw();
+            if p >= 1.0 && hover_settled {
+                rt.tick_active = false;
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
+    }
+
     pub fn open_at(&self, px: f64, py: f64) {
-        let should_tick = {
+        {
             let mut rt = self.runtime.borrow_mut();
             let (mx, my) = clamp_menu_origin(
                 px,
@@ -598,48 +700,25 @@ impl DesktopMenuSurface {
             rt.open = true;
             rt.menu_x = mx;
             rt.menu_y = my;
+            // Anchor droplet bloom near the cursor click point inside the card bounds.
+            rt.origin_x = px.clamp(mx + 18.0, mx + rt.menu_w - 18.0);
+            rt.origin_y = py.clamp(my + 18.0, my + rt.menu_h - 18.0);
             rt.hovered_idx = None;
+            rt.hover_alpha = 0.0;
             rt.open_started = Instant::now();
-            if rt.animation_mode == AnimationMode::Off {
-                rt.anim_progress = 1.0;
-                false
+            rt.last_tick = Instant::now();
+            rt.anim_progress = if rt.animation_mode == AnimationMode::Off {
+                1.0
             } else {
-                rt.anim_progress = 0.0;
-                if rt.tick_active {
-                    false
-                } else {
-                    rt.tick_active = true;
-                    true
-                }
-            }
-        };
+                0.0
+            };
+        }
 
         self.menu_win.set_visible(true);
         self.menu_win.present();
         self.area.grab_focus();
+        self.ensure_ticking();
         self.area.queue_draw();
-
-        if should_tick {
-            let rt_t = self.runtime.clone();
-            let area_t = self.area.clone();
-            self.area.add_tick_callback(move |_, _| {
-                let mut rt = rt_t.borrow_mut();
-                if !rt.open {
-                    rt.tick_active = false;
-                    return glib::ControlFlow::Break;
-                }
-                let elapsed = rt.open_started.elapsed().as_secs_f64();
-                let p = (elapsed / ANIM_DURATION_SECS).clamp(0.0, 1.0);
-                rt.anim_progress = p;
-                area_t.queue_draw();
-                if p >= 1.0 {
-                    rt.tick_active = false;
-                    glib::ControlFlow::Break
-                } else {
-                    glib::ControlFlow::Continue
-                }
-            });
-        }
     }
 
     pub fn close(&self) {
@@ -684,29 +763,34 @@ impl DesktopMenuSurface {
 fn draw_desktop_menu(cr: &cairo::Context, rt: &mut MenuRuntime) {
     rt.ensure_bg_buffer();
     let p = rt.anim_progress.clamp(0.0, 1.0);
-    let eased = 1.0 - (1.0 - p).powi(3);
-    let scale = 0.94 + 0.06 * eased;
-    let alpha = eased;
+    // Viscous liquid-drop spring bloom: gentle 1.2% overshoot settling smoothly into 1.0.
+    let spring = if p >= 1.0 {
+        1.0
+    } else {
+        1.0 - (-7.8 * p).exp() * (p * 4.4).cos()
+    };
+    let scale = 0.90 + 0.10 * spring;
+    let alpha = (1.0 - (1.0 - p).powi(3)).clamp(0.0, 1.0);
 
     let (mx, my, mw, mh) = (rt.menu_x, rt.menu_y, rt.menu_w, rt.menu_h);
-    let cx = mx + mw * 0.5;
-    let cy = my + mh * 0.5;
+    let ox = rt.origin_x;
+    let oy = rt.origin_y;
 
     cr.save().ok();
-    cr.translate(cx, cy);
+    cr.translate(ox, oy);
     cr.scale(scale, scale);
-    cr.translate(-cx, -cy);
+    cr.translate(-ox, -oy);
 
     // Subtle dark backing scrim inside the hollow drop for crisp legibility on bright wallpapers.
     rounded_rect_path(cr, mx, my, mw, mh, OUTER_RADIUS);
     cr.set_source_rgba(0.035, 0.04, 0.065, 0.28 * alpha);
     let _ = cr.fill();
 
-    // Inner light from hovered row pipes through TIR to illuminate adjacent curved glass edges.
+    // Gliding inner light follows `hover_y` smoothly so TIR light flows along the curved border.
     let (ar, ag, ab) = rt.accent_rgb;
     let mut inner_lights = Vec::new();
-    if let Some(h_idx) = rt.hovered_idx {
-        let hy = row_y_offset(h_idx) + ROW_HEIGHT * 0.5;
+    if rt.hover_alpha > 0.01 {
+        let hy = rt.hover_y + ROW_HEIGHT * 0.5;
         inner_lights.push(InnerLight {
             x: mw * 0.36,
             y: hy,
@@ -714,7 +798,7 @@ fn draw_desktop_menu(cr: &cairo::Context, rt: &mut MenuRuntime) {
             r: ar,
             g: ag,
             b: ab,
-            intensity: 0.95,
+            intensity: 0.95 * rt.hover_alpha,
         });
     }
 
@@ -742,6 +826,25 @@ fn draw_desktop_menu(cr: &cairo::Context, rt: &mut MenuRuntime) {
         &inner_lights,
     );
 
+    // Gliding lifted clear liquid-glass selection pill drawn behind the active row.
+    if rt.hover_alpha > 0.01 {
+        let rx = mx + MENU_PAD;
+        let rw = mw - MENU_PAD * 2.0;
+        let gy = my + rt.hover_y;
+        let ha = alpha * rt.hover_alpha;
+        rounded_rect_path(cr, rx, gy, rw, ROW_HEIGHT, ROW_RADIUS);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.085 * ha);
+        let _ = cr.fill();
+
+        let pat = cairo::LinearGradient::new(rx, gy, rx, gy + ROW_HEIGHT);
+        pat.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.14 * ha);
+        pat.add_color_stop_rgba(0.45, ar, ag, ab, 0.10 * ha);
+        pat.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.12 * ha);
+        rounded_rect_path(cr, rx, gy, rw, ROW_HEIGHT, ROW_RADIUS);
+        let _ = cr.set_source(&pat);
+        let _ = cr.fill();
+    }
+
     // Rows & hairline group separators
     let mut y = my + MENU_PAD;
     let mut prev_group = MENU_ITEMS[0].group;
@@ -760,21 +863,6 @@ fn draw_desktop_menu(cr: &cairo::Context, rt: &mut MenuRuntime) {
         let rx = mx + MENU_PAD;
         let rw = mw - MENU_PAD * 2.0;
         let is_hovered = rt.hovered_idx == Some(idx);
-
-        if is_hovered {
-            // Lifted clear glass hover pill with accent tint (zero painted white border).
-            rounded_rect_path(cr, rx, y, rw, ROW_HEIGHT, ROW_RADIUS);
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.085 * alpha);
-            let _ = cr.fill();
-
-            let pat = cairo::LinearGradient::new(rx, y, rx, y + ROW_HEIGHT);
-            pat.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.14 * alpha);
-            pat.add_color_stop_rgba(0.45, ar, ag, ab, 0.10 * alpha);
-            pat.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.12 * alpha);
-            rounded_rect_path(cr, rx, y, rw, ROW_HEIGHT, ROW_RADIUS);
-            let _ = cr.set_source(&pat);
-            let _ = cr.fill();
-        }
 
         let icon_color = if is_hovered {
             (1.0, 1.0, 1.0, 0.98 * alpha)

@@ -16,6 +16,9 @@ Rectangle {
     property bool isVerifying: false
     property real enterOpacity: 0.0
     property real enterOffsetY: 14.0
+    property real clockScale: 0.96
+    property real authOpacity: 0.0
+    property real authOffsetY: 18.0
     property string uiFont: config.fontFamily || "Inter"
     property string displayFont: config.displayFontFamily || "Inter Display"
 
@@ -31,7 +34,7 @@ Rectangle {
             property: "enterOpacity"
             from: 0.0
             to: 1.0
-            duration: 360
+            duration: 420
             easing.type: Easing.OutQuart
         }
         NumberAnimation {
@@ -39,8 +42,39 @@ Rectangle {
             property: "enterOffsetY"
             from: 14.0
             to: 0.0
-            duration: 420
+            duration: 460
             easing.type: Easing.OutQuart
+        }
+        NumberAnimation {
+            target: root
+            property: "clockScale"
+            from: 0.96
+            to: 1.0
+            duration: 480
+            easing.type: Easing.OutBack
+            easing.overshoot: 1.1
+        }
+        SequentialAnimation {
+            PauseAnimation { duration: 75 }
+            ParallelAnimation {
+                NumberAnimation {
+                    target: root
+                    property: "authOpacity"
+                    from: 0.0
+                    to: 1.0
+                    duration: 380
+                    easing.type: Easing.OutQuart
+                }
+                NumberAnimation {
+                    target: root
+                    property: "authOffsetY"
+                    from: 18.0
+                    to: 0.0
+                    duration: 440
+                    easing.type: Easing.OutBack
+                    easing.overshoot: 1.15
+                }
+            }
         }
     }
 
@@ -214,6 +248,7 @@ Rectangle {
         y: Math.round(parent.height * 0.095 + root.enterOffsetY)
         spacing: 0
         opacity: root.enterOpacity
+        scale: root.clockScale
 
         Text {
             id: dateText
@@ -300,9 +335,9 @@ Rectangle {
         id: authColumn
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: Math.round(48 - root.enterOffsetY * 0.5)
+        anchors.bottomMargin: Math.round(48 - root.authOffsetY)
         spacing: 10
-        opacity: root.enterOpacity
+        opacity: root.authOpacity
 
         // Crisp Mipmapped Circular Avatar (no painted white ring, subtle elevation shadow)
         Item {
@@ -393,9 +428,13 @@ Rectangle {
             anchors.horizontalCenter: parent.horizontalCenter
             width: passwordInput.text.length > 0 ? 272 : 246
             height: 46
+            scale: passwordInput.text.length > 0 ? 1.014 : 1.0
 
             Behavior on width {
-                NumberAnimation { duration: 180; easing.type: Easing.OutCubic }
+                NumberAnimation { duration: 220; easing.type: Easing.OutBack; easing.overshoot: 1.12 }
+            }
+            Behavior on scale {
+                NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
             }
 
             SequentialAnimation {

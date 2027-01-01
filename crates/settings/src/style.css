@@ -390,8 +390,8 @@ scale slider {
     min-height: 12px;
     margin: -4px 0px;
     border-radius: 999px;
-    transition: transform 170ms cubic-bezier(0.22, 1, 0.36, 1),
-                box-shadow 170ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: transform 185ms cubic-bezier(0.22, 1.18, 0.36, 1),
+                box-shadow 175ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 scale.vertical slider {
@@ -400,8 +400,12 @@ scale.vertical slider {
     margin: 0px -4px;
 }
 
-scale slider:hover, scale slider:active {
-    transform: scale(1.12);
+scale slider:hover {
+    transform: scale(1.14);
+}
+
+scale slider:active {
+    transform: scaleX(1.22) scaleY(0.92);
 }
 
 switch {
@@ -441,7 +445,7 @@ switch:checked slider {
 }
 
 switch:active slider {
-    transform: scale(1.06);
+    transform: scaleX(1.16) scaleY(0.94);
 }
 
 dropdown button {

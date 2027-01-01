@@ -279,29 +279,30 @@ pub fn render_gtk4_css(pal: &RivetPalette) -> String {
 
     let keyframes = if pal.animated {
         "@keyframes rivetGlassBloom {\n\
-             from { opacity: 0.78; transform: scale(0.97); }\n\
-             to   { opacity: 1.0;  transform: scale(1.0); }\n\
+             0%   { opacity: 0.0; transform: scale(0.94); }\n\
+             65%  { opacity: 1.0; transform: scale(1.008); }\n\
+             100% { opacity: 1.0; transform: scale(1.0); }\n\
          }\n"
     } else {
         ""
     };
     let menu_anim = if pal.animated {
-        "    animation: rivetGlassBloom 165ms cubic-bezier(0.22, 1.0, 0.36, 1.0);\n"
+        "    animation: rivetGlassBloom 190ms cubic-bezier(0.22, 1.0, 0.36, 1.0);\n"
     } else {
         ""
     };
     let t_fast = if pal.animated {
-        "    transition: background-color 155ms cubic-bezier(0.22, 1.0, 0.36, 1.0), box-shadow 155ms cubic-bezier(0.22, 1.0, 0.36, 1.0), transform 130ms cubic-bezier(0.22, 1.0, 0.36, 1.0);\n"
+        "    transition: background-color 165ms cubic-bezier(0.22, 1.0, 0.36, 1.0), box-shadow 175ms cubic-bezier(0.22, 1.0, 0.36, 1.0), transform 145ms cubic-bezier(0.22, 1.0, 0.36, 1.0);\n"
     } else {
         ""
     };
     let t_knob = if pal.animated {
-        "    transition: transform 170ms cubic-bezier(0.22, 1.0, 0.36, 1.0), box-shadow 170ms cubic-bezier(0.22, 1.0, 0.36, 1.0);\n"
+        "    transition: transform 185ms cubic-bezier(0.22, 1.18, 0.36, 1.0), box-shadow 175ms cubic-bezier(0.22, 1.0, 0.36, 1.0);\n"
     } else {
         ""
     };
     let t_switch = if pal.animated {
-        "    transition: background-color 190ms cubic-bezier(0.22, 1.0, 0.36, 1.0), box-shadow 190ms cubic-bezier(0.22, 1.0, 0.36, 1.0);\n"
+        "    transition: background-color 200ms cubic-bezier(0.22, 1.0, 0.36, 1.0), box-shadow 200ms cubic-bezier(0.22, 1.0, 0.36, 1.0);\n"
     } else {
         ""
     };
@@ -507,7 +508,7 @@ pub fn render_gtk4_css(pal: &RivetPalette) -> String {
              box-shadow: inset 0 0 6px -1px rgba({ar}, {ag}, {ab}, {knob_tir:.2}), inset 0 3px 5px -2px rgba(255, 255, 255, {d_inset:.2}), inset 0 -3px 5px -2px rgba(0, 0, 0, 0.44), 0 3px 8px rgba(0, 0, 0, 0.52);\n\
          }}\n\
          switch:active > slider {{\n\
-             transform: scale(1.06);\n\
+             transform: scaleX(1.16) scaleY(0.94);\n\
          }}\n\
          scale > trough {{\n\
              background-color: rgba(255, 255, 255, 0.10);\n\
@@ -539,8 +540,11 @@ pub fn render_gtk4_css(pal: &RivetPalette) -> String {
              min-height: 14px;\n\
              margin: 0px -4px;\n\
          }}\n\
-         scale > trough > slider:hover, scale > trough > slider:active {{\n\
-             transform: scale(1.12);\n\
+         scale > trough > slider:hover {{\n\
+             transform: scale(1.14);\n\
+         }}\n\
+         scale > trough > slider:active {{\n\
+             transform: scaleX(1.22) scaleY(0.92);\n\
          }}\n\
          checkbutton > check:checked, checkbutton > radio:checked {{\n\
              background-color: rgba({ar}, {ag}, {ab}, 0.84);\n\
