@@ -233,7 +233,7 @@ impl DockSurface {
             let cfg = config.borrow();
             (cfg.animation_mode, cfg.dock.auto_hide)
         };
-        set_layer_exclusive_zone(&window, if auto_hide { 0 } else { 62 });
+        set_layer_exclusive_zone(&window, if auto_hide { 0 } else { 74 });
         let desktop_apps = load_applications();
         let mut accent_cache = IconAccentCache::default();
         let mut initial_model = DockModel::default();
@@ -781,7 +781,7 @@ impl DockSurface {
                 rt.model.picker_open = false;
             }
         }
-        set_layer_exclusive_zone(&self.window, if cfg.dock.auto_hide { 0 } else { 62 });
+        set_layer_exclusive_zone(&self.window, if cfg.dock.auto_hide { 0 } else { 74 });
         self.wake();
     }
 
@@ -789,6 +789,8 @@ impl DockSurface {
         if !self.window.is_visible() {
             self.window.present();
         }
+        let auto_hide = self.runtime.borrow().auto_hide;
+        set_layer_exclusive_zone(&self.window, if auto_hide { 0 } else { 74 });
         self.area.queue_draw();
         self.ensure_ticking();
     }

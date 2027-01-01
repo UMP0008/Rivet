@@ -251,7 +251,7 @@ impl DynamicIslandSurface {
         let mut initial_state = IslandState::default();
         initial_state.clock_style = ClockStyle::from_str_id(&notch_cfg.clock_style);
         let always_show_init = !notch_cfg.auto_hide;
-        set_layer_exclusive_zone(&window, if always_show_init { 40 } else { -1 });
+        set_layer_exclusive_zone(&window, if always_show_init { 48 } else { -1 });
         if always_show_init {
             initial_state.peek_open = true;
         }
@@ -1383,7 +1383,7 @@ impl DynamicIslandSurface {
             rt.state.peek_expanded = false;
         }
         drop(rt);
-        set_layer_exclusive_zone(&self.window, if cfg.notch.auto_hide { -1 } else { 40 });
+        set_layer_exclusive_zone(&self.window, if cfg.notch.auto_hide { -1 } else { 48 });
         self.wake();
     }
 
@@ -1391,6 +1391,8 @@ impl DynamicIslandSurface {
         if !self.window.is_visible() {
             self.window.present();
         }
+        let auto_hide = self.runtime.borrow().notch_cfg.auto_hide;
+        set_layer_exclusive_zone(&self.window, if auto_hide { -1 } else { 48 });
         self.area.queue_draw();
         self.ensure_ticking();
     }
