@@ -39,59 +39,67 @@ float schlickFresnel(float cosT1, float ior) {
 
 float computeTir(float sinT1, float ior) {
     float sinC = clamp(1.0 / max(ior, 1.05), 0.2, 0.95);
-    return smoothstep(sinC * 0.58, min(sinC * 1.38, 0.96), sinT1);
+    return smoothstep(sinC * 0.56, min(sinC * 1.36, 0.96), sinT1);
 }
 
 void main() {
     vec2 localPx = qt_TexCoord0 * boxSize;
-    float m = sampleMask(localPx, boxSize);
+    // 4x RGSS subpixel alpha sampling on the 2x-supersampled glyph mask for razor-sharp edges
+    float m = 0.25 * (
+        sampleMask(localPx + vec2(-0.125, -0.375), boxSize) +
+        sampleMask(localPx + vec2( 0.375, -0.125), boxSize) +
+        sampleMask(localPx + vec2(-0.375,  0.125), boxSize) +
+        sampleMask(localPx + vec2( 0.125,  0.375), boxSize)
+    );
 
-    // Subtle floating ambient shadow beneath each glass digit
-    vec2 pAmb = localPx - vec2(1.5, 5.0);
-    float sh = sampleMask(pAmb, boxSize) * 0.14
-             + (sampleMask(pAmb + vec2(3.5, 0.0), boxSize)
-              + sampleMask(pAmb + vec2(-3.5, 0.0), boxSize)
-              + sampleMask(pAmb + vec2(0.0, 3.5), boxSize)
-              + sampleMask(pAmb + vec2(0.0, -3.5), boxSize)) * 0.06;
-    sh = clamp(sh, 0.0, 0.26);
+    // Whisper-soft ambient shadow beneath digits (zero muddy smudge)
+    vec2 pAmb = localPx - vec2(0.5, 4.0);
+    float sh = sampleMask(pAmb, boxSize) * 0.11
+             + (sampleMask(pAmb + vec2(2.8, 0.0), boxSize)
+              + sampleMask(pAmb + vec2(-2.8, 0.0), boxSize)
+              + sampleMask(pAmb + vec2(0.0, 2.8), boxSize)
+              + sampleMask(pAmb + vec2(0.0, -2.8), boxSize)) * 0.04;
+    sh = clamp(sh, 0.0, 0.19);
 
-    if (m <= 0.001) {
+    if (m <= 0.002) {
         fragColor = vec4(0.0, 0.0, 0.0, sh * qt_Opacity);
         return;
     }
 
-    // Smooth radial SDF normal & curvature estimation
+    // 16-tap smooth radial normal & curvature estimation (eliminates octagonal banding on curves)
     vec2 grad = vec2(0.0);
     float covRim = 0.0;
     float covMid = 0.0;
     float covWide = 0.0;
-    for (int i = 0; i < 8; ++i) {
-        float ang = float(i) * 0.78539816339;
+    const float inv16 = 0.0625;
+    for (int i = 0; i < 16; ++i) {
+        float ang = float(i) * 0.3926990817;
         vec2 dir = vec2(cos(ang), sin(ang));
-        float aRim  = sampleMask(localPx + dir * 1.80, boxSize);
-        float aMid  = sampleMask(localPx + dir * 4.20, boxSize);
-        float aWide = sampleMask(localPx + dir * 8.50, boxSize);
-        covRim  += aRim  * 0.125;
-        covMid  += aMid  * 0.125;
-        covWide += aWide * 0.125;
-        float wOut = (1.0 - aRim) * 0.45 + (1.0 - aMid) * 0.35 + (1.0 - aWide) * 0.20;
+        float aRim  = sampleMask(localPx + dir * 1.45, boxSize);
+        float aMid  = sampleMask(localPx + dir * 3.60, boxSize);
+        float aWide = sampleMask(localPx + dir * 7.40, boxSize);
+        covRim  += aRim  * inv16;
+        covMid  += aMid  * inv16;
+        covWide += aWide * inv16;
+        float wOut = (1.0 - aRim) * 0.48 + (1.0 - aMid) * 0.34 + (1.0 - aWide) * 0.18;
         grad += dir * wOut;
     }
-    vec2 n = grad / max(length(grad), 1e-4);
+    float gLen = length(grad);
+    vec2 n = gLen > 1e-4 ? (grad / gLen) : vec2(0.0, -1.0);
 
-    float uRim = smoothstep(0.995, 0.45, 0.30 * covRim + 0.45 * covMid + 0.25 * covWide);
+    float uRim = smoothstep(0.992, 0.40, 0.34 * covRim + 0.44 * covMid + 0.22 * covWide);
     float uSm = uRim * uRim * (3.0 - 2.0 * uRim);
-    float sinRim = pow(uSm, 0.75) * 0.96;
+    float sinRim = pow(uSm, 0.78) * 0.945;
     float cosT1 = sqrt(max(1.0 - sinRim * sinRim, 0.0));
-    float bevelPx = 10.5;
-    float zU = bevelPx * sqrt(max(1.0 - pow(uRim * 0.96, 2.0), 0.0));
-    float pathLen = zU + 10.0;
+    float bevelPx = 9.5;
+    float zU = bevelPx * sqrt(max(1.0 - pow(uRim * 0.945, 2.0), 0.0));
+    float pathLen = zU + 9.0;
     float iorBase = 1.50;
 
-    // Exact Snell's Law curved border refraction + Cauchy RGB dispersion
-    float rmR = snellDisplacement(sinRim, iorBase - 0.018, pathLen);
+    // Exact Snell's Law curved border refraction + subtle Cauchy RGB dispersion
+    float rmR = snellDisplacement(sinRim, iorBase - 0.015, pathLen);
     float rmG = snellDisplacement(sinRim, iorBase, pathLen);
-    float rmB = snellDisplacement(sinRim, iorBase + 0.024, pathLen);
+    float rmB = snellDisplacement(sinRim, iorBase + 0.020, pathLen);
 
     vec2 srcSize = boxSize + vec2(bgPad * 2.0);
     vec2 basePx = localPx + vec2(bgPad);
@@ -100,24 +108,24 @@ void main() {
     col.g = texture(bgTex, clamp((basePx - n * rmG) / srcSize, vec2(0.001), vec2(0.999))).g;
     col.b = texture(bgTex, clamp((basePx - n * rmB) / srcSize, vec2(0.001), vec2(0.999))).b;
 
-    vec2 lightDir1 = normalize(vec2(-0.58, -0.81));
-    vec2 lightDir2 = normalize(vec2(0.55, 0.83));
+    vec2 lightDir1 = normalize(vec2(-0.56, -0.83));
+    vec2 lightDir2 = normalize(vec2(0.54, 0.84));
     float ndl1 = max(dot(n, lightDir1), 0.0);
     float ndl2 = max(dot(n, lightDir2), 0.0);
 
-    // Subtle internal curved-shell depth
-    col *= 1.0 - (0.03 + 0.14 * pow(ndl2, 1.25)) * uSm;
+    // Subtle 3D internal curved-shell depth
+    col *= 1.0 - (0.025 + 0.13 * pow(ndl2, 1.3)) * uSm;
 
-    // Adaptive clear-glass legibility lift
+    // Adaptive clear-glass legibility lift so digits stay effortlessly legible on any wallpaper
     float bgLum = dot(col, vec3(0.299, 0.587, 0.114));
-    float lift = 0.02 + 0.10 * pow(1.0 - bgLum, 2.0);
+    float lift = 0.045 + 0.13 * pow(1.0 - bgLum, 1.85);
     col = mix(col, vec3(1.0), lift);
 
     // Inner-light TIR border illumination sampled radially inward inside each digit
     vec3 innerCol = vec3(0.0);
-    float tir = computeTir(sinRim, iorBase) * smoothstep(0.0, 0.22, uRim);
+    float tir = computeTir(sinRim, iorBase) * smoothstep(0.0, 0.24, uRim);
     if (tir > 0.001) {
-        float depths[3] = float[3](0.55, 1.15, 1.90);
+        float depths[3] = float[3](0.55, 1.15, 1.85);
         float wts[3] = float[3](0.50, 0.32, 0.18);
         for (int i = 0; i < 3; ++i) {
             vec2 sUV = clamp((basePx - n * (bevelPx * depths[i])) / srcSize, vec2(0.001), vec2(0.999));
@@ -127,18 +135,18 @@ void main() {
             float energy = smoothstep(0.14, 0.85, lum + sat * 0.65);
             innerCol += s * (wts[i] * energy * 0.90);
         }
-        vec3 pipe = clamp(innerCol * tir * 0.70, vec3(0.0), vec3(0.85));
+        vec3 pipe = clamp(innerCol * tir * 0.68, vec3(0.0), vec3(0.84));
         col = vec3(1.0) - (vec3(1.0) - col) * (vec3(1.0) - pipe);
     }
 
-    // Schlick Fresnel grazing sheen tinted by local inner light (zero white chalk border)
+    // Crisp Schlick Fresnel grazing sheen + tight directional specular catchlight
     float fresnel = schlickFresnel(cosT1, iorBase);
-    float dirLight = 0.28 + 0.72 * pow(ndl1, 1.8) + 0.32 * pow(ndl2, 2.2);
-    float rimZone = smoothstep(0.35, 1.0, uRim);
-    float fMix = min(0.38, fresnel * rimZone * dirLight * 0.24);
+    float dirLight = 0.24 + 0.76 * pow(ndl1, 2.0) + 0.30 * pow(ndl2, 2.4);
+    float rimZone = smoothstep(0.32, 1.0, uRim);
+    float fMix = min(0.42, fresnel * rimZone * dirLight * 0.28);
     float inMax = max(innerCol.r, max(innerCol.g, innerCol.b));
     vec3 tint = inMax > 0.02
-        ? mix(vec3(1.0), clamp(innerCol / inMax, 0.0, 1.0), clamp(inMax * 1.4, 0.0, 0.88))
+        ? mix(vec3(1.0), clamp(innerCol / inMax, 0.0, 1.0), clamp(inMax * 1.35, 0.0, 0.84))
         : vec3(1.0);
     col = clamp(mix(col, tint, fMix), 0.0, 1.0);
 

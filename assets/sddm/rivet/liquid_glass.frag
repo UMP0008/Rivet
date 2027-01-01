@@ -56,7 +56,7 @@ float schlickFresnel(float cosT1, float ior) {
 
 float computeTir(float sinT1, float ior) {
     float sinC = clamp(1.0 / max(ior, 1.05), 0.2, 0.95);
-    return smoothstep(sinC * 0.58, min(sinC * 1.38, 0.96), sinT1);
+    return smoothstep(sinC * 0.56, min(sinC * 1.36, 0.96), sinT1);
 }
 
 void main() {
@@ -67,11 +67,11 @@ void main() {
     float minHalf = max(min(halfSize.x, halfSize.y), 1.0);
     float r = min(radius, minHalf);
 
-    // Subtle floating ambient shadow outside the drop contour (zero painted border)
-    float dSh = sdRoundedBox(p - vec2(0.5, 3.5), halfSize, r);
-    float sh = dSh >= 0.0 && dSh < 10.0 ? pow(1.0 - dSh / 10.0, 2.0) * 0.24 : 0.0;
+    // Soft floating elevation shadow outside the glass contour (zero painted border)
+    float dSh = sdRoundedBox(p - vec2(0.0, 4.0), halfSize, r);
+    float sh = dSh >= 0.0 && dSh < 14.0 ? pow(1.0 - dSh / 14.0, 2.2) * 0.22 : 0.0;
 
-    // 4x RGSS supersampled coverage
+    // 4x RGSS supersampled AA edge coverage
     float d = sdRoundedBox(p, halfSize, r);
     float mask = 0.0;
     mask += 0.25 * smoothstep(0.65, -0.65, sdRoundedBox(p + vec2(-0.125, -0.375), halfSize, r));
@@ -86,24 +86,24 @@ void main() {
 
     float edgeDist = max(-d, 0.0);
     vec2 n = sdRoundedBoxNormal(p, halfSize, r);
-    float bw = clamp(max(bevelWidth, 6.0), 3.0, minHalf * 0.78);
+    float bw = clamp(max(bevelWidth, 6.0), 4.0, minHalf * 0.78);
     float iorBase = 1.50;
-    float iorR = iorBase - 0.018;
-    float iorB = iorBase + 0.024;
+    float iorR = iorBase - 0.015;
+    float iorB = iorBase + 0.020;
     float liftPx = 14.0;
 
-    // Slight gentle hollow-body dome displacement
+    // Gentle hollow-body dome displacement
     vec2 bp = p / max(halfSize, vec2(1.0));
     float bLen = min(length(bp), 1.0);
-    float sinBody = bLen * 0.145;
-    float bodyPath = bw * 0.42 + liftPx * 0.25;
+    float sinBody = bLen * 0.12;
+    float bodyPath = bw * 0.38 + liftPx * 0.22;
     vec2 bDir = bLen > 1e-5 ? bp / bLen : vec2(0.0);
 
-    // Curved front border Snell's Law refraction scaled by bevelWidth (thickness)
+    // Curved front border Snell's Law refraction scaled by bevelWidth
     float u = clamp(1.0 - edgeDist / bw, 0.0, 1.0);
     float uSm = u * u * (3.0 - 2.0 * u);
-    float sinRim = pow(uSm, 0.75) * 0.965;
-    float zU = bw * sqrt(max(1.0 - pow(u * 0.965, 2.0), 0.0));
+    float sinRim = pow(uSm, 0.78) * 0.945;
+    float zU = bw * sqrt(max(1.0 - pow(u * 0.945, 2.0), 0.0));
     float rimPath = zU + liftPx;
 
     vec2 offR = bDir * snellDisplacement(sinBody, iorR, bodyPath) * (1.0 - u) + n * snellDisplacement(sinRim, iorR, rimPath);
@@ -117,20 +117,23 @@ void main() {
     col.g = texture(source, clamp((basePx - offG) / srcSize, vec2(0.001), vec2(0.999))).g;
     col.b = texture(source, clamp((basePx - offB) / srcSize, vec2(0.001), vec2(0.999))).b;
 
-    vec2 lightDir1 = normalize(vec2(-0.58, -0.81));
-    vec2 lightDir2 = normalize(vec2(0.55, 0.83));
+    // Whisper-light dark optical tint inside hollow cavity for crisp text contrast on bright wallpapers
+    col = mix(col, vec3(0.03, 0.035, 0.055), 0.14);
+
+    vec2 lightDir1 = normalize(vec2(-0.56, -0.83));
+    vec2 lightDir2 = normalize(vec2(0.54, 0.84));
     float ndl1 = max(dot(n, lightDir1), 0.0);
     float ndl2 = max(dot(n, lightDir2), 0.0);
 
     // Subtle 3D internal volume depth along curved shell
     float uVol = clamp(1.0 - edgeDist / (bw * 1.15), 0.0, 1.0);
-    col *= 1.0 - (0.03 + 0.10 * pow(ndl2, 1.2)) * uVol * uVol;
+    col *= 1.0 - (0.025 + 0.10 * pow(ndl2, 1.25)) * uVol * uVol;
 
     // Inner-light TIR border illumination sampled radially inward into the hollow cavity
     vec3 innerCol = vec3(0.0);
     float tir = computeTir(sinRim, iorBase) * smoothstep(0.0, 0.22, u);
     if (tir > 0.001) {
-        float depths[3] = float[3](0.55, 1.15, 1.90);
+        float depths[3] = float[3](0.55, 1.15, 1.85);
         float wts[3] = float[3](0.50, 0.32, 0.18);
         for (int i = 0; i < 3; ++i) {
             vec2 sUV = clamp((basePx - n * (bw * depths[i])) / srcSize, vec2(0.001), vec2(0.999));
@@ -147,17 +150,17 @@ void main() {
         col = vec3(1.0) - (vec3(1.0) - col) * (vec3(1.0) - pipe);
     }
 
-    // Physical Schlick Fresnel grazing sheen tinted by local inner light (zero white border)
+    // Physical Schlick Fresnel grazing sheen tinted by local inner light (zero painted border)
     float sinEff = sinBody * (1.0 - u) + sinRim * u;
     float cosT1 = sqrt(max(1.0 - sinEff * sinEff, 0.0));
     float fresnel = schlickFresnel(cosT1, iorBase);
-    float dirLight = 0.28 + 0.72 * pow(ndl1, 1.8) + 0.32 * pow(ndl2, 2.2);
-    float rimZone = smoothstep(0.35, 1.0, uVol);
-    float fMix = isError > 0.5 ? min(0.42, rimZone * 0.42) : min(0.34, fresnel * rimZone * dirLight * 0.20);
+    float dirLight = 0.26 + 0.74 * pow(ndl1, 1.9) + 0.30 * pow(ndl2, 2.3);
+    float rimZone = smoothstep(0.32, 1.0, uVol);
+    float fMix = isError > 0.5 ? min(0.42, rimZone * 0.42) : min(0.36, fresnel * rimZone * dirLight * 0.24);
     float inMax = max(innerCol.r, max(innerCol.g, innerCol.b));
     vec3 tint = (isError > 0.5)
         ? vec3(1.0, 0.36, 0.32)
-        : (inMax > 0.02 ? mix(vec3(1.0), clamp(innerCol / inMax, 0.0, 1.0), clamp(inMax * 1.4, 0.0, 0.88)) : vec3(1.0));
+        : (inMax > 0.02 ? mix(vec3(1.0), clamp(innerCol / inMax, 0.0, 1.0), clamp(inMax * 1.4, 0.0, 0.86)) : vec3(1.0));
     col = clamp(mix(col, tint, fMix), 0.0, 1.0);
 
     vec3 finalRGB = col * mask * qt_Opacity;

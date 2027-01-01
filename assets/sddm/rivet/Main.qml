@@ -15,7 +15,7 @@ Rectangle {
     property string errorText: ""
     property bool isVerifying: false
     property real enterOpacity: 0.0
-    property real enterOffsetY: 16.0
+    property real enterOffsetY: 14.0
     property string uiFont: config.fontFamily || "Inter"
     property string displayFont: config.displayFontFamily || "Inter Display"
 
@@ -37,15 +37,14 @@ Rectangle {
         NumberAnimation {
             target: root
             property: "enterOffsetY"
-            from: 16.0
+            from: 14.0
             to: 0.0
-            duration: 400
+            duration: 420
             easing.type: Easing.OutQuart
         }
     }
 
-    // 1. Pure, untouched full-bleed wallpaper + edge breath wrapped in bgLayer
-    // so the liquid-glass shader refracts the exact rendered backdrop (matching brightness 1:1).
+    // 1. Full-bleed mipmapped wallpaper wrapped in bgLayer so GPU liquid glass refracts 1:1
     Item {
         id: bgLayer
         anchors.fill: parent
@@ -56,18 +55,19 @@ Rectangle {
             source: config.background ? config.background : "background.jpg"
             fillMode: Image.PreserveAspectCrop
             smooth: true
+            mipmap: true
             asynchronous: false
             visible: status === Image.Ready
         }
 
-        // Whisper-light top & bottom edge breath only
+        // Whisper-light top & bottom vignette for contrast without dulling the wallpaper
         Rectangle {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            height: parent.height * 0.25
+            height: parent.height * 0.24
             gradient: Gradient {
-                GradientStop { position: 0.0; color: "#2e000000" }
+                GradientStop { position: 0.0; color: "#2c000000" }
                 GradientStop { position: 1.0; color: "#00000000" }
             }
         }
@@ -78,7 +78,7 @@ Rectangle {
             height: parent.height * 0.28
             gradient: Gradient {
                 GradientStop { position: 0.0; color: "#00000000" }
-                GradientStop { position: 1.0; color: "#38000000" }
+                GradientStop { position: 1.0; color: "#36000000" }
             }
         }
     }
@@ -96,74 +96,123 @@ Rectangle {
         }
     }
 
-    // 2. Quiet Top-Right macOS Menu-Bar Session & Power Controls
-    Row {
+    // 2. Top-Right Minimal Liquid-Glass Control Pill (Session + Sleep / Restart / Shut Down)
+    Item {
+        id: topBarPill
         anchors.right: parent.right
         anchors.top: parent.top
         anchors.rightMargin: 24
-        anchors.topMargin: 16
-        spacing: 16
+        anchors.topMargin: 18
+        width: topBarRow.implicitWidth + 28
+        height: 34
         opacity: root.enterOpacity
 
-        Text {
-            text: sessionModel.data(sessionModel.index(root.sessionIndex, 0), Qt.DisplayRole) || "Hyprland"
-            font.family: root.uiFont
-            font.pixelSize: 13
-            font.weight: Font.Medium
-            color: sessionMouse.containsMouse ? "#ffffff" : "#ccffffff"
-            Behavior on color { ColorAnimation { duration: 140 } }
-
-            MouseArea {
-                id: sessionMouse
-                anchors.fill: parent
-                anchors.margins: -5
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: {
-                    if (sessionModel.rowCount() > 0) {
-                        root.sessionIndex = (root.sessionIndex + 1) % sessionModel.rowCount()
-                    }
-                }
-            }
+        ShaderEffectSource {
+            id: topBarBgSource
+            property real pad: 48.0
+            width: topBarPill.width + pad * 2
+            height: topBarPill.height + pad * 2
+            smooth: true
+            sourceItem: bgLayer
+            sourceRect: Qt.rect(
+                topBarPill.x - pad,
+                topBarPill.y - pad,
+                topBarPill.width + pad * 2,
+                topBarPill.height + pad * 2
+            )
+            visible: false
         }
 
-        Repeater {
-            model: [
-                { label: "Sleep", action: "suspend" },
-                { label: "Restart", action: "reboot" },
-                { label: "Shut Down", action: "poweroff" }
-            ]
+        ShaderEffect {
+            anchors.fill: parent
+            anchors.margins: -24
+            smooth: true
+            property variant source: topBarBgSource
+            property real sourcePad: 48.0
+            property vector2d boxSize: Qt.vector2d(topBarPill.width, topBarPill.height)
+            property real shadowPad: 24.0
+            property real radius: topBarPill.height * 0.5
+            property real bevelWidth: 11.0
+            property real maxThrow: 42.0
+            property real volWidth: 16.0
+            property real isError: 0.0
+            fragmentShader: "liquid_glass.frag.qsb"
+        }
+
+        Row {
+            id: topBarRow
+            anchors.centerIn: parent
+            spacing: 14
 
             Text {
-                text: modelData.label
+                text: sessionModel.data(sessionModel.index(root.sessionIndex, 0), Qt.DisplayRole) || "Hyprland"
                 font.family: root.uiFont
-                font.pixelSize: 13
-                font.weight: Font.Medium
-                color: pMouse.containsMouse ? "#ffffff" : "#a8ffffff"
-                Behavior on color { ColorAnimation { duration: 140 } }
+                font.pixelSize: 12
+                font.weight: Font.DemiBold
+                renderType: Text.NativeRendering
+                color: sessionMouse.containsMouse ? "#ffffff" : "#dcffffff"
+                Behavior on color { ColorAnimation { duration: 130 } }
 
                 MouseArea {
-                    id: pMouse
+                    id: sessionMouse
                     anchors.fill: parent
-                    anchors.margins: -5
+                    anchors.margins: -6
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onClicked: {
-                        if (modelData.action === "suspend") sddm.suspend()
-                        else if (modelData.action === "reboot") sddm.reboot()
-                        else if (modelData.action === "poweroff") sddm.powerOff()
+                        if (sessionModel.rowCount() > 0) {
+                            root.sessionIndex = (root.sessionIndex + 1) % sessionModel.rowCount()
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                width: 1
+                height: 12
+                anchors.verticalCenter: parent.verticalCenter
+                color: "#2effffff"
+            }
+
+            Repeater {
+                model: [
+                    { label: "Sleep", action: "suspend" },
+                    { label: "Restart", action: "reboot" },
+                    { label: "Shut Down", action: "poweroff" }
+                ]
+
+                Text {
+                    text: modelData.label
+                    font.family: root.uiFont
+                    font.pixelSize: 12
+                    font.weight: Font.Medium
+                    renderType: Text.NativeRendering
+                    color: pMouse.containsMouse ? "#ffffff" : "#b8ffffff"
+                    Behavior on color { ColorAnimation { duration: 130 } }
+
+                    MouseArea {
+                        id: pMouse
+                        anchors.fill: parent
+                        anchors.margins: -6
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (modelData.action === "suspend") sddm.suspend()
+                            else if (modelData.action === "reboot") sddm.reboot()
+                            else if (modelData.action === "poweroff") sddm.powerOff()
+                        }
                     }
                 }
             }
         }
     }
 
-    // 3. Upper-Center Apple macOS Date & Real GPU WWDC25 Clear 3D Liquid-Glass Clock
+    // 3. Upper-Center Date & Retina-Supersampled GPU Snell's Law Liquid-Glass Clock
     Column {
         id: clockColumn
         anchors.horizontalCenter: parent.horizontalCenter
         y: Math.round(parent.height * 0.095 + root.enterOffsetY)
-        spacing: 2
+        spacing: 0
         opacity: root.enterOpacity
 
         Text {
@@ -173,8 +222,8 @@ Rectangle {
             font.family: root.displayFont
             font.pixelSize: 22
             font.weight: Font.DemiBold
-            color: "#e6ffffff"
-            style: Text.Normal
+            renderType: Text.NativeRendering
+            color: "#ebffffff"
         }
 
         Item {
@@ -197,17 +246,21 @@ Rectangle {
                         anchors.centerIn: parent
                         text: "00:00"
                         font.family: root.displayFont
-                        font.pixelSize: 124
+                        font.pixelSize: 132
                         font.weight: Font.Bold
-                        font.letterSpacing: -3.5
+                        font.letterSpacing: -3.8
+                        renderType: Text.NativeRendering
                         color: "#ffffff"
                     }
                 }
 
+                // 2x supersampled glyph mask eliminates blurriness & banding in the refraction shader
                 ShaderEffectSource {
                     id: clockMaskSource
                     anchors.fill: parent
                     sourceItem: clockMaskItem
+                    textureSize: Qt.size(Math.max(2, Math.round(width * 2)), Math.max(2, Math.round(height * 2)))
+                    smooth: true
                     hideSource: true
                     live: true
                     visible: false
@@ -218,6 +271,7 @@ Rectangle {
                     property real bgPad: 48.0
                     width: clockContainer.width + bgPad * 2
                     height: clockContainer.height + bgPad * 2
+                    smooth: true
                     sourceItem: bgLayer
                     sourceRect: Qt.rect(
                         clockColumn.x + clockSlot.x + clockContainer.x - bgPad,
@@ -230,6 +284,7 @@ Rectangle {
 
                 ShaderEffect {
                     anchors.fill: parent
+                    smooth: true
                     property variant maskTex: clockMaskSource
                     property variant bgTex: clockBgSource
                     property real bgPad: 48.0
@@ -240,26 +295,26 @@ Rectangle {
         }
     }
 
-    // 4. Bottom-Center Authentic Apple Auth Stack (Circular Avatar -> Name -> Compact Liquid-Glass Pill)
+    // 4. Bottom-Center Auth Stack (Mipmapped Circular Avatar -> Name -> Borderless Liquid-Glass Pill)
     Column {
         id: authColumn
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: Math.round(46 - root.enterOffsetY * 0.5)
-        spacing: 9
+        anchors.bottomMargin: Math.round(48 - root.enterOffsetY * 0.5)
+        spacing: 10
         opacity: root.enterOpacity
 
-        // Circular User Avatar (true circular mask via MultiEffect)
+        // Crisp Mipmapped Circular Avatar (no painted white ring, subtle elevation shadow)
         Item {
             id: avatarCircle
             anchors.horizontalCenter: parent.horizontalCenter
-            width: 46
-            height: 46
+            width: 54
+            height: 54
 
             Rectangle {
                 id: avatarFallbackBg
                 anchors.fill: parent
-                radius: 23
+                radius: 27
                 color: "#38ffffff"
                 visible: avatarImg.status !== Image.Ready
             }
@@ -267,17 +322,21 @@ Rectangle {
             Rectangle {
                 id: avatarMask
                 anchors.fill: parent
-                radius: 23
+                radius: 27
                 visible: false
                 layer.enabled: true
+                layer.smooth: true
+                layer.samples: 4
             }
 
             Image {
                 id: avatarImg
                 anchors.fill: parent
                 source: config.avatar ? config.avatar : "avatar.png"
+                sourceSize: Qt.size(216, 216)
                 fillMode: Image.PreserveAspectCrop
                 smooth: true
+                mipmap: true
                 visible: false
             }
 
@@ -286,15 +345,11 @@ Rectangle {
                 source: avatarImg
                 maskEnabled: true
                 maskSource: avatarMask
+                shadowEnabled: true
+                shadowBlur: 0.45
+                shadowVerticalOffset: 4
+                shadowColor: "#55000000"
                 visible: avatarImg.status === Image.Ready
-            }
-
-            Rectangle {
-                anchors.fill: parent
-                radius: 23
-                color: "transparent"
-                border.width: 1
-                border.color: "#44ffffff"
             }
 
             Text {
@@ -302,8 +357,9 @@ Rectangle {
                 visible: avatarImg.status !== Image.Ready
                 text: root.currentDisplayName.length > 0 ? root.currentDisplayName[0].toUpperCase() : "U"
                 font.family: root.uiFont
-                font.pixelSize: 18
+                font.pixelSize: 20
                 font.weight: Font.DemiBold
+                renderType: Text.NativeRendering
                 color: "#ffffff"
             }
 
@@ -327,15 +383,16 @@ Rectangle {
             font.family: root.uiFont
             font.pixelSize: 15
             font.weight: Font.DemiBold
-            color: "#f5ffffff"
+            renderType: Text.NativeRendering
+            color: "#f8ffffff"
         }
 
-        // Compact WWDC25 Clear 3D Liquid-Glass Password Pill (real GPU SDF Snell's Law refraction)
+        // Compact Borderless WWDC25 Clear 3D Liquid-Glass Password Pill
         Item {
             id: pillContainer
             anchors.horizontalCenter: parent.horizontalCenter
-            width: passwordInput.text.length > 0 ? 260 : 236
-            height: 44
+            width: passwordInput.text.length > 0 ? 272 : 246
+            height: 46
 
             Behavior on width {
                 NumberAnimation { duration: 180; easing.type: Easing.OutCubic }
@@ -355,6 +412,7 @@ Rectangle {
                 property real pad: 64.0
                 width: pillContainer.width + pad * 2
                 height: pillContainer.height + pad * 2
+                smooth: true
                 sourceItem: bgLayer
                 sourceRect: Qt.rect(
                     authColumn.x + pillContainer.x - pad,
@@ -368,14 +426,15 @@ Rectangle {
             ShaderEffect {
                 anchors.fill: parent
                 anchors.margins: -32
+                smooth: true
                 property variant source: pillBgSource
                 property real sourcePad: 64.0
                 property vector2d boxSize: Qt.vector2d(pillContainer.width, pillContainer.height)
                 property real shadowPad: 32.0
                 property real radius: pillContainer.height * 0.5
-                property real bevelWidth: 9.0
+                property real bevelWidth: 14.0
                 property real maxThrow: 56.0
-                property real volWidth: 20.0
+                property real volWidth: 22.0
                 property real isError: root.errorText.length > 0 ? 1.0 : 0.0
                 fragmentShader: "liquid_glass.frag.qsb"
             }
@@ -386,8 +445,8 @@ Rectangle {
                 anchors.right: submitBtn.left
                 anchors.top: parent.top
                 anchors.bottom: parent.bottom
-                anchors.leftMargin: 14
-                anchors.rightMargin: 6
+                anchors.leftMargin: 16
+                anchors.rightMargin: 8
                 verticalAlignment: TextInput.AlignVCenter
                 horizontalAlignment: TextInput.AlignLeft
                 echoMode: TextInput.Password
@@ -395,7 +454,8 @@ Rectangle {
                 passwordMaskDelay: 0
                 font.family: root.uiFont
                 font.pixelSize: 13
-                font.letterSpacing: 2.0
+                font.letterSpacing: 2.2
+                renderType: Text.NativeRendering
                 color: "#ffffff"
                 selectionColor: "#40ffffff"
                 clip: true
@@ -413,50 +473,41 @@ Rectangle {
                 Text {
                     anchors.left: parent.left
                     anchors.verticalCenter: parent.verticalCenter
-                    anchors.verticalCenterOffset: 1
                     text: root.isVerifying ? "Unlocking…" : "Enter Password"
                     visible: passwordInput.text.length === 0
                     font.family: root.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: 13
                     font.weight: Font.Medium
                     font.letterSpacing: 0.0
-                    color: "#48000000"
-                }
-
-                Text {
-                    anchors.left: parent.left
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: root.isVerifying ? "Unlocking…" : "Enter Password"
-                    visible: passwordInput.text.length === 0
-                    font.family: root.uiFont
-                    font.pixelSize: 12
-                    font.weight: Font.Medium
-                    font.letterSpacing: 0.0
-                    color: "#d8ffffff"
+                    renderType: Text.NativeRendering
+                    color: "#dcffffff"
                 }
             }
 
-            // Translucent circular submit arrow inside right edge
+            // Borderless translucent circular submit button
             Rectangle {
                 id: submitBtn
-                width: 24
-                height: 24
-                radius: 12
+                width: 28
+                height: 28
+                radius: 14
                 anchors.right: parent.right
-                anchors.rightMargin: 5
+                anchors.rightMargin: 9
                 anchors.verticalCenter: parent.verticalCenter
-                color: submitMouse.containsMouse ? "#52ffffff" : "#38ffffff"
-                border.width: 1
-                border.color: "#70ffffff"
+                color: submitMouse.containsMouse ? "#48ffffff" : "#2effffff"
+                border.width: 0
+                scale: submitMouse.pressed ? 0.94 : (submitMouse.containsMouse ? 1.05 : 1.0)
                 opacity: passwordInput.text.length > 0 && !root.isVerifying ? 1.0 : 0.0
                 Behavior on opacity { NumberAnimation { duration: 140 } }
+                Behavior on color { ColorAnimation { duration: 120 } }
+                Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
 
                 Text {
                     anchors.centerIn: parent
                     text: "→"
                     font.family: root.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: 13
                     font.weight: Font.Bold
+                    renderType: Text.NativeRendering
                     color: "#ffffff"
                 }
 
@@ -470,15 +521,16 @@ Rectangle {
             }
         }
 
-        // Quiet caption or error below pill
+        // Quiet error caption below pill (hidden unless error)
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
-            text: root.errorText.length > 0 ? root.errorText : "Enter Password"
-            opacity: root.errorText.length > 0 || passwordInput.text.length > 0 ? 1.0 : 0.0
+            text: root.errorText
+            opacity: root.errorText.length > 0 ? 1.0 : 0.0
             font.family: root.uiFont
-            font.pixelSize: 11
+            font.pixelSize: 12
             font.weight: Font.Medium
-            color: root.errorText.length > 0 ? "#ff7066" : "#96ffffff"
+            renderType: Text.NativeRendering
+            color: "#ff7066"
             Behavior on opacity { NumberAnimation { duration: 140 } }
         }
     }
