@@ -642,13 +642,15 @@ fn liquid_glass_params(
         f64,
         &'static str,
     ) = match preset {
-        GlassMaterialPreset::Clear => (38.0, 0.99, 2, 1, 0.036, "rgba(ffffff00)"),
-        GlassMaterialPreset::Balanced => (32.0, 0.84, 2, 1, 0.028, "rgba(ffffff04)"),
-        GlassMaterialPreset::Frosted => (22.0, 0.45, 4, 2, 0.014, "rgba(ffffff08)"),
+        GlassMaterialPreset::Clear => (16.0, 0.95, 3, 1, 0.018, "rgba(ffffff00)"),
+        GlassMaterialPreset::Balanced => (14.0, 0.84, 3, 1, 0.015, "rgba(ffffff04)"),
+        GlassMaterialPreset::Frosted => (11.0, 0.48, 4, 2, 0.010, "rgba(ffffff08)"),
     };
-    let refraction = (base_refr * refr_mul).clamp(0.0, 48.0);
-    // Curved refraction border width depends directly on shell glass thickness.
-    let bulb = thickness_px.clamp(4.0, 256.0).clamp(6.0, 44.0);
+    // Curved refraction border width scales smoothly with glass thickness.
+    // Cap refraction strictly below 58% of bulb width so rays never fold over and tear edges.
+    let bulb = (thickness_px * 1.15).clamp(14.0, 48.0);
+    let max_safe_refr = (bulb * 0.58).min(28.0);
+    let refraction = (base_refr * refr_mul).clamp(0.0, max_safe_refr);
     let clarity = base_clarity.clamp(0.0, 1.0);
     let size = blur_size.clamp(0, 100);
     let passes = blur_passes.clamp(0, 10);
@@ -2127,5 +2129,29 @@ hl.bind("SUPER + W", hl.dsp.exec_cmd("brave-origin"))
             )
         );
         assert!(updated.contains("rivet-keybinds.lua"));
+    }
+
+    #[test]
+    fn liquid_glass_refraction_never_exceeds_bulb_fold_limit() {
+        use rivet_core::config::GlassMaterialPreset;
+        for preset in [
+            GlassMaterialPreset::Clear,
+            GlassMaterialPreset::Balanced,
+            GlassMaterialPreset::Frosted,
+        ] {
+            for thick in [6.0, 14.7, 24.0, 44.0] {
+                for refr_scale in [0.0, 1.0, 1.6] {
+                    let (refraction, bulb, clarity, _, _, aberration, _) =
+                        liquid_glass_params(preset, refr_scale, 1.0, thick);
+                    assert!(
+                        refraction <= bulb * 0.58 + 1e-6,
+                        "refraction {refraction} exceeded safe fold limit for bulb {bulb}"
+                    );
+                    assert!((14.0..=48.0).contains(&bulb));
+                    assert!((0.0..=1.0).contains(&clarity));
+                    assert!((0.0..=0.25).contains(&aberration));
+                }
+            }
+        }
     }
 }
