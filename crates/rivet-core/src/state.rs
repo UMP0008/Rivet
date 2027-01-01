@@ -4,6 +4,26 @@ use std::path::{Path, PathBuf};
 
 const MAX_RECENT: usize = 8;
 
+fn atomic_write(path: &Path, data: &str) -> io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("state");
+    let tmp_path = path.with_file_name(format!(".{fname}.{}.{seq}.tmp", std::process::id()));
+    if let Err(e) = fs::write(&tmp_path, data) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FinderState {
     pub favourites: Vec<String>,
@@ -33,18 +53,7 @@ impl FinderState {
     }
 
     pub fn save_to(&self, path: &Path) -> io::Result<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let tmp_name = format!(
-            "{}.tmp",
-            path.file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("finder-state")
-        );
-        let tmp_path = path.with_file_name(tmp_name);
-        fs::write(&tmp_path, self.serialize())?;
-        fs::rename(&tmp_path, path)
+        atomic_write(path, &self.serialize())
     }
 
     pub fn is_favourite(&self, app_id: &str) -> bool {
@@ -187,13 +196,8 @@ impl ThemeState {
         let Some(path) = default_theme_state_path() else {
             return Ok(());
         };
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let tmp_path = path.with_file_name("theme-state.json.tmp");
         let data = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
-        fs::write(&tmp_path, data)?;
-        fs::rename(&tmp_path, path)
+        atomic_write(&path, &data)
     }
 }
 
@@ -243,13 +247,8 @@ impl DockState {
     }
 
     pub fn save_to(&self, path: &Path) -> io::Result<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let tmp_path = path.with_file_name("dock-state.json.tmp");
         let data = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
-        fs::write(&tmp_path, data)?;
-        fs::rename(&tmp_path, path)
+        atomic_write(path, &data)
     }
 }
 
@@ -384,13 +383,8 @@ impl ControlsLayoutState {
         let Some(path) = default_controls_layout_path() else {
             return Ok(());
         };
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let tmp_path = path.with_file_name("controls-layout.json.tmp");
         let data = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
-        fs::write(&tmp_path, data)?;
-        fs::rename(&tmp_path, path)
+        atomic_write(&path, &data)
     }
 }
 

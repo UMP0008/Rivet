@@ -185,12 +185,23 @@ pub fn sync_system_themes_async(theme_cfg: ThemeConfig, wallpaper_rgb: Option<[u
 }
 
 /// Runs `sync_system_themes_with_motion` asynchronously on a detached worker thread.
+/// Coalesces overlapping requests so rapid setting changes never race or overwrite newer themes.
 pub fn sync_system_themes_with_motion_async(
     theme_cfg: ThemeConfig,
     wallpaper_rgb: Option<[u8; 3]>,
     animation_mode: AnimationMode,
 ) {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static THEME_SYNC_GEN: AtomicU64 = AtomicU64::new(0);
+    static THEME_SYNC_LOCK: Mutex<()> = Mutex::new(());
+
+    let my_gen = THEME_SYNC_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     std::thread::spawn(move || {
+        let _guard = THEME_SYNC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if THEME_SYNC_GEN.load(Ordering::SeqCst) != my_gen {
+            return;
+        }
         let _ = sync_system_themes_with_motion(&theme_cfg, wallpaper_rgb, animation_mode);
     });
 }
@@ -1105,12 +1116,22 @@ fn apply_hyprland_colors(config_dir: &Path, pal: &RivetPalette) -> Result<(), St
 }
 
 fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let tmp = path.with_extension("rivet.tmp");
-    fs::write(&tmp, content).map_err(|e| e.to_string())?;
-    fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("rivet");
+    let tmp = path.with_file_name(format!(".{fname}.{}.{seq}.tmp", std::process::id()));
+    if let Err(e) = fs::write(&tmp, content) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
     Ok(())
 }
 

@@ -325,11 +325,29 @@ impl RivetConfig {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let body = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
-        let tmp = path.with_extension("toml.tmp");
-        fs::write(&tmp, body).map_err(|e| e.to_string())?;
-        fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+        atomic_write_file(&path, &body).map_err(|e| e.to_string())?;
         Ok(())
     }
+}
+
+fn atomic_write_file(path: &Path, content: &str) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let fname = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config.toml");
+    let tmp = path.with_file_name(format!(".{fname}.{}.{seq}.tmp", std::process::id()));
+    if let Err(e) = fs::write(&tmp, content) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// Parses `#RRGGBB` or `RRGGBB` into normalized `(r, g, b)` floats in `0.0..=1.0`.

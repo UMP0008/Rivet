@@ -38,6 +38,8 @@ fn main() {
     app.run();
 }
 
+type PendingHyprMap = std::collections::HashMap<&'static str, Box<dyn FnOnce()>>;
+
 #[derive(Clone)]
 struct AppCtx {
     app: Application,
@@ -45,10 +47,18 @@ struct AppCtx {
     status: Label,
     fonts: Rc<Vec<String>>,
     accent_provider: CssProvider,
+    save_gen: Rc<Cell<u64>>,
+    pending_save_msg: Rc<RefCell<Option<String>>>,
+    hypr_gen: Rc<Cell<u64>>,
+    pending_hypr_persist: Rc<RefCell<PendingHyprMap>>,
+    live_gen: Rc<Cell<u64>>,
+    pending_hypr_live: Rc<RefCell<PendingHyprMap>>,
 }
 
 impl AppCtx {
     fn save_and_reload(&self, msg: &str) {
+        self.save_gen.set(self.save_gen.get().wrapping_add(1));
+        *self.pending_save_msg.borrow_mut() = None;
         let mut cfg = self.cfg.borrow_mut();
         cfg.clamp_values();
         match cfg.save() {
@@ -63,6 +73,74 @@ impl AppCtx {
                 self.status.set_text(msg);
             }
             Err(e) => self.status.set_text(&format!("Save failed: {e}")),
+        }
+    }
+
+    fn save_and_reload_debounced(&self, msg: &str) {
+        self.status.set_text(msg);
+        let seq = self.save_gen.get().wrapping_add(1);
+        self.save_gen.set(seq);
+        *self.pending_save_msg.borrow_mut() = Some(msg.to_string());
+        let ctx_c = self.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(180), move || {
+            if ctx_c.save_gen.get() != seq {
+                return;
+            }
+            if let Some(m) = ctx_c.pending_save_msg.borrow_mut().take() {
+                ctx_c.save_and_reload(&m);
+            }
+        });
+    }
+
+    fn schedule_hypr_live(&self, key: &'static str, work: impl FnOnce() + 'static) {
+        self.pending_hypr_live
+            .borrow_mut()
+            .insert(key, Box::new(work));
+        let seq = self.live_gen.get().wrapping_add(1);
+        self.live_gen.set(seq);
+        let map = self.pending_hypr_live.clone();
+        let gen_cell = self.live_gen.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(40), move || {
+            if gen_cell.get() != seq {
+                return;
+            }
+            let tasks: Vec<_> = map.borrow_mut().drain().collect();
+            for (_, f) in tasks {
+                f();
+            }
+        });
+    }
+
+    fn schedule_hypr_persist(&self, key: &'static str, work: impl FnOnce() + 'static) {
+        self.pending_hypr_persist
+            .borrow_mut()
+            .insert(key, Box::new(work));
+        let seq = self.hypr_gen.get().wrapping_add(1);
+        self.hypr_gen.set(seq);
+        let map = self.pending_hypr_persist.clone();
+        let gen_cell = self.hypr_gen.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(180), move || {
+            if gen_cell.get() != seq {
+                return;
+            }
+            let tasks: Vec<_> = map.borrow_mut().drain().collect();
+            for (_, f) in tasks {
+                f();
+            }
+        });
+    }
+
+    fn flush_pending(&self) {
+        let live_tasks: Vec<_> = self.pending_hypr_live.borrow_mut().drain().collect();
+        for (_, f) in live_tasks {
+            f();
+        }
+        let persist_tasks: Vec<_> = self.pending_hypr_persist.borrow_mut().drain().collect();
+        for (_, f) in persist_tasks {
+            f();
+        }
+        if let Some(m) = self.pending_save_msg.borrow_mut().take() {
+            self.save_and_reload(&m);
         }
     }
 
@@ -253,6 +331,12 @@ fn build_ui(app: &Application) {
         status: status_lbl.clone(),
         fonts: fonts.clone(),
         accent_provider,
+        save_gen: Rc::new(Cell::new(0)),
+        pending_save_msg: Rc::new(RefCell::new(None)),
+        hypr_gen: Rc::new(Cell::new(0)),
+        pending_hypr_persist: Rc::new(RefCell::new(std::collections::HashMap::new())),
+        live_gen: Rc::new(Cell::new(0)),
+        pending_hypr_live: Rc::new(RefCell::new(std::collections::HashMap::new())),
     };
 
     let stack = Stack::new();
@@ -394,6 +478,11 @@ fn build_ui(app: &Application) {
     root.append(&sidebar);
     root.append(&stack);
     window.set_child(Some(&root));
+    let ctx_close = ctx.clone();
+    window.connect_close_request(move |_| {
+        ctx_close.flush_pending();
+        glib::Propagation::Proceed
+    });
     window.present();
 
     // Live wallpaper-accent watcher: if user switches wallpaper while Settings is open,
@@ -805,7 +894,7 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
         "px",
         move |v| {
             ctx_r.cfg.borrow_mut().theme.corner_radius = v;
-            ctx_r.save_and_reload("Corner radius saved");
+            ctx_r.save_and_reload_debounced("Corner radius saved");
         },
     ));
     g1.append(&row_sep());
@@ -822,7 +911,7 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
         "%",
         move |v| {
             ctx_op.cfg.borrow_mut().theme.panel_opacity = v / 100.0;
-            ctx_op.save_and_reload("Opacity saved");
+            ctx_op.save_and_reload_debounced("Opacity saved");
         },
     ));
     g1.append(&row_sep());
@@ -872,7 +961,9 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
         hs.gaps_in as f64,
         "px",
         move |v| {
-            hypr::apply_gaps_in(v.round() as i32);
+            let iv = v.round() as i32;
+            ctx_g1.schedule_hypr_live("gaps_in", move || hypr::apply_gaps_in_live(iv));
+            ctx_g1.schedule_hypr_persist("gaps_in", move || hypr::persist_gaps_in(iv));
             ctx_g1.set_status("Inner gaps applied");
         },
     ));
@@ -888,7 +979,9 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
         hs.gaps_out as f64,
         "px",
         move |v| {
-            hypr::apply_gaps_out(v.round() as i32);
+            let iv = v.round() as i32;
+            ctx_g2.schedule_hypr_live("gaps_out", move || hypr::apply_gaps_out_live(iv));
+            ctx_g2.schedule_hypr_persist("gaps_out", move || hypr::persist_gaps_out(iv));
             ctx_g2.set_status("Outer gaps applied");
         },
     ));
@@ -904,7 +997,9 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
         hs.rounding as f64,
         "px",
         move |v| {
-            hypr::apply_rounding(v.round() as i32);
+            let iv = v.round() as i32;
+            ctx_rd.schedule_hypr_live("rounding", move || hypr::apply_rounding_live(iv));
+            ctx_rd.schedule_hypr_persist("rounding", move || hypr::persist_rounding(iv));
             ctx_rd.set_status("Rounding applied");
         },
     ));
@@ -1177,9 +1272,14 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
                     c.theme.glass_specular,
                 )
             };
-            hypr::apply_liquid_glass_compositor(gp, refr, spec, thick);
+            ctx_thick.schedule_hypr_live("liquid_glass", move || {
+                hypr::apply_liquid_glass_compositor_live(gp, refr, spec, thick);
+            });
+            ctx_thick.schedule_hypr_persist("liquid_glass", move || {
+                hypr::persist_liquid_glass_compositor(gp, refr, spec, thick);
+            });
             prev_thick.queue_draw();
-            ctx_thick.save_and_reload("Liquid Glass thickness updated");
+            ctx_thick.save_and_reload_debounced("Liquid Glass thickness updated");
         },
     ));
 
@@ -1206,9 +1306,14 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
                     c.theme.glass_thickness,
                 )
             };
-            hypr::apply_liquid_glass_compositor(gp, refr, spec, thick);
+            ctx_refr.schedule_hypr_live("liquid_glass", move || {
+                hypr::apply_liquid_glass_compositor_live(gp, refr, spec, thick);
+            });
+            ctx_refr.schedule_hypr_persist("liquid_glass", move || {
+                hypr::persist_liquid_glass_compositor(gp, refr, spec, thick);
+            });
             prev_refr.queue_draw();
-            ctx_refr.save_and_reload("Optical refraction updated");
+            ctx_refr.save_and_reload_debounced("Optical refraction updated");
         },
     ));
 
@@ -1235,9 +1340,14 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
                     c.theme.glass_thickness,
                 )
             };
-            hypr::apply_liquid_glass_compositor(gp, refr, spec, thick);
+            ctx_spec.schedule_hypr_live("liquid_glass", move || {
+                hypr::apply_liquid_glass_compositor_live(gp, refr, spec, thick);
+            });
+            ctx_spec.schedule_hypr_persist("liquid_glass", move || {
+                hypr::persist_liquid_glass_compositor(gp, refr, spec, thick);
+            });
             prev_spec.queue_draw();
-            ctx_spec.save_and_reload("Fresnel reflection updated");
+            ctx_spec.save_and_reload_debounced("Fresnel reflection updated");
         },
     ));
 
@@ -1254,7 +1364,7 @@ fn build_appearance_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -
         "%",
         move |v| {
             ctx_sop.cfg.borrow_mut().theme.system_opacity = (v / 100.0).clamp(0.60, 0.98);
-            ctx_sop.save_and_reload("Window base opacity updated");
+            ctx_sop.save_and_reload_debounced("Window base opacity updated");
         },
     ));
 
@@ -1447,7 +1557,7 @@ fn build_notch_page(ctx: &AppCtx) -> GtkBox {
         "%",
         move |v| {
             ctx_cs.cfg.borrow_mut().notch.clock_size_scale = v / 100.0;
-            ctx_cs.save_and_reload("Clock scale saved");
+            ctx_cs.save_and_reload_debounced("Clock scale saved");
         },
     ));
     page.append(&g1);
@@ -1480,7 +1590,7 @@ fn build_notch_page(ctx: &AppCtx) -> GtkBox {
         "%",
         move |v| {
             ctx_vs.cfg.borrow_mut().notch.visualizer_sensitivity = v / 100.0;
-            ctx_vs.save_and_reload("Sensitivity saved");
+            ctx_vs.save_and_reload_debounced("Sensitivity saved");
         },
     ));
     g2.append(&row_sep());
@@ -1497,7 +1607,7 @@ fn build_notch_page(ctx: &AppCtx) -> GtkBox {
         "s",
         move |v| {
             ctx_dt.cfg.borrow_mut().notch.notification_dot_timeout_secs = v.round() as u64;
-            ctx_dt.save_and_reload("Timeout saved");
+            ctx_dt.save_and_reload_debounced("Timeout saved");
         },
     ));
     g2.append(&row_sep());
@@ -1629,7 +1739,7 @@ fn build_lock_page(ctx: &AppCtx) -> GtkBox {
         "px",
         move |v| {
             ctx_lthick.cfg.borrow_mut().lock_screen.glass_thickness = v.clamp(6.0, 32.0);
-            ctx_lthick.save_and_reload("Glass thickness saved");
+            ctx_lthick.save_and_reload_debounced("Glass thickness saved");
         },
     ));
     liquid_group.append(&row_sep());
@@ -1645,7 +1755,7 @@ fn build_lock_page(ctx: &AppCtx) -> GtkBox {
         "%",
         move |v| {
             ctx_refr.cfg.borrow_mut().lock_screen.glass_refraction = v / 100.0;
-            ctx_refr.save_and_reload("Glass refraction saved");
+            ctx_refr.save_and_reload_debounced("Glass refraction saved");
         },
     ));
     liquid_group.append(&row_sep());
@@ -1661,7 +1771,7 @@ fn build_lock_page(ctx: &AppCtx) -> GtkBox {
         "%",
         move |v| {
             ctx_rim.cfg.borrow_mut().lock_screen.glass_rim_opacity = v / 100.0;
-            ctx_rim.save_and_reload("Glass rim saved");
+            ctx_rim.save_and_reload_debounced("Glass rim saved");
         },
     ));
     g_style.append(&liquid_group);
@@ -1679,7 +1789,7 @@ fn build_lock_page(ctx: &AppCtx) -> GtkBox {
         "%",
         move |v| {
             ctx_po.cfg.borrow_mut().lock_screen.plain_card_opacity = v / 100.0;
-            ctx_po.save_and_reload("Plain card opacity saved");
+            ctx_po.save_and_reload_debounced("Plain card opacity saved");
         },
     ));
     g_style.append(&plain_group);
@@ -1728,7 +1838,7 @@ fn build_lock_page(ctx: &AppCtx) -> GtkBox {
         "pt",
         move |v| {
             ctx_sz.cfg.borrow_mut().lock_screen.clock_size = v;
-            ctx_sz.save_and_reload("Lock clock size saved");
+            ctx_sz.save_and_reload_debounced("Lock clock size saved");
         },
     ));
     g1.append(&row_sep());
@@ -1787,7 +1897,7 @@ fn build_lock_page(ctx: &AppCtx) -> GtkBox {
         "%",
         move |v| {
             ctx_sc.cfg.borrow_mut().lock_screen.scrim_opacity = v / 100.0;
-            ctx_sc.save_and_reload("Scrim saved");
+            ctx_sc.save_and_reload_debounced("Scrim saved");
         },
     ));
     g2.append(&row_sep());
@@ -1800,7 +1910,7 @@ fn build_lock_page(ctx: &AppCtx) -> GtkBox {
     let ctx_gr = ctx.clone();
     greet_entry.connect_changed(move |e| {
         ctx_gr.cfg.borrow_mut().lock_screen.greeting = e.text().to_string();
-        ctx_gr.save_and_reload("Greeting saved");
+        ctx_gr.save_and_reload_debounced("Greeting saved");
     });
     greet_row.append(&greet_entry);
     g2.append(&greet_row);
@@ -1883,7 +1993,7 @@ fn build_lock_page(ctx: &AppCtx) -> GtkBox {
         "s",
         move |v| {
             ctx_aod_t.cfg.borrow_mut().lock_screen.aod_timeout_secs = v.round() as u64;
-            ctx_aod_t.save_and_reload("AOD delay saved");
+            ctx_aod_t.save_and_reload_debounced("AOD delay saved");
         },
     ));
     g2.append(&row_sep());
@@ -1924,7 +2034,7 @@ fn build_dock_page(ctx: &AppCtx) -> GtkBox {
         "ms",
         move |v| {
             ctx_dw.cfg.borrow_mut().edge_dwell_ms = v.round() as u32;
-            ctx_dw.save_and_reload("Edge dwell saved");
+            ctx_dw.save_and_reload_debounced("Edge dwell saved");
         },
     ));
     g1.append(&row_sep());
@@ -1941,7 +2051,7 @@ fn build_dock_page(ctx: &AppCtx) -> GtkBox {
         "px",
         move |v| {
             ctx_di.cfg.borrow_mut().dock.icon_size = v;
-            ctx_di.save_and_reload("Dock icon size saved");
+            ctx_di.save_and_reload_debounced("Dock icon size saved");
         },
     ));
     g1.append(&row_sep());
@@ -1958,7 +2068,7 @@ fn build_dock_page(ctx: &AppCtx) -> GtkBox {
         "%",
         move |v| {
             ctx_ds.cfg.borrow_mut().dock.active_scale = v / 100.0;
-            ctx_ds.save_and_reload("Magnification saved");
+            ctx_ds.save_and_reload_debounced("Magnification saved");
         },
     ));
     g1.append(&row_sep());
@@ -2018,7 +2128,7 @@ fn build_dock_page(ctx: &AppCtx) -> GtkBox {
         " cols",
         move |v| {
             ctx_cols.cfg.borrow_mut().app_finder.columns = v.round() as u32;
-            ctx_cols.save_and_reload("Launcher columns saved");
+            ctx_cols.save_and_reload_debounced("Launcher columns saved");
         },
     ));
     g2.append(&row_sep());
@@ -3245,7 +3355,8 @@ fn build_input_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -> Gtk
         hs.sensitivity,
         "",
         move |v| {
-            hypr::apply_mouse_sensitivity(v);
+            ctx_ms.schedule_hypr_live("sensitivity", move || hypr::apply_mouse_sensitivity_live(v));
+            ctx_ms.schedule_hypr_persist("sensitivity", move || hypr::persist_mouse_sensitivity(v));
             ctx_ms.set_status(&format!("Sensitivity {v:+.2}"));
         },
     ));
@@ -3437,7 +3548,7 @@ fn build_input_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -> Gtk
         "px",
         move |v| {
             ctx_ox.cfg.borrow_mut().input.touch_offset_x = v;
-            ctx_ox.save_and_reload("Touch X offset saved");
+            ctx_ox.save_and_reload_debounced("Touch X offset saved");
         },
     ));
     g3.append(&row_sep());
@@ -3454,7 +3565,7 @@ fn build_input_page(ctx: &AppCtx, hypr_st: &Rc<RefCell<hypr::HyprState>>) -> Gtk
         "px",
         move |v| {
             ctx_oy.cfg.borrow_mut().input.touch_offset_y = v;
-            ctx_oy.save_and_reload("Touch Y offset saved");
+            ctx_oy.save_and_reload_debounced("Touch Y offset saved");
         },
     ));
     g3.append(&row_sep());

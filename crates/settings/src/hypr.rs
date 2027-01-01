@@ -6,6 +6,32 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static HYPR_LUA_LOCK: Mutex<()> = Mutex::new(());
+
+fn atomic_write_file(path: &Path, content: &str) -> std::io::Result<()> {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let fname = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("hyprland.lua");
+    let tmp = path.with_file_name(format!(".{fname}.{}.{seq}.tmp", std::process::id()));
+    if let Err(e) = fs::write(&tmp, content) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug)]
 pub struct HyprState {
@@ -101,124 +127,348 @@ pub fn load_hypr_state() -> HyprState {
     if let Some(path) = hyprland_lua_path()
         && let Ok(raw) = fs::read_to_string(&path)
     {
-        if let Some(v) = extract_lua_number(&raw, "sensitivity") {
+        if let Some(v) = extract_lua_number_scoped(&raw, &["input"], "sensitivity") {
             st.sensitivity = v;
         }
-        if let Some(v) = extract_lua_bool(&raw, "natural_scroll") {
+        if let Some(v) = extract_lua_bool_scoped(&raw, &["input", "touchpad"], "natural_scroll") {
             st.natural_scroll = v;
         }
-        if let Some(v) = extract_lua_bool(&raw, "tap_to_click") {
+        if let Some(v) = extract_lua_bool_scoped(&raw, &["input", "touchpad"], "tap_to_click") {
             st.tap_to_click = v;
         }
-        if let Some(v) = extract_lua_number(&raw, "follow_mouse") {
+        if let Some(v) = extract_lua_number_scoped(&raw, &["input"], "follow_mouse") {
             st.follow_mouse = v as i32;
         }
-        if let Some(v) = extract_lua_string(&raw, "kb_layout") {
+        if let Some(v) = extract_lua_string_scoped(&raw, &["input"], "kb_layout") {
             st.kb_layout = v;
         }
-        if let Some(v) = extract_lua_string(&raw, "kb_options") {
+        if let Some(v) = extract_lua_string_scoped(&raw, &["input"], "kb_options") {
             st.kb_options = v;
         }
-        if let Some(v) = extract_lua_number(&raw, "gaps_in") {
+        if let Some(v) = extract_lua_number_scoped(&raw, &["general"], "gaps_in") {
             st.gaps_in = v as i32;
         }
-        if let Some(v) = extract_lua_number(&raw, "gaps_out") {
+        if let Some(v) = extract_lua_number_scoped(&raw, &["general"], "gaps_out") {
             st.gaps_out = v as i32;
         }
-        if let Some(after_deco) = raw.find("decoration = {")
-            && let Some(v) = extract_lua_number(&raw[after_deco..], "rounding")
-        {
+        if let Some(v) = extract_lua_number_scoped(&raw, &["decoration"], "rounding") {
             st.rounding = v as i32;
-        } else if let Some(v) = extract_lua_number(&raw, "rounding") {
-            st.rounding = v as i32;
+        }
+        if let Some(v) = extract_lua_bool_scoped(&raw, &["decoration", "blur"], "enabled") {
+            st.blur_enabled = v;
+        }
+        if let Some(v) = extract_lua_bool_scoped(&raw, &["decoration", "shadow"], "enabled") {
+            st.shadow_enabled = v;
+        }
+        if let Some(v) = extract_lua_bool_scoped(&raw, &["animations"], "enabled") {
+            st.animations_enabled = v;
         }
     }
 
     st
 }
 
-fn extract_lua_number(src: &str, key: &str) -> Option<f64> {
-    for line in src.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("--") {
+/// Returns the non-comment portion of a Lua line, ignoring `--` inside quoted strings.
+fn strip_lua_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    let mut escape = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if escape {
+                escape = false;
+            } else if b == b'\\' {
+                escape = true;
+            } else if b == q {
+                quote = None;
+            }
+            i += 1;
             continue;
         }
-        if let Some(rest) = trimmed.strip_prefix(key) {
-            let rest = rest.trim_start();
-            if let Some(val_part) = rest.strip_prefix('=') {
-                let raw_val = val_part.trim().split(',').next().unwrap_or("").trim();
-                let raw_val = raw_val.split("--").next().unwrap_or("").trim();
-                if let Ok(n) = raw_val.parse::<f64>() {
-                    return Some(n);
-                }
+        if b == b'"' || b == b'\'' {
+            quote = Some(b);
+            i += 1;
+            continue;
+        }
+        if b == b'-' && i + 1 < bytes.len() && bytes[i + 1] == b'-' {
+            return &line[..i];
+        }
+        i += 1;
+    }
+    line
+}
+
+fn is_lua_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// Extracts the named section label immediately preceding an opening `{`.
+fn table_name_before_brace(prefix: &str) -> Option<String> {
+    let t = prefix.trim_end();
+    if let Some(lhs) = t.strip_suffix('=') {
+        let lhs = lhs.trim_end();
+        let end = lhs.len();
+        let start = lhs
+            .bytes()
+            .rposition(|b| !is_lua_ident_byte(b))
+            .map(|p| p + 1)
+            .unwrap_or(0);
+        let ident = &lhs[start..end];
+        if !ident.is_empty() {
+            return Some(ident.to_string());
+        }
+        return None;
+    }
+    if let Some(call) = t.strip_suffix('(') {
+        let call = call.trim_end();
+        for special in ["hl.monitor", "hl.device"] {
+            if let Some(before) = call.strip_suffix(special)
+                && (before.is_empty()
+                    || !is_lua_ident_byte(before.as_bytes()[before.len() - 1])
+                        && before.as_bytes()[before.len() - 1] != b'.')
+            {
+                return Some(special.to_string());
             }
         }
     }
     None
 }
 
-fn extract_lua_bool(src: &str, key: &str) -> Option<bool> {
-    for line in src.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("--") {
+/// Advances the brace section stack across one comment-stripped Lua line.
+fn advance_lua_stack(code: &str, stack: &mut Vec<Option<String>>) -> bool {
+    let bytes = code.as_bytes();
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    let mut escape = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if escape {
+                escape = false;
+            } else if b == b'\\' {
+                escape = true;
+            } else if b == q {
+                quote = None;
+            }
+            i += 1;
             continue;
         }
-        if let Some(rest) = trimmed.strip_prefix(key) {
-            let rest = rest.trim_start();
-            if let Some(val_part) = rest.strip_prefix('=') {
-                let raw_val = val_part.split([',', '-']).next().unwrap_or("").trim();
-                if raw_val == "true" {
-                    return Some(true);
-                }
-                if raw_val == "false" {
-                    return Some(false);
-                }
+        match b {
+            b'"' | b'\'' => quote = Some(b),
+            b'{' => {
+                let name = table_name_before_brace(&code[..i]);
+                stack.push(name);
             }
+            b'}' if stack.pop().is_none() => {
+                return false;
+            }
+            b'}' => {}
+            _ => {}
+        }
+        i += 1;
+    }
+    true
+}
+
+fn lua_braces_balanced(src: &str) -> bool {
+    let mut stack: Vec<Option<String>> = Vec::new();
+    for line in src.lines() {
+        let code = strip_lua_comment(line);
+        if !advance_lua_stack(code, &mut stack) {
+            return false;
+        }
+    }
+    stack.is_empty()
+}
+
+fn section_matches(stack: &[Option<String>], target: &[&str]) -> bool {
+    let mut ti = 0;
+    for name in stack.iter().flatten() {
+        if ti >= target.len() || target[ti] != name.as_str() {
+            return false;
+        }
+        ti += 1;
+    }
+    ti == target.len()
+}
+
+/// Parses `<indent><key><ws>=<ws><rhs>` where `<rhs>` does not open a Lua table `{`.
+/// Returns `(indent, rhs_trimmed)` on match.
+fn match_scalar_lua_assignment<'a>(code: &'a str, key: &str) -> Option<(&'a str, &'a str)> {
+    let trimmed = code.trim_start();
+    let indent = &code[..code.len() - trimmed.len()];
+    let rest = trimmed.strip_prefix(key)?;
+    let rest = rest.trim_start();
+    let val_part = rest.strip_prefix('=')?;
+    // Ignore `==` comparisons
+    if val_part.starts_with('=') {
+        return None;
+    }
+    let rhs = val_part.trim();
+    if rhs.starts_with('{') {
+        return None;
+    }
+    Some((indent, rhs))
+}
+
+/// Extracts the raw value string (without trailing comma/comment) for the first matching
+/// non-comment `<key> = <val>` assignment inside the exact named Lua section path.
+pub fn extract_lua_value_scoped(src: &str, section: &[&str], key: &str) -> Option<String> {
+    let mut stack: Vec<Option<String>> = Vec::new();
+    for line in src.lines() {
+        let code = strip_lua_comment(line);
+        if section_matches(&stack, section)
+            && let Some((_, rhs)) = match_scalar_lua_assignment(code, key)
+        {
+            let val = rhs.trim_end_matches(',').trim();
+            if !val.is_empty() {
+                return Some(val.to_string());
+            }
+        }
+        if !advance_lua_stack(code, &mut stack) {
+            return None;
         }
     }
     None
 }
 
-fn extract_lua_string(src: &str, key: &str) -> Option<String> {
-    for line in src.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("--") {
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix(key) {
-            let rest = rest.trim_start();
-            if let Some(val_part) = rest.strip_prefix('=') {
-                let v = val_part.trim();
-                if let Some(start) = v.find('"') {
-                    let after = &v[start + 1..];
-                    if let Some(end) = after.find('"') {
-                        return Some(after[..end].to_string());
-                    }
-                }
-            }
-        }
-    }
-    None
+fn extract_lua_number_scoped(src: &str, section: &[&str], key: &str) -> Option<f64> {
+    extract_lua_value_scoped(src, section, key)?
+        .trim()
+        .parse::<f64>()
+        .ok()
 }
 
-pub fn update_hyprland_lua_key(key: &str, formatted_value: &str) {
+fn extract_lua_bool_scoped(src: &str, section: &[&str], key: &str) -> Option<bool> {
+    match extract_lua_value_scoped(src, section, key)?.as_str() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+fn extract_lua_string_scoped(src: &str, section: &[&str], key: &str) -> Option<String> {
+    let val = extract_lua_value_scoped(src, section, key)?;
+    let s = val.trim();
+    let inner = s
+        .strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .or_else(|| s.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))?;
+    Some(inner.replace("\\\"", "\"").replace("\\\\", "\\"))
+}
+
+fn escape_lua_string(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// Applies multiple `(section_path, key, formatted_lua_value)` replacements in a single pass.
+/// Each entry updates at most once, preserves indentation and inline comments, and refuses to
+/// return modified output if Lua brace balance would be broken.
+pub fn patch_hyprland_lua_scoped(
+    raw: &str,
+    updates: &[(&[&str], &str, String)],
+) -> (String, usize) {
+    if updates.is_empty() || !lua_braces_balanced(raw) {
+        return (raw.to_string(), 0);
+    }
+
+    let mut applied = vec![false; updates.len()];
+    let mut stack: Vec<Option<String>> = Vec::new();
+    let mut out_lines: Vec<String> = Vec::with_capacity(raw.lines().count() + 1);
+    let mut changed = 0usize;
+
+    for line in raw.lines() {
+        let code = strip_lua_comment(line);
+        let comment = &line[code.len()..];
+        let mut replacement: Option<String> = None;
+
+        for (idx, (section, key, formatted_value)) in updates.iter().enumerate() {
+            if applied[idx] || !section_matches(&stack, section) {
+                continue;
+            }
+            if let Some((indent, _)) = match_scalar_lua_assignment(code, key) {
+                let new_line = if comment.is_empty() {
+                    format!("{indent}{key} = {formatted_value},")
+                } else {
+                    format!("{indent}{key} = {formatted_value}, {comment}")
+                };
+                if new_line != line {
+                    changed += 1;
+                }
+                applied[idx] = true;
+                replacement = Some(new_line);
+                break;
+            }
+        }
+
+        if let Some(new_line) = replacement {
+            out_lines.push(new_line);
+        } else {
+            out_lines.push(line.to_string());
+        }
+
+        if !advance_lua_stack(code, &mut stack) {
+            return (raw.to_string(), 0);
+        }
+    }
+
+    if changed == 0 {
+        return (raw.to_string(), 0);
+    }
+
+    let mut body = out_lines.join("\n");
+    if raw.ends_with('\n') {
+        body.push('\n');
+    }
+
+    if !lua_braces_balanced(&body) {
+        return (raw.to_string(), 0);
+    }
+
+    (body, changed)
+}
+
+/// Reads `~/.config/hypr/hyprland.lua` once, applies all scoped updates in memory,
+/// and atomically writes the file once if anything changed.
+pub fn update_hyprland_lua_batch(updates: &[(&[&str], &str, String)]) {
+    if updates.is_empty() {
+        return;
+    }
     let Some(path) = hyprland_lua_path() else {
         return;
     };
+    let _guard = HYPR_LUA_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Ok(raw) = fs::read_to_string(&path) else {
         return;
     };
+    let (patched, changed) = patch_hyprland_lua_scoped(&raw, updates);
+    if changed > 0 {
+        let _ = atomic_write_file(&path, &patched);
+    }
+}
+
+pub fn update_hyprland_local_var(var_name: &str, value: &str) {
+    let Some(path) = hyprland_lua_path() else {
+        return;
+    };
+    let _guard = HYPR_LUA_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return;
+    };
+    let prefix = format!("local {var_name}");
+    let escaped = escape_lua_string(value);
     let mut replaced = false;
     let mut out_lines = Vec::new();
     for line in raw.lines() {
         if !replaced {
             let trimmed = line.trim_start();
-            if !trimmed.starts_with("--")
-                && let Some(rest) = trimmed.strip_prefix(key)
+            if let Some(rest) = trimmed.strip_prefix(&prefix)
                 && rest.trim_start().starts_with('=')
             {
                 let indent = &line[..line.len() - trimmed.len()];
-                out_lines.push(format!("{indent}{key} = {formatted_value},"));
+                out_lines.push(format!("{indent}local {var_name} = \"{escaped}\""));
                 replaced = true;
                 continue;
             }
@@ -228,32 +478,7 @@ pub fn update_hyprland_lua_key(key: &str, formatted_value: &str) {
     if replaced {
         let mut body = out_lines.join("\n");
         body.push('\n');
-        let _ = fs::write(&path, body);
-    }
-}
-
-pub fn update_hyprland_local_var(var_name: &str, value: &str) {
-    let Some(path) = hyprland_lua_path() else {
-        return;
-    };
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return;
-    };
-    let prefix = format!("local {var_name}");
-    let mut replaced = false;
-    let mut out_lines = Vec::new();
-    for line in raw.lines() {
-        if !replaced && line.trim_start().starts_with(&prefix) && line.contains('=') {
-            out_lines.push(format!("local {var_name} = \"{value}\""));
-            replaced = true;
-            continue;
-        }
-        out_lines.push(line.to_string());
-    }
-    if replaced {
-        let mut body = out_lines.join("\n");
-        body.push('\n');
-        let _ = fs::write(&path, body);
+        let _ = atomic_write_file(&path, &body);
     }
 }
 
@@ -295,106 +520,152 @@ pub fn hyprctl_keyword(key: &str, value: &str) {
 }
 
 pub fn apply_monitor(output: &str, mode: &str, scale: f64) {
-    let spec = format!("{output},{mode},0x0,{scale:.2}");
+    let escaped_mode = escape_lua_string(mode);
+    let clamped_scale = scale.clamp(0.5, 4.0);
+    update_hyprland_lua_batch(&[
+        (&["hl.monitor"], "mode", format!("\"{escaped_mode}\"")),
+        (&["hl.monitor"], "scale", format!("{clamped_scale:.2}")),
+    ]);
+    let spec = format!("{output},{mode},0x0,{clamped_scale:.2}");
     hyprctl_keyword("monitor", &spec);
-    update_hyprland_lua_key("mode", &format!("\"{mode}\""));
-    update_hyprland_lua_key("scale", &format!("{scale:.2}"));
 }
 
-pub fn apply_mouse_sensitivity(val: f64) {
-    hyprctl_keyword("input:sensitivity", &format!("{val:.2}"));
-    update_hyprland_lua_key("sensitivity", &format!("{val:.2}"));
+pub fn apply_mouse_sensitivity_live(val: f64) {
+    let clamped = val.clamp(-1.0, 1.0);
+    hyprctl_keyword("input:sensitivity", &format!("{clamped:.2}"));
+}
+
+pub fn persist_mouse_sensitivity(val: f64) {
+    let clamped = val.clamp(-1.0, 1.0);
+    update_hyprland_lua_batch(&[(&["input"], "sensitivity", format!("{clamped:.2}"))]);
 }
 
 pub fn apply_natural_scroll(enabled: bool) {
-    hyprctl_keyword(
-        "input:touchpad:natural_scroll",
-        if enabled { "true" } else { "false" },
-    );
-    update_hyprland_lua_key("natural_scroll", if enabled { "true" } else { "false" });
+    let b = if enabled { "true" } else { "false" };
+    hyprctl_keyword("input:touchpad:natural_scroll", b);
+    update_hyprland_lua_batch(&[(&["input", "touchpad"], "natural_scroll", b.to_string())]);
 }
 
 pub fn apply_tap_to_click(enabled: bool) {
-    hyprctl_keyword(
-        "input:touchpad:tap-to-click",
-        if enabled { "true" } else { "false" },
-    );
-    update_hyprland_lua_key("tap_to_click", if enabled { "true" } else { "false" });
+    let b = if enabled { "true" } else { "false" };
+    hyprctl_keyword("input:touchpad:tap-to-click", b);
+    update_hyprland_lua_batch(&[(&["input", "touchpad"], "tap_to_click", b.to_string())]);
 }
 
 pub fn apply_follow_mouse(mode: i32) {
-    hyprctl_keyword("input:follow_mouse", &mode.to_string());
-    update_hyprland_lua_key("follow_mouse", &mode.to_string());
+    let clamped = mode.clamp(0, 3);
+    hyprctl_keyword("input:follow_mouse", &clamped.to_string());
+    update_hyprland_lua_batch(&[(&["input"], "follow_mouse", clamped.to_string())]);
 }
 
 pub fn apply_kb_layout(layout: &str) {
+    let escaped = escape_lua_string(layout);
     hyprctl_keyword("input:kb_layout", layout);
-    update_hyprland_lua_key("kb_layout", &format!("\"{layout}\""));
+    update_hyprland_lua_batch(&[(&["input"], "kb_layout", format!("\"{escaped}\""))]);
 }
 
 pub fn apply_kb_options(opts: &str) {
+    let escaped = escape_lua_string(opts);
     hyprctl_keyword("input:kb_options", opts);
-    update_hyprland_lua_key("kb_options", &format!("\"{opts}\""));
+    update_hyprland_lua_batch(&[(&["input"], "kb_options", format!("\"{escaped}\""))]);
 }
 
 pub fn apply_kb_repeat(rate: i32, delay: i32) {
+    let rate = rate.clamp(1, 200);
+    let delay = delay.clamp(50, 2000);
     hyprctl_keyword("input:repeat_rate", &rate.to_string());
     hyprctl_keyword("input:repeat_delay", &delay.to_string());
 }
 
-pub fn apply_gaps_in(v: i32) {
-    hyprctl_keyword("general:gaps_in", &v.to_string());
-    update_hyprland_lua_key("gaps_in", &v.to_string());
+pub fn apply_gaps_in_live(v: i32) {
+    let clamped = v.clamp(0, 64);
+    hyprctl_keyword("general:gaps_in", &clamped.to_string());
 }
 
-pub fn apply_gaps_out(v: i32) {
-    hyprctl_keyword("general:gaps_out", &v.to_string());
-    update_hyprland_lua_key("gaps_out", &v.to_string());
+pub fn persist_gaps_in(v: i32) {
+    let clamped = v.clamp(0, 64);
+    update_hyprland_lua_batch(&[(&["general"], "gaps_in", clamped.to_string())]);
 }
 
-pub fn apply_rounding(v: i32) {
-    hyprctl_keyword("decoration:rounding", &v.to_string());
-    update_hyprland_lua_key("rounding", &v.to_string());
+pub fn apply_gaps_out_live(v: i32) {
+    let clamped = v.clamp(0, 64);
+    hyprctl_keyword("general:gaps_out", &clamped.to_string());
+}
+
+pub fn persist_gaps_out(v: i32) {
+    let clamped = v.clamp(0, 64);
+    update_hyprland_lua_batch(&[(&["general"], "gaps_out", clamped.to_string())]);
+}
+
+pub fn apply_rounding_live(v: i32) {
+    let clamped = v.clamp(0, 100);
+    hyprctl_keyword("decoration:rounding", &clamped.to_string());
+}
+
+pub fn persist_rounding(v: i32) {
+    let clamped = v.clamp(0, 100);
+    update_hyprland_lua_batch(&[(&["decoration"], "rounding", clamped.to_string())]);
 }
 
 pub fn apply_blur(enabled: bool) {
-    hyprctl_keyword(
-        "decoration:blur:enabled",
-        if enabled { "true" } else { "false" },
-    );
+    let b = if enabled { "true" } else { "false" };
+    hyprctl_keyword("decoration:blur:enabled", b);
+    update_hyprland_lua_batch(&[(&["decoration", "blur"], "enabled", b.to_string())]);
 }
 
 pub fn apply_shadows(enabled: bool) {
-    hyprctl_keyword(
-        "decoration:shadow:enabled",
-        if enabled { "true" } else { "false" },
-    );
+    let b = if enabled { "true" } else { "false" };
+    hyprctl_keyword("decoration:shadow:enabled", b);
+    update_hyprland_lua_batch(&[(&["decoration", "shadow"], "enabled", b.to_string())]);
 }
 
 pub fn apply_hypr_animations(enabled: bool) {
-    hyprctl_keyword("animations:enabled", if enabled { "true" } else { "false" });
+    let b = if enabled { "true" } else { "false" };
+    hyprctl_keyword("animations:enabled", b);
+    update_hyprland_lua_batch(&[(&["animations"], "enabled", b.to_string())]);
 }
 
-/// Applies Hyprland 0.57.2 GPU border-only optical refraction (`BLUR_ACRYLIC`) live
-/// and persists key lens parameters in `~/.config/hypr/hyprland.lua`.
-pub fn apply_liquid_glass_compositor(
+fn liquid_glass_params(
     preset: rivet_core::config::GlassMaterialPreset,
     refraction_scale: f64,
     specular_scale: f64,
     thickness_px: f64,
-) {
+) -> (f64, f64, f64, i32, i32, f64, &'static str) {
     use rivet_core::config::GlassMaterialPreset;
     let refr_mul = refraction_scale.clamp(0.0, 1.6);
     let _spec_mul = specular_scale.clamp(0.2, 1.6);
-    let (base_refr, base_clarity, blur_size, blur_passes, aberration, tint) = match preset {
+    let (base_refr, base_clarity, blur_size, blur_passes, aberration, tint): (
+        f64,
+        f64,
+        i32,
+        i32,
+        f64,
+        &'static str,
+    ) = match preset {
         GlassMaterialPreset::Clear => (38.0, 0.99, 2, 1, 0.036, "rgba(ffffff00)"),
         GlassMaterialPreset::Balanced => (32.0, 0.84, 2, 1, 0.028, "rgba(ffffff04)"),
         GlassMaterialPreset::Frosted => (22.0, 0.45, 4, 2, 0.014, "rgba(ffffff08)"),
     };
     let refraction = (base_refr * refr_mul).clamp(0.0, 48.0);
     // Curved refraction border width depends directly on shell glass thickness.
-    let bulb = thickness_px.clamp(6.0, 44.0);
-    let clarity = base_clarity;
+    let bulb = thickness_px.clamp(4.0, 256.0).clamp(6.0, 44.0);
+    let clarity = base_clarity.clamp(0.0, 1.0);
+    let size = blur_size.clamp(0, 100);
+    let passes = blur_passes.clamp(0, 10);
+    let aberration = aberration.clamp(0.0, 0.25);
+    (refraction, bulb, clarity, size, passes, aberration, tint)
+}
+
+/// Applies Hyprland 0.57.2 GPU border-only optical refraction (`BLUR_ACRYLIC`) live without
+/// touching `hyprland.lua` on disk (safe to call while dragging sliders).
+pub fn apply_liquid_glass_compositor_live(
+    preset: rivet_core::config::GlassMaterialPreset,
+    refraction_scale: f64,
+    specular_scale: f64,
+    thickness_px: f64,
+) {
+    let (refraction, bulb, clarity, blur_size, blur_passes, aberration, tint) =
+        liquid_glass_params(preset, refraction_scale, specular_scale, thickness_px);
 
     // Hyprland 0.57.2 Lua mode accepts `hyprctl eval 'hl.config(...)'` for live updates.
     // Keep `new_optimizations = false` so popups refract parent window content cleanly,
@@ -405,14 +676,65 @@ pub fn apply_liquid_glass_compositor(
     let _ = Command::new("/usr/bin/hyprctl")
         .args(["eval", &lua_expr])
         .spawn();
+}
 
-    update_hyprland_lua_key("size", &blur_size.to_string());
-    update_hyprland_lua_key("passes", &blur_passes.to_string());
-    update_hyprland_lua_key("popups_ignorealpha", "0.10");
-    update_hyprland_lua_key("refraction", &format!("{refraction:.1}"));
-    update_hyprland_lua_key("bulb", &format!("{bulb:.1}"));
-    update_hyprland_lua_key("clarity", &format!("{clarity:.2}"));
-    update_hyprland_lua_key("aberration", &format!("{aberration:.3}"));
+/// Persists all Liquid Glass blur & acrylic parameters into `~/.config/hypr/hyprland.lua`
+/// in a single section-scoped atomic write.
+pub fn persist_liquid_glass_compositor(
+    preset: rivet_core::config::GlassMaterialPreset,
+    refraction_scale: f64,
+    specular_scale: f64,
+    thickness_px: f64,
+) {
+    let (refraction, bulb, clarity, blur_size, blur_passes, aberration, tint) =
+        liquid_glass_params(preset, refraction_scale, specular_scale, thickness_px);
+
+    update_hyprland_lua_batch(&[
+        (&["decoration", "blur"], "size", blur_size.to_string()),
+        (&["decoration", "blur"], "passes", blur_passes.to_string()),
+        (
+            &["decoration", "blur"],
+            "popups_ignorealpha",
+            "0.10".to_string(),
+        ),
+        (
+            &["decoration", "blur", "acrylic"],
+            "refraction",
+            format!("{refraction:.1}"),
+        ),
+        (
+            &["decoration", "blur", "acrylic"],
+            "bulb",
+            format!("{bulb:.1}"),
+        ),
+        (
+            &["decoration", "blur", "acrylic"],
+            "clarity",
+            format!("{clarity:.2}"),
+        ),
+        (
+            &["decoration", "blur", "acrylic"],
+            "aberration",
+            format!("{aberration:.3}"),
+        ),
+        (
+            &["decoration", "blur", "acrylic"],
+            "tint",
+            format!("\"{tint}\""),
+        ),
+    ]);
+}
+
+/// Applies Hyprland 0.57.2 GPU border-only optical refraction (`BLUR_ACRYLIC`) live
+/// and persists key lens parameters in `~/.config/hypr/hyprland.lua` in one atomic write.
+pub fn apply_liquid_glass_compositor(
+    preset: rivet_core::config::GlassMaterialPreset,
+    refraction_scale: f64,
+    specular_scale: f64,
+    thickness_px: f64,
+) {
+    apply_liquid_glass_compositor_live(preset, refraction_scale, specular_scale, thickness_px);
+    persist_liquid_glass_compositor(preset, refraction_scale, specular_scale, thickness_px);
 }
 
 pub fn apply_touch_transform(transform: u8) {
@@ -1234,6 +1556,68 @@ pub fn read_system_info() -> SystemInfo {
     }
 }
 
+fn parens_balanced_on_line(code: &str) -> bool {
+    let mut depth = 0i32;
+    let mut quote: Option<u8> = None;
+    let mut escape = false;
+    for b in code.bytes() {
+        if let Some(q) = quote {
+            if escape {
+                escape = false;
+            } else if b == b'\\' {
+                escape = true;
+            } else if b == q {
+                quote = None;
+            }
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => quote = Some(b),
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
+fn sync_hyprland_lua_keybinds_content(raw: &str, managed_combos: &[String]) -> (String, bool) {
+    let marker = "rivet-keybinds.lua";
+    let mut changed = false;
+    let mut out_lines = Vec::new();
+    for line in raw.lines() {
+        let trimmed = strip_lua_comment(line).trim();
+        let is_single_line_bind = trimmed.starts_with("hl.bind(")
+            && trimmed.ends_with(')')
+            && !trimmed.contains("function")
+            && parens_balanced_on_line(trimmed);
+        let is_dup =
+            is_single_line_bind && managed_combos.iter().any(|c| trimmed.contains(c.as_str()));
+        if is_dup {
+            out_lines.push(format!("-- [managed by rivet-keybinds.lua] {line}"));
+            changed = true;
+        } else {
+            out_lines.push(line.to_string());
+        }
+    }
+    let mut updated = out_lines.join("\n");
+    if !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    if !updated.contains(marker) {
+        updated.push_str(
+            "\n-- Rivet Managed Keybinds (auto-synced by Rivet Settings)\npcall(dofile, os.getenv(\"HOME\") .. \"/.config/hypr/rivet-keybinds.lua\")\n",
+        );
+        changed = true;
+    }
+    (updated, changed)
+}
+
 /// Persists Rivet keybinds to `~/.config/rivet/keybinds.toml`, generates both
 /// `~/.config/hypr/rivet-keybinds.lua` and `~/.config/hypr/rivet-keybinds.conf`,
 /// wires the include into `hyprland.lua` or `hyprland.conf`, and reloads Hyprland live.
@@ -1248,15 +1632,15 @@ pub fn sync_rivet_keybinds(cfg: &rivet_core::keybinds::KeybindsConfig) -> Result
 
     let lua_out = hypr_dir.join("rivet-keybinds.lua");
     let conf_out = hypr_dir.join("rivet-keybinds.conf");
-    fs::write(&lua_out, cfg.render_hyprland_lua())
+    atomic_write_file(&lua_out, &cfg.render_hyprland_lua())
         .map_err(|e| format!("Failed writing rivet-keybinds.lua: {e}"))?;
-    fs::write(&conf_out, cfg.render_hyprland_conf())
+    atomic_write_file(&conf_out, &cfg.render_hyprland_conf())
         .map_err(|e| format!("Failed writing rivet-keybinds.conf: {e}"))?;
 
     let hypr_lua = hypr_dir.join("hyprland.lua");
     let hypr_conf = hypr_dir.join("hyprland.conf");
     if hypr_lua.is_file() {
-        let marker = "rivet-keybinds.lua";
+        let _guard = HYPR_LUA_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         if let Ok(raw) = fs::read_to_string(&hypr_lua) {
             let managed_combos: Vec<String> = cfg
                 .binds
@@ -1264,31 +1648,9 @@ pub fn sync_rivet_keybinds(cfg: &rivet_core::keybinds::KeybindsConfig) -> Result
                 .filter(|b| b.enabled && !b.key.trim().is_empty())
                 .map(|b| format!("\"{}\"", b.hypr_lua_combo()))
                 .collect();
-            let mut changed = false;
-            let mut out_lines = Vec::new();
-            for line in raw.lines() {
-                let trimmed = line.trim();
-                let is_dup = trimmed.starts_with("hl.bind(")
-                    && managed_combos.iter().any(|c| trimmed.contains(c.as_str()));
-                if is_dup {
-                    out_lines.push(format!("-- [managed by rivet-keybinds.lua] {line}"));
-                    changed = true;
-                } else {
-                    out_lines.push(line.to_string());
-                }
-            }
-            let mut updated = out_lines.join("\n");
-            if !updated.ends_with('\n') {
-                updated.push('\n');
-            }
-            if !updated.contains(marker) {
-                updated.push_str(
-                    "\n-- Rivet Managed Keybinds (auto-synced by Rivet Settings)\npcall(dofile, os.getenv(\"HOME\") .. \"/.config/hypr/rivet-keybinds.lua\")\n",
-                );
-                changed = true;
-            }
+            let (updated, changed) = sync_hyprland_lua_keybinds_content(&raw, &managed_combos);
             if changed {
-                let _ = fs::write(&hypr_lua, updated);
+                let _ = atomic_write_file(&hypr_lua, &updated);
             }
         }
     } else if hypr_conf.is_file() {
@@ -1303,7 +1665,7 @@ pub fn sync_rivet_keybinds(cfg: &rivet_core::keybinds::KeybindsConfig) -> Result
             updated.push_str(
                 "\n# Rivet Managed Keybinds (auto-synced by Rivet Settings)\nsource = ~/.config/hypr/rivet-keybinds.conf\n",
             );
-            let _ = fs::write(&hypr_conf, updated);
+            let _ = atomic_write_file(&hypr_conf, &updated);
         }
     }
 
@@ -1526,9 +1888,244 @@ pub fn uninstall_package(pkg: &str) -> Result<String, String> {
 mod tests {
     use super::*;
 
+    const SAMPLE_LUA: &str = r#"hl.monitor({
+    output   = "eDP-1",
+    mode = "1920x1080@60.02",
+    position = "0x0",
+    scale = 1.00,
+})
+
+hl.config({
+    general = {
+        gaps_in  = 6,
+        gaps_out = 16,
+        col = {
+            active_border = { colors = { "rgba(ffffff10)", "rgba(ffffff06)" }, angle = 45 },
+        },
+    },
+    group = {
+        groupbar = {
+            enabled = true,
+            rounding = 10,
+            gaps_in = 6,
+            gaps_out = 6,
+        },
+    },
+    decoration = {
+        rounding = 18,
+        rounding_power = 3.0,
+        shadow = {
+            enabled = true,
+            offset = { 0, 8 },
+        },
+        blur = {
+            enabled = true,
+            variant = 8,
+            size = 2,
+            passes = 1,
+            popups_ignorealpha = 0.10,
+            acrylic = {
+                refraction = 35.5,
+                bulb = 24.0,
+                clarity = 0.99,
+                aberration = 0.036,
+                tint = "rgba(ffffff00)",
+            },
+        },
+    },
+    animations = {
+        enabled = false,
+    },
+})
+
+hl.config({
+    input = {
+        kb_layout = "us",
+        kb_options = "",
+        sensitivity = 0, -- -1.0 - 1.0, 0 means no modification.
+        touchpad = {
+            natural_scroll = true,
+            tap_to_click = true,
+        },
+    },
+})
+
+hl.device({
+    name = "epic-mouse-v1",
+    sensitivity = -0.5,
+})
+
+hl.bind("SUPER + V", function()
+    hl.dispatch(hl.dsp.window.fullscreen({ mode = 1 }))
+end)
+hl.bind("SUPER + W", hl.dsp.exec_cmd("brave-origin"))
+"#;
+
     #[test]
     fn parses_escaped_nmcli_terse_fields() {
         let fields = split_nmcli_terse(r"yes:Home\:5G:82:WPA2");
         assert_eq!(fields, vec!["yes", "Home:5G", "82", "WPA2"]);
+    }
+
+    #[test]
+    fn scoped_patch_updates_decoration_rounding_without_touching_groupbar() {
+        let (patched, changed) =
+            patch_hyprland_lua_scoped(SAMPLE_LUA, &[(&["decoration"], "rounding", "24".into())]);
+        assert_eq!(changed, 1);
+        assert_eq!(
+            extract_lua_number_scoped(&patched, &["group", "groupbar"], "rounding"),
+            Some(10.0)
+        );
+        assert_eq!(
+            extract_lua_number_scoped(&patched, &["decoration"], "rounding"),
+            Some(24.0)
+        );
+        assert_eq!(
+            extract_lua_number_scoped(&patched, &["decoration"], "rounding_power"),
+            Some(3.0)
+        );
+    }
+
+    #[test]
+    fn scoped_patch_updates_general_gaps_without_touching_groupbar() {
+        let (patched, changed) = patch_hyprland_lua_scoped(
+            SAMPLE_LUA,
+            &[
+                (&["general"], "gaps_in", "12".into()),
+                (&["general"], "gaps_out", "20".into()),
+            ],
+        );
+        assert_eq!(changed, 2);
+        assert_eq!(
+            extract_lua_number_scoped(&patched, &["general"], "gaps_in"),
+            Some(12.0)
+        );
+        assert_eq!(
+            extract_lua_number_scoped(&patched, &["general"], "gaps_out"),
+            Some(20.0)
+        );
+        assert_eq!(
+            extract_lua_number_scoped(&patched, &["group", "groupbar"], "gaps_in"),
+            Some(6.0)
+        );
+        assert_eq!(
+            extract_lua_number_scoped(&patched, &["group", "groupbar"], "gaps_out"),
+            Some(6.0)
+        );
+    }
+
+    #[test]
+    fn scoped_patch_updates_input_sensitivity_preserves_comment_and_device() {
+        let (patched, changed) =
+            patch_hyprland_lua_scoped(SAMPLE_LUA, &[(&["input"], "sensitivity", "0.35".into())]);
+        assert_eq!(changed, 1);
+        assert!(patched.contains("sensitivity = 0.35, -- -1.0 - 1.0, 0 means no modification."));
+        assert_eq!(
+            extract_lua_number_scoped(&patched, &["input"], "sensitivity"),
+            Some(0.35)
+        );
+        assert_eq!(
+            extract_lua_number_scoped(&patched, &["hl.device"], "sensitivity"),
+            Some(-0.5)
+        );
+    }
+
+    #[test]
+    fn scoped_patch_batches_liquid_glass_keys_cleanly() {
+        let (patched, changed) = patch_hyprland_lua_scoped(
+            SAMPLE_LUA,
+            &[
+                (&["decoration", "blur"], "size", "4".into()),
+                (&["decoration", "blur"], "passes", "2".into()),
+                (&["decoration", "blur"], "popups_ignorealpha", "0.10".into()),
+                (
+                    &["decoration", "blur", "acrylic"],
+                    "refraction",
+                    "22.0".into(),
+                ),
+                (&["decoration", "blur", "acrylic"], "bulb", "18.0".into()),
+                (&["decoration", "blur", "acrylic"], "clarity", "0.45".into()),
+                (
+                    &["decoration", "blur", "acrylic"],
+                    "aberration",
+                    "0.014".into(),
+                ),
+                (
+                    &["decoration", "blur", "acrylic"],
+                    "tint",
+                    "\"rgba(ffffff08)\"".into(),
+                ),
+            ],
+        );
+        assert_eq!(changed, 7);
+        assert!(lua_braces_balanced(&patched));
+        assert_eq!(
+            extract_lua_number_scoped(&patched, &["decoration", "blur"], "size"),
+            Some(4.0)
+        );
+        assert_eq!(
+            extract_lua_number_scoped(&patched, &["decoration", "blur"], "passes"),
+            Some(2.0)
+        );
+        assert_eq!(
+            extract_lua_number_scoped(&patched, &["decoration", "blur", "acrylic"], "refraction"),
+            Some(22.0)
+        );
+        assert_eq!(
+            extract_lua_string_scoped(&patched, &["decoration", "blur", "acrylic"], "tint"),
+            Some("rgba(ffffff08)".to_string())
+        );
+    }
+
+    #[test]
+    fn scoped_patch_updates_monitor_without_touching_fullscreen_mode() {
+        let (patched, changed) = patch_hyprland_lua_scoped(
+            SAMPLE_LUA,
+            &[
+                (&["hl.monitor"], "mode", "\"1600x900@60\"".into()),
+                (&["hl.monitor"], "scale", "1.25".into()),
+            ],
+        );
+        assert_eq!(changed, 2);
+        assert_eq!(
+            extract_lua_string_scoped(&patched, &["hl.monitor"], "mode"),
+            Some("1600x900@60".to_string())
+        );
+        assert_eq!(
+            extract_lua_number_scoped(&patched, &["hl.monitor"], "scale"),
+            Some(1.25)
+        );
+        assert!(patched.contains("hl.dsp.window.fullscreen({ mode = 1 })"));
+    }
+
+    #[test]
+    fn extracts_enabled_booleans_from_exact_sections() {
+        assert_eq!(
+            extract_lua_bool_scoped(SAMPLE_LUA, &["decoration", "blur"], "enabled"),
+            Some(true)
+        );
+        assert_eq!(
+            extract_lua_bool_scoped(SAMPLE_LUA, &["decoration", "shadow"], "enabled"),
+            Some(true)
+        );
+        assert_eq!(
+            extract_lua_bool_scoped(SAMPLE_LUA, &["animations"], "enabled"),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn sync_keybinds_skips_multiline_function_bind() {
+        let managed = vec!["\"SUPER + V\"".to_string(), "\"SUPER + W\"".to_string()];
+        let (updated, changed) = sync_hyprland_lua_keybinds_content(SAMPLE_LUA, &managed);
+        assert!(changed);
+        assert!(updated.contains("hl.bind(\"SUPER + V\", function()"));
+        assert!(!updated.contains("-- [managed by rivet-keybinds.lua] hl.bind(\"SUPER + V\""));
+        assert!(
+            updated.contains(
+                "-- [managed by rivet-keybinds.lua] hl.bind(\"SUPER + W\", hl.dsp.exec_cmd(\"brave-origin\"))"
+            )
+        );
+        assert!(updated.contains("rivet-keybinds.lua"));
     }
 }

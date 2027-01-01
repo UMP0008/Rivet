@@ -290,13 +290,27 @@ impl KeybindsConfig {
     }
 
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
         }
         let body = toml::to_string_pretty(self).map_err(|e| format!("serialize failed: {e}"))?;
-        let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, body).map_err(|e| format!("write failed: {e}"))?;
-        std::fs::rename(&tmp, path).map_err(|e| format!("rename failed: {e}"))
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let fname = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("keybinds.toml");
+        let tmp = path.with_file_name(format!(".{fname}.{}.{seq}.tmp", std::process::id()));
+        if let Err(e) = std::fs::write(&tmp, body) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("write failed: {e}"));
+        }
+        if let Err(e) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("rename failed: {e}"));
+        }
+        Ok(())
     }
 
     /// Returns a map of `bind.id -> conflicting bind label` for any duplicate enabled combos.
