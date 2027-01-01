@@ -13,6 +13,7 @@
 #include <hyprland/src/pointer/PointerManager.hpp>
 #include <hyprland/src/render/Context.hpp>
 #include <hyprland/src/render/Framebuffer.hpp>
+#include <hyprland/src/render/OpenGL.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/render/Texture.hpp>
 #include <hyprland/src/render/pass/PassElement.hpp>
@@ -159,12 +160,11 @@ float smin(float a, float b, float k) {
     return mix(b, a, h) - k * h * (1.0 - h);
 }
 
-// Sleek Apple-inspired rounded Liquid Glass pointer SDF anchored at (0, 0) tip,
-// scaled to fit cleanly inside the 24x24 cursor damage box with zero overflow.
+// Sleek Apple-inspired rounded Liquid Glass pointer SDF anchored at (0, 0) tip
 float sdGlassPointer(vec2 p) {
-    float dTri = sdTriangle(p, vec2(1.25, 1.25), vec2(1.25, 14.8), vec2(11.4, 10.8)) - 1.15;
-    float dStem = sdSegment(p, vec2(4.7, 10.4), vec2(7.9, 17.6)) - 1.55;
-    return smin(dTri, dStem, 1.05);
+    float dTri = sdTriangle(p, vec2(1.15, 1.15), vec2(1.15, 14.5), vec2(11.1, 10.6)) - 1.10;
+    float dStem = sdSegment(p, vec2(4.6, 10.2), vec2(7.7, 17.2)) - 1.50;
+    return smin(dTri, dStem, 1.0);
 }
 
 vec2 pointerNormal(vec2 p) {
@@ -424,21 +424,32 @@ bool ensureGLResources(int minBgW, int minBgH) {
     return true;
 }
 
-// Logical quad geometry fitting cleanly within standard 24x24 cursor damage bounds
-constexpr float kPadLeft = 2.0f;
-constexpr float kPadTop = 2.0f;
-constexpr float kQuadW = 24.0f;
-constexpr float kQuadH = 24.0f;
-
 class CGlassCursorPassElement : public IPassElement {
   public:
-    CBox  logicalBox;
-    CBox  scaledBox;
-    float monScale = 1.0f;
-    float press    = 0.0f;
+    CBox     logicalBox;
+    CBox     scaledBox;
+    CRegion  clipDamage;
+    Vector2D hotspotOffset;
+    float    monScale = 1.0f;
+    float    press    = 0.0f;
+    bool     force    = false;
 
-    CGlassCursorPassElement(CBox lBox, CBox sBox, float scale, float p)
-        : logicalBox(lBox), scaledBox(sBox), monScale(scale), press(p) {}
+    CGlassCursorPassElement(
+        CBox lBox,
+        CBox sBox,
+        CRegion dmg,
+        Vector2D hsOff,
+        float scale,
+        float p,
+        bool forceRender
+    )
+        : logicalBox(lBox)
+        , scaledBox(sBox)
+        , clipDamage(std::move(dmg))
+        , hotspotOffset(hsOff)
+        , monScale(scale)
+        , press(p)
+        , force(forceRender) {}
 
     bool needsLiveBlur(Render::CRenderContext&) override { return false; }
     bool needsPrecomputeBlur(Render::CRenderContext&) override { return false; }
@@ -505,6 +516,7 @@ class CGlassCursorPassElement : public IPassElement {
         // Save GL state we touch
         GLint prevProg = 0, prevVao = 0, prevVbo = 0, prevActiveTex = 0;
         GLint prevTex0 = 0, prevDrawFb = 0, prevReadFb = 0;
+        GLint prevScissorBox[4] = {0, 0, 0, 0};
         GLint prevBlendSrcRgb = 0, prevBlendDstRgb = 0, prevBlendSrcA = 0, prevBlendDstA = 0;
         GLboolean prevBlend = glIsEnabled(GL_BLEND);
         GLboolean prevScissor = glIsEnabled(GL_SCISSOR_TEST);
@@ -514,6 +526,7 @@ class CGlassCursorPassElement : public IPassElement {
         glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActiveTex);
         glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDrawFb);
         glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevReadFb);
+        glGetIntegerv(GL_SCISSOR_BOX, prevScissorBox);
         glActiveTexture(GL_TEXTURE0);
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex0);
         glGetIntegerv(GL_BLEND_SRC_RGB, &prevBlendSrcRgb);
@@ -551,14 +564,13 @@ class CGlassCursorPassElement : public IPassElement {
             nx11, ny11, 1.0f, 1.0f,
         };
 
-        glDisable(GL_SCISSOR_TEST);
         glEnable(GL_BLEND);
         glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 
         glUseProgram(g_gl.program);
         glUniform1i(g_gl.locBgTex, 0);
-        glUniform2f(g_gl.locQuadLogical, kQuadW, kQuadH);
-        glUniform2f(g_gl.locHotspotOffset, kPadLeft, kPadTop);
+        glUniform2f(g_gl.locQuadLogical, static_cast<float>(logicalBox.w), static_cast<float>(logicalBox.h));
+        glUniform2f(g_gl.locHotspotOffset, static_cast<float>(hotspotOffset.x), static_cast<float>(hotspotOffset.y));
         glUniform2f(g_gl.locCapOrigin, static_cast<float>(capX), static_cast<float>(capY));
         glUniform2f(g_gl.locBgTexSize, static_cast<float>(g_gl.bgTexW), static_cast<float>(g_gl.bgTexH));
         glUniform2f(g_gl.locCapSize, static_cast<float>(capW), static_cast<float>(capH));
@@ -570,7 +582,30 @@ class CGlassCursorPassElement : public IPassElement {
         glBindVertexArray(g_gl.vao);
         glBindBuffer(GL_ARRAY_BUFFER, g_gl.vbo);
         glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(verts), verts);
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+        // Strictly scissor to Hyprland's damaged rects so we NEVER draw onto
+        // un-redrawn swapchain pixels (prevents trails & recursive refraction feedback)
+        if (force || clipDamage.empty()) {
+            if (Render::GL::g_pHyprOpenGL) {
+                Render::GL::g_pHyprOpenGL->scissor(ctx, scaledBox);
+            }
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        } else {
+            for (const auto& r : clipDamage.getRects()) {
+                CBox sb = {
+                    static_cast<double>(r.x1) * monScale,
+                    static_cast<double>(r.y1) * monScale,
+                    static_cast<double>(r.x2 - r.x1) * monScale,
+                    static_cast<double>(r.y2 - r.y1) * monScale
+                };
+                if (sb.w <= 0.0 || sb.h <= 0.0)
+                    continue;
+                if (Render::GL::g_pHyprOpenGL) {
+                    Render::GL::g_pHyprOpenGL->scissor(ctx, sb);
+                }
+                glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+            }
+        }
 
         // Restore GL state cleanly
         glBindVertexArray(static_cast<GLuint>(prevVao));
@@ -586,7 +621,9 @@ class CGlassCursorPassElement : public IPassElement {
             static_cast<GLenum>(prevBlendDstA)
         );
         if (!prevBlend) glDisable(GL_BLEND);
+        glScissor(prevScissorBox[0], prevScissorBox[1], prevScissorBox[2], prevScissorBox[3]);
         if (prevScissor) glEnable(GL_SCISSOR_TEST);
+        else glDisable(GL_SCISSOR_TEST);
 
         return {};
     }
@@ -639,29 +676,29 @@ void hkRenderSoftwareCursorsFor(
         }
     }
 
-    float press = std::clamp(g_spring.pos, -0.25f, 1.25f);
-    CBox logicalBox = {
-        localPos.x - kPadLeft,
-        localPos.y - kPadTop,
-        kQuadW,
-        kQuadH
-    };
+    // Match Hyprland's EXACT cursor damage box so Hyprland's damage ring
+    // always clears 100% of our drawn pixels across every swapchain buffer
+    CBox globalBox = thisptr->getCursorBoxGlobal();
+    Vector2D hotspot = thisptr->hotspot();
+    double boxW = globalBox.w >= 8.0 ? globalBox.w : 24.0;
+    double boxH = globalBox.h >= 8.0 ? globalBox.h : 24.0;
+    CBox logicalBox = overridePos.has_value()
+        ? CBox{overridePos->x - hotspot.x, overridePos->y - hotspot.y, boxW, boxH}
+        : CBox{globalBox.x - pMonitor->m_position.x, globalBox.y - pMonitor->m_position.y, boxW, boxH};
 
-    // Track & damage previous global cursor box so partial-damage frames leave zero trail
-    CBox curGlobalBox = {
-        pMonitor->m_position.x + logicalBox.x - 2.0,
-        pMonitor->m_position.y + logicalBox.y - 2.0,
-        logicalBox.w + 4.0,
-        logicalBox.h + 4.0
-    };
-    if (g_pHyprRenderer && g_lastDamagedGlobalBox.has_value()) {
-        const auto& prev = g_lastDamagedGlobalBox.value();
-        if (std::fabs(prev.x - curGlobalBox.x) > 0.25 || std::fabs(prev.y - curGlobalBox.y) > 0.25) {
-            g_pHyprRenderer->damageBox(prev, true);
-        }
+    // Only draw if Hyprland's current damage region actually overlaps the cursor box!
+    CRegion clipDamage = damage;
+    clipDamage.intersect(logicalBox.x, logicalBox.y, logicalBox.w, logicalBox.h);
+    if (!forceRender && clipDamage.empty()) {
+        return;
     }
-    g_lastDamagedGlobalBox = curGlobalBox;
 
+    Vector2D hsOff = {
+        std::clamp(localPos.x - logicalBox.x, 0.5, std::max(0.5, logicalBox.w - 14.0)),
+        std::clamp(localPos.y - logicalBox.y, 0.5, std::max(0.5, logicalBox.h - 18.0))
+    };
+
+    float press = std::clamp(g_spring.pos, -0.25f, 1.25f);
     float monScale = std::max(0.5f, pMonitor->m_scale);
     CBox scaledBox = {
         logicalBox.x * monScale,
@@ -670,7 +707,15 @@ void hkRenderSoftwareCursorsFor(
         logicalBox.h * monScale
     };
 
-    targetPass->add(makeUnique<CGlassCursorPassElement>(logicalBox, scaledBox, monScale, press));
+    targetPass->add(makeUnique<CGlassCursorPassElement>(
+        logicalBox,
+        scaledBox,
+        std::move(clipDamage),
+        hsOff,
+        monScale,
+        press,
+        forceRender
+    ));
 }
 
 void damageAllMonitorCursors() {
