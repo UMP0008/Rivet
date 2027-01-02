@@ -678,6 +678,7 @@ fn draw_hollow_liquid_glass_pill_impl(
         }
         glass.mark_dirty();
 
+        cr.new_path();
         cr.save().ok();
         let _ = cr.set_source_surface(&glass, x.floor() - pad_f, y.floor() - pad_f);
         let _ = cr.paint();
