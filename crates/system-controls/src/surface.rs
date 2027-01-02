@@ -19,6 +19,9 @@ use rivet_ui::fluid_surface::{
     BackdropCatcher, LayerKeyboardPolicy, OpenTriggerSource, apply_settled_input_region,
     configure_layer_window, set_target_monitor,
 };
+use rivet_ui::liquid_glass::{
+    HollowGlassParams, InnerLight, draw_hollow_liquid_glass_pill_with_lights,
+};
 use std::cell::{Cell, RefCell};
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::rc::Rc;
@@ -1629,11 +1632,6 @@ fn draw_system_controls(
         0.075 + accent.1 * 0.032,
         0.084 + accent.2 * 0.036,
     );
-    let item_bg = (
-        0.115 + accent.0 * 0.045,
-        0.115 + accent.1 * 0.045,
-        0.125 + accent.2 * 0.050,
-    );
     let item_hover = (
         0.165 + accent.0 * 0.060,
         0.165 + accent.1 * 0.060,
@@ -2311,9 +2309,55 @@ fn draw_system_controls(
         } else {
             let a_rows = avail.len().div_ceil(4);
             let box_h = 28.0 + a_rows as f64 * 32.0 + 10.0;
-            rounded_rect_path(cr, inner_x, cur_y, inner_w, box_h, 20.0);
-            cr.set_source_rgba(card_bg.0, card_bg.1, card_bg.2, alpha);
-            let _ = cr.fill();
+            let chip_gap = 6.0;
+            let chip_w = ((inner_w - 20.0 - chip_gap * 3.0) / 4.0).floor();
+
+            // Subtle inner light inside the customization tray tracking the hovered chip.
+            let mut tray_light = InnerLight {
+                x: inner_w * 0.5,
+                y: box_h * 0.5,
+                radius: 64.0,
+                r: accent.0,
+                g: accent.1,
+                b: accent.2,
+                intensity: 0.55 * alpha,
+            };
+            for (idx, _) in avail.iter().enumerate() {
+                let row = idx / 4;
+                let col = idx % 4;
+                let rect = RectF {
+                    x: inner_x + 10.0 + col as f64 * (chip_w + chip_gap),
+                    y: cur_y + 28.0 + row as f64 * 32.0,
+                    w: chip_w,
+                    h: 26.0,
+                };
+                if pointer_xy.is_some_and(|(mx, my)| rect.contains(mx, my)) {
+                    tray_light.x = (rect.x - inner_x) + rect.w * 0.5;
+                    tray_light.y = (rect.y - cur_y) + rect.h * 0.5;
+                    tray_light.radius = 44.0;
+                    tray_light.intensity = 1.15 * alpha;
+                    break;
+                }
+            }
+            let tray_params = HollowGlassParams {
+                thickness_px: 11.0,
+                lift_px: 10.0,
+                inner_light_strength: 1.05,
+                ..HollowGlassParams::default()
+            };
+            draw_hollow_liquid_glass_pill_with_lights(
+                cr,
+                inner_x,
+                cur_y,
+                inner_w,
+                box_h,
+                20.0,
+                None,
+                alpha,
+                false,
+                &tray_params,
+                &[tray_light],
+            );
 
             draw_pango_text(
                 cr,
@@ -2323,11 +2367,15 @@ fn draw_system_controls(
                 inner_w - 24.0,
                 "Inter SemiBold 8",
                 pango::Alignment::Left,
-                (0.68, 0.70, 0.76, alpha),
+                (0.76, 0.78, 0.84, alpha),
             );
 
-            let chip_gap = 6.0;
-            let chip_w = ((inner_w - 20.0 - chip_gap * 3.0) / 4.0).floor();
+            let chip_params = HollowGlassParams {
+                thickness_px: 7.5,
+                lift_px: 8.0,
+                inner_light_strength: 1.25,
+                ..HollowGlassParams::default()
+            };
             for (idx, &tile_id) in avail.iter().enumerate() {
                 let row = idx / 4;
                 let col = idx % 4;
@@ -2341,10 +2389,28 @@ fn draw_system_controls(
                 };
                 hits.targets.push((HitTarget::AddWidget(tile_id), rect));
                 let hov = pointer_xy.is_some_and(|(mx, my)| rect.contains(mx, my));
-                rounded_rect_path(cr, rect.x, rect.y, rect.w, rect.h, 13.0);
-                let bg = if hov { item_hover } else { item_bg };
-                cr.set_source_rgba(bg.0, bg.1, bg.2, alpha);
-                let _ = cr.fill();
+                let chip_light = InnerLight {
+                    x: rect.w * 0.5,
+                    y: rect.h * 0.5,
+                    radius: 26.0,
+                    r: if hov { accent.0 } else { 0.85 },
+                    g: if hov { accent.1 } else { 0.88 },
+                    b: if hov { accent.2 } else { 0.96 },
+                    intensity: (if hov { 1.35 } else { 0.45 }) * alpha,
+                };
+                draw_hollow_liquid_glass_pill_with_lights(
+                    cr,
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    13.0,
+                    None,
+                    alpha,
+                    false,
+                    &chip_params,
+                    &[chip_light],
+                );
                 let label = format!("+ {}", model.tile_title(tile_id));
                 draw_pango_text(
                     cr,
@@ -2354,7 +2420,7 @@ fn draw_system_controls(
                     rect.w - 6.0,
                     "Inter Medium 7.6",
                     pango::Alignment::Center,
-                    (0.92, 0.92, 0.96, alpha),
+                    (0.95, 0.96, 0.99, alpha),
                 );
             }
         }
