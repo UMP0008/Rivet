@@ -340,6 +340,69 @@ pub fn draw_hollow_liquid_glass_pill_with_lights(
     params: &HollowGlassParams,
     inner_lights: &[InnerLight],
 ) {
+    draw_hollow_liquid_glass_pill_impl(
+        cr,
+        x,
+        y,
+        w,
+        h,
+        r,
+        bg,
+        (0.14, 0.16, 0.21),
+        alpha,
+        is_error,
+        params,
+        inner_lights,
+    );
+}
+
+/// Renders a borderless floating Liquid Glass tile with a specified optical core tint (`base_rgb`)
+/// for solid/AMOLED surfaces where no wallpaper pixel buffer is needed underneath, while preserving
+/// exact curved-meniscus Schlick Fresnel rims, 4x RGSS MSAA edges, and TIR `InnerLight` piping.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_tinted_liquid_glass_pill(
+    cr: &cairo::Context,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    r: f64,
+    base_rgb: (f64, f64, f64),
+    alpha: f64,
+    params: &HollowGlassParams,
+    inner_lights: &[InnerLight],
+) {
+    draw_hollow_liquid_glass_pill_impl(
+        cr,
+        x,
+        y,
+        w,
+        h,
+        r,
+        None,
+        base_rgb,
+        alpha,
+        false,
+        params,
+        inner_lights,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_hollow_liquid_glass_pill_impl(
+    cr: &cairo::Context,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    r: f64,
+    bg: Option<&BgPixelBuffer>,
+    base_rgb: (f64, f64, f64),
+    alpha: f64,
+    is_error: bool,
+    params: &HollowGlassParams,
+    inner_lights: &[InnerLight],
+) {
     if w <= 2.0 || h <= 2.0 || alpha <= 0.005 {
         return;
     }
@@ -455,7 +518,15 @@ pub fn draw_hollow_liquid_glass_pill_with_lights(
                             )
                         }
                     } else {
-                        (0.14, 0.16, 0.21, 1.0)
+                        let cos_t1 = if edge_dist < border_w {
+                            let u = (1.0 - edge_dist / border_w).clamp(0.0, 1.0);
+                            let u_smooth = u * u * (3.0 - 2.0 * u);
+                            let sin_rim = u_smooth.powf(0.75) * 0.965;
+                            (1.0 - sin_rim * sin_rim).max(0.0).sqrt()
+                        } else {
+                            1.0
+                        };
+                        (base_rgb.0, base_rgb.1, base_rgb.2, cos_t1)
                     };
 
                     // Fast-path clear hollow interior pixels (u_vol == 0): skip TIR inner-light

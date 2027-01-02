@@ -21,6 +21,7 @@ use rivet_ui::fluid_surface::{
 };
 use rivet_ui::liquid_glass::{
     HollowGlassParams, InnerLight, draw_hollow_liquid_glass_pill_with_lights,
+    draw_tinted_liquid_glass_pill,
 };
 use std::cell::{Cell, RefCell};
 use std::f64::consts::{FRAC_PI_2, PI};
@@ -1628,15 +1629,22 @@ fn draw_system_controls(
 
     let (accent, dark_ink) = resolve_solid_wallpaper_accent(model.accent_rgb);
     let card_bg = (
-        0.075 + accent.0 * 0.032,
-        0.075 + accent.1 * 0.032,
-        0.084 + accent.2 * 0.036,
+        0.055 + accent.0 * 0.022,
+        0.055 + accent.1 * 0.022,
+        0.064 + accent.2 * 0.026,
     );
     let item_hover = (
-        0.165 + accent.0 * 0.060,
-        0.165 + accent.1 * 0.060,
-        0.175 + accent.2 * 0.065,
+        0.118 + accent.0 * 0.048,
+        0.118 + accent.1 * 0.048,
+        0.130 + accent.2 * 0.054,
     );
+    let header_glass = HollowGlassParams {
+        thickness_px: 8.5,
+        lift_px: 8.0,
+        fresnel_scale: 1.20,
+        inner_light_strength: 1.15,
+        ..HollowGlassParams::default()
+    };
 
     let panel_h = anim_panel_h.clamp(180.0, view_h - 20.0);
     let px = (view_w - PANEL_W).round();
@@ -1667,15 +1675,32 @@ fn draw_system_controls(
         };
         hits.targets.push((HitTarget::EditToggle, done_rect));
         let done_hov = pointer_xy.is_some_and(|(mx, my)| done_rect.contains(mx, my));
-        let boost = if done_hov { 1.08 } else { 1.0 };
-        rounded_rect_path(cr, done_rect.x, done_rect.y, done_rect.w, done_rect.h, 16.0);
-        cr.set_source_rgba(
-            (accent.0 * boost).min(1.0),
-            (accent.1 * boost).min(1.0),
-            (accent.2 * boost).min(1.0),
+        let boost = if done_hov { 0.92 } else { 0.80 };
+        let done_light = InnerLight {
+            x: done_rect.w * 0.5,
+            y: done_rect.h * 0.5,
+            radius: 28.0,
+            r: (accent.0 * 1.15).min(1.0),
+            g: (accent.1 * 1.15).min(1.0),
+            b: (accent.2 * 1.15).min(1.0),
+            intensity: (if done_hov { 1.35 } else { 0.95 }) * alpha,
+        };
+        draw_tinted_liquid_glass_pill(
+            cr,
+            done_rect.x,
+            done_rect.y,
+            done_rect.w,
+            done_rect.h,
+            16.0,
+            (
+                (accent.0 * boost).min(1.0),
+                (accent.1 * boost).min(1.0),
+                (accent.2 * boost).min(1.0),
+            ),
             alpha,
+            &header_glass,
+            &[done_light],
         );
-        let _ = cr.fill();
         draw_pango_text(
             cr,
             "Done",
@@ -1708,14 +1733,52 @@ fn draw_system_controls(
             hits.targets.push((HitTarget::PowerAction(*act), rect));
             let hov = pointer_xy.is_some_and(|(mx, my)| rect.contains(mx, my));
             let armed = model.confirm_power == Some(*act);
-            rounded_rect_path(cr, rect.x, rect.y, rect.w, rect.h, 17.0);
-            if armed {
-                cr.set_source_rgba(1.0, 0.27, 0.23, (if hov { 1.0 } else { 0.90 }) * alpha);
+            let base = if armed {
+                (0.86, 0.22, 0.19)
+            } else if hov {
+                item_hover
             } else {
-                let bg = if hov { item_hover } else { card_bg };
-                cr.set_source_rgba(bg.0, bg.1, bg.2, alpha);
-            }
-            let _ = cr.fill();
+                card_bg
+            };
+            let p_light = InnerLight {
+                x: rect.w * 0.5,
+                y: rect.h * 0.5,
+                radius: 26.0,
+                r: if armed {
+                    1.0
+                } else if hov {
+                    accent.0
+                } else {
+                    0.82
+                },
+                g: if armed {
+                    0.35
+                } else if hov {
+                    accent.1
+                } else {
+                    0.86
+                },
+                b: if armed {
+                    0.32
+                } else if hov {
+                    accent.2
+                } else {
+                    0.95
+                },
+                intensity: (if armed || hov { 1.15 } else { 0.35 }) * alpha,
+            };
+            draw_tinted_liquid_glass_pill(
+                cr,
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                17.0,
+                base,
+                alpha,
+                &header_glass,
+                &[p_light],
+            );
             draw_pango_text(
                 cr,
                 if armed { "Confirm" } else { label },
@@ -1735,17 +1798,27 @@ fn draw_system_controls(
         };
         hits.targets.push((HitTarget::PowerCancel, cancel_rect));
         let cancel_hov = pointer_xy.is_some_and(|(mx, my)| cancel_rect.contains(mx, my));
-        rounded_rect_path(
+        let bg = if cancel_hov { item_hover } else { card_bg };
+        draw_tinted_liquid_glass_pill(
             cr,
             cancel_rect.x,
             cancel_rect.y,
             cancel_rect.w,
             cancel_rect.h,
             17.0,
+            bg,
+            alpha,
+            &header_glass,
+            &[InnerLight {
+                x: cancel_rect.w * 0.5,
+                y: cancel_rect.h * 0.5,
+                radius: 20.0,
+                r: 0.85,
+                g: 0.88,
+                b: 0.96,
+                intensity: (if cancel_hov { 0.95 } else { 0.35 }) * alpha,
+            }],
         );
-        let bg = if cancel_hov { item_hover } else { card_bg };
-        cr.set_source_rgba(bg.0, bg.1, bg.2, alpha);
-        let _ = cr.fill();
         draw_pango_text(
             cr,
             "×",
@@ -1764,9 +1837,27 @@ fn draw_system_controls(
             w: bat_w,
             h: 34.0,
         };
-        rounded_rect_path(cr, bat_rect.x, bat_rect.y, bat_rect.w, bat_rect.h, 17.0);
-        cr.set_source_rgba(card_bg.0, card_bg.1, card_bg.2, alpha);
-        let _ = cr.fill();
+        let bat_col = model.battery_color();
+        draw_tinted_liquid_glass_pill(
+            cr,
+            bat_rect.x,
+            bat_rect.y,
+            bat_rect.w,
+            bat_rect.h,
+            17.0,
+            card_bg,
+            alpha,
+            &header_glass,
+            &[InnerLight {
+                x: 24.0,
+                y: bat_rect.h * 0.5,
+                radius: 26.0,
+                r: bat_col.0,
+                g: bat_col.1,
+                b: bat_col.2,
+                intensity: 0.55 * alpha,
+            }],
+        );
         draw_battery_glyph(
             cr,
             bat_rect.x + 12.0,
@@ -1816,16 +1907,26 @@ fn draw_system_controls(
 
         let set_hov = pointer_xy.is_some_and(|(mx, my)| settings_rect.contains(mx, my));
         let sbg = if set_hov { item_hover } else { card_bg };
-        rounded_rect_path(
+        draw_tinted_liquid_glass_pill(
             cr,
             settings_rect.x,
             settings_rect.y,
             settings_rect.w,
             settings_rect.h,
             17.0,
+            sbg,
+            alpha,
+            &header_glass,
+            &[InnerLight {
+                x: 17.0,
+                y: 17.0,
+                radius: 20.0,
+                r: if set_hov { accent.0 } else { 0.85 },
+                g: if set_hov { accent.1 } else { 0.88 },
+                b: if set_hov { accent.2 } else { 0.96 },
+                intensity: (if set_hov { 1.05 } else { 0.35 }) * alpha,
+            }],
         );
-        cr.set_source_rgba(sbg.0, sbg.1, sbg.2, alpha);
-        let _ = cr.fill();
         draw_settings_icon(
             cr,
             settings_rect.x + 17.0,
@@ -1835,9 +1936,26 @@ fn draw_system_controls(
 
         let edit_hov = pointer_xy.is_some_and(|(mx, my)| edit_rect.contains(mx, my));
         let ebg = if edit_hov { item_hover } else { card_bg };
-        rounded_rect_path(cr, edit_rect.x, edit_rect.y, edit_rect.w, edit_rect.h, 17.0);
-        cr.set_source_rgba(ebg.0, ebg.1, ebg.2, alpha);
-        let _ = cr.fill();
+        draw_tinted_liquid_glass_pill(
+            cr,
+            edit_rect.x,
+            edit_rect.y,
+            edit_rect.w,
+            edit_rect.h,
+            17.0,
+            ebg,
+            alpha,
+            &header_glass,
+            &[InnerLight {
+                x: 17.0,
+                y: 17.0,
+                radius: 20.0,
+                r: if edit_hov { accent.0 } else { 0.85 },
+                g: if edit_hov { accent.1 } else { 0.88 },
+                b: if edit_hov { accent.2 } else { 0.96 },
+                intensity: (if edit_hov { 1.05 } else { 0.35 }) * alpha,
+            }],
+        );
         draw_edit_icon(
             cr,
             edit_rect.x + 17.0,
@@ -1847,9 +1965,26 @@ fn draw_system_controls(
 
         let pwr_hov = pointer_xy.is_some_and(|(mx, my)| pwr_rect.contains(mx, my));
         let pbg = if pwr_hov { item_hover } else { card_bg };
-        rounded_rect_path(cr, pwr_rect.x, pwr_rect.y, pwr_rect.w, pwr_rect.h, 17.0);
-        cr.set_source_rgba(pbg.0, pbg.1, pbg.2, alpha);
-        let _ = cr.fill();
+        draw_tinted_liquid_glass_pill(
+            cr,
+            pwr_rect.x,
+            pwr_rect.y,
+            pwr_rect.w,
+            pwr_rect.h,
+            17.0,
+            pbg,
+            alpha,
+            &header_glass,
+            &[InnerLight {
+                x: 17.0,
+                y: 17.0,
+                radius: 20.0,
+                r: if pwr_hov { 1.0 } else { 0.85 },
+                g: if pwr_hov { 0.42 } else { 0.88 },
+                b: if pwr_hov { 0.38 } else { 0.96 },
+                intensity: (if pwr_hov { 1.05 } else { 0.35 }) * alpha,
+            }],
+        );
         draw_power_icon(
             cr,
             pwr_rect.x + 17.0,
@@ -1907,9 +2042,33 @@ fn draw_system_controls(
             w: inner_w,
             h: drawer_h,
         };
-        rounded_rect_path(cr, drect.x, drect.y, drect.w, drect.h, 16.0);
-        cr.set_source_rgba(card_bg.0, card_bg.1, card_bg.2, alpha);
-        let _ = cr.fill();
+        let drawer_glass = HollowGlassParams {
+            thickness_px: 11.0,
+            lift_px: 10.0,
+            fresnel_scale: 1.15,
+            inner_light_strength: 1.0,
+            ..HollowGlassParams::default()
+        };
+        draw_tinted_liquid_glass_pill(
+            cr,
+            drect.x,
+            drect.y,
+            drect.w,
+            drect.h,
+            18.0,
+            card_bg,
+            alpha,
+            &drawer_glass,
+            &[InnerLight {
+                x: drect.w * 0.5,
+                y: 24.0,
+                radius: 72.0,
+                r: accent.0,
+                g: accent.1,
+                b: accent.2,
+                intensity: 0.45 * alpha,
+            }],
+        );
 
         let title = match drawer {
             DetailDrawer::Wifi => "← Wi-Fi Networks",
@@ -2452,21 +2611,87 @@ fn draw_adaptive_tile_widget(
         22.0
     };
 
-    rounded_rect_path(cr, rect.x, rect.y, rect.w, rect.h, radius);
     if active {
-        let boost = if hovered { 1.08 } else { 1.0 };
-        cr.set_source_rgba(
+        let boost = if hovered { 0.88 } else { 0.78 };
+        let base_rgb = (
             (accent.0 * boost).min(1.0),
             (accent.1 * boost).min(1.0),
             (accent.2 * boost).min(1.0),
-            alpha,
         );
-        let _ = cr.fill();
-        draw_subtle_tactile_lift(cr, rect.x, rect.y, rect.w, rect.h, radius, alpha);
+        let tile_params = HollowGlassParams {
+            thickness_px: 11.0,
+            lift_px: 10.0,
+            fresnel_scale: 1.28,
+            inner_light_strength: 1.32,
+            ..HollowGlassParams::default()
+        };
+        let (lx, ly) = match (widget.col_span, widget.row_span) {
+            (1, 1) => (rect.w * 0.5, 22.0),
+            (_, 1) => (28.0, rect.h * 0.5),
+            _ => (30.0, 30.0),
+        };
+        let lights = [
+            InnerLight {
+                x: lx,
+                y: ly,
+                radius: (rect.w.min(rect.h) * 0.55).max(24.0),
+                r: (accent.0 * 1.18 + 0.14).min(1.0),
+                g: (accent.1 * 1.18 + 0.14).min(1.0),
+                b: (accent.2 * 1.18 + 0.14).min(1.0),
+                intensity: (if hovered { 1.45 } else { 1.05 }) * alpha,
+            },
+            InnerLight {
+                x: rect.w * 0.5,
+                y: rect.h * 0.5,
+                radius: (rect.w.max(rect.h) * 0.45).max(28.0),
+                r: accent.0,
+                g: accent.1,
+                b: accent.2,
+                intensity: (if hovered { 0.85 } else { 0.55 }) * alpha,
+            },
+        ];
+        draw_tinted_liquid_glass_pill(
+            cr,
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            radius,
+            base_rgb,
+            alpha,
+            &tile_params,
+            &lights,
+        );
     } else {
-        let bg = if hovered { item_hover } else { card_bg };
-        cr.set_source_rgba(bg.0, bg.1, bg.2, alpha);
-        let _ = cr.fill();
+        let base_rgb = if hovered { item_hover } else { card_bg };
+        let tile_params = HollowGlassParams {
+            thickness_px: 10.0,
+            lift_px: 9.0,
+            fresnel_scale: 1.22,
+            inner_light_strength: 1.15,
+            ..HollowGlassParams::default()
+        };
+        let light = InnerLight {
+            x: rect.w * 0.5,
+            y: rect.h * 0.45,
+            radius: (rect.w.min(rect.h) * 0.55).max(24.0),
+            r: if hovered { accent.0 } else { 0.86 },
+            g: if hovered { accent.1 } else { 0.90 },
+            b: if hovered { accent.2 } else { 0.98 },
+            intensity: (if hovered { 1.15 } else { 0.42 }) * alpha,
+        };
+        draw_tinted_liquid_glass_pill(
+            cr,
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            radius,
+            base_rgb,
+            alpha,
+            &tile_params,
+            &[light],
+        );
     }
 
     let fg = if active {
@@ -2751,12 +2976,52 @@ fn draw_adaptive_slider_widget(
 
     let radius = (rect.w.min(rect.h) * 0.42).clamp(18.0, 26.0);
     let hovered = pointer_xy.is_some_and(|(mx, my)| rect.contains(mx, my));
+    let track_params = HollowGlassParams {
+        thickness_px: 10.0,
+        lift_px: 9.0,
+        fresnel_scale: 1.18,
+        inner_light_strength: 1.05,
+        ..HollowGlassParams::default()
+    };
+    let fill_params = HollowGlassParams {
+        thickness_px: 10.5,
+        lift_px: 10.0,
+        fresnel_scale: 1.28,
+        inner_light_strength: 1.30,
+        ..HollowGlassParams::default()
+    };
+    let track_bg = if hovered { item_hover } else { card_bg };
+    draw_tinted_liquid_glass_pill(
+        cr,
+        rect.x,
+        rect.y,
+        rect.w,
+        rect.h,
+        radius,
+        track_bg,
+        alpha,
+        &track_params,
+        &[InnerLight {
+            x: rect.w * 0.5,
+            y: rect.h * 0.5,
+            radius: 36.0,
+            r: if hovered { fill_accent.0 } else { 0.85 },
+            g: if hovered { fill_accent.1 } else { 0.89 },
+            b: if hovered { fill_accent.2 } else { 0.96 },
+            intensity: (if hovered { 0.75 } else { 0.35 }) * alpha,
+        }],
+    );
+
     cr.save().ok();
     rounded_rect_path(cr, rect.x, rect.y, rect.w, rect.h, radius);
-    let bg = if hovered { item_hover } else { card_bg };
-    cr.set_source_rgba(bg.0, bg.1, bg.2, alpha);
-    let _ = cr.fill_preserve();
     cr.clip();
+
+    let fill_boost = if hovered { 0.88 } else { 0.78 };
+    let fill_base = (
+        (fill_accent.0 * fill_boost).min(1.0),
+        (fill_accent.1 * fill_boost).min(1.0),
+        (fill_accent.2 * fill_boost).min(1.0),
+    );
 
     match orient {
         SliderOrientation::Horizontal => {
@@ -2767,10 +3032,38 @@ fn draw_adaptive_slider_widget(
                 0.0
             };
             if fill_w > 1.0 {
-                rounded_rect_path(cr, rect.x, rect.y, fill_w, rect.h, radius);
-                cr.set_source_rgba(fill_accent.0, fill_accent.1, fill_accent.2, alpha);
-                let _ = cr.fill();
-                draw_subtle_tactile_lift(cr, rect.x, rect.y, fill_w, rect.h, radius, alpha);
+                let fill_lights = [
+                    InnerLight {
+                        x: (fill_w - rect.h * 0.45).max(16.0),
+                        y: rect.h * 0.5,
+                        radius: 26.0,
+                        r: (fill_accent.0 * 1.18 + 0.16).min(1.0),
+                        g: (fill_accent.1 * 1.18 + 0.16).min(1.0),
+                        b: (fill_accent.2 * 1.18 + 0.16).min(1.0),
+                        intensity: (if hovered { 1.45 } else { 1.10 }) * alpha,
+                    },
+                    InnerLight {
+                        x: 24.0,
+                        y: rect.h * 0.5,
+                        radius: 24.0,
+                        r: fill_accent.0,
+                        g: fill_accent.1,
+                        b: fill_accent.2,
+                        intensity: 0.75 * alpha,
+                    },
+                ];
+                draw_tinted_liquid_glass_pill(
+                    cr,
+                    rect.x,
+                    rect.y,
+                    fill_w,
+                    rect.h,
+                    radius,
+                    fill_base,
+                    alpha,
+                    &fill_params,
+                    &fill_lights,
+                );
             }
 
             let icon_cx = (rect.x + 24.0).round();
@@ -2814,17 +3107,38 @@ fn draw_adaptive_slider_widget(
                 0.0
             };
             if fill_h > 1.0 {
-                rounded_rect_path(cr, rect.x, rect.y + rect.h - fill_h, rect.w, fill_h, radius);
-                cr.set_source_rgba(fill_accent.0, fill_accent.1, fill_accent.2, alpha);
-                let _ = cr.fill();
-                draw_subtle_tactile_lift(
+                let fill_y = rect.y + rect.h - fill_h;
+                let fill_lights = [
+                    InnerLight {
+                        x: rect.w * 0.5,
+                        y: (rect.w * 0.45).min(fill_h * 0.5),
+                        radius: 26.0,
+                        r: (fill_accent.0 * 1.18 + 0.16).min(1.0),
+                        g: (fill_accent.1 * 1.18 + 0.16).min(1.0),
+                        b: (fill_accent.2 * 1.18 + 0.16).min(1.0),
+                        intensity: (if hovered { 1.45 } else { 1.10 }) * alpha,
+                    },
+                    InnerLight {
+                        x: rect.w * 0.5,
+                        y: (fill_h - 22.0).max(16.0),
+                        radius: 24.0,
+                        r: fill_accent.0,
+                        g: fill_accent.1,
+                        b: fill_accent.2,
+                        intensity: 0.75 * alpha,
+                    },
+                ];
+                draw_tinted_liquid_glass_pill(
                     cr,
                     rect.x,
-                    rect.y + rect.h - fill_h,
+                    fill_y,
                     rect.w,
                     fill_h,
                     radius,
+                    fill_base,
                     alpha,
+                    &fill_params,
+                    &fill_lights,
                 );
             }
 
@@ -2860,33 +3174,6 @@ fn draw_adaptive_slider_widget(
             );
         }
     }
-    cr.restore().ok();
-}
-
-/// Whisper-subtle top-edge optical depth lift for active controls on the AMOLED panel
-/// (no wireframe stroke, no glossy plastic wash).
-fn draw_subtle_tactile_lift(
-    cr: &cairo::Context,
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-    radius: f64,
-    alpha: f64,
-) {
-    if w < 8.0 || h < 8.0 || alpha <= 0.01 {
-        return;
-    }
-    cr.save().ok();
-    rounded_rect_path(cr, x, y, w, h, radius);
-    cr.clip();
-    let lift = cairo::LinearGradient::new(x, y, x, y + h);
-    lift.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.10 * alpha);
-    lift.add_color_stop_rgba(0.32, 1.0, 1.0, 1.0, 0.0);
-    lift.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.08 * alpha);
-    let _ = cr.set_source(&lift);
-    cr.rectangle(x, y, w, h);
-    let _ = cr.fill();
     cr.restore().ok();
 }
 
