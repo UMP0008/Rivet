@@ -23,23 +23,23 @@
 ## Screenshots
 
 ### Native Wayland Lock Screen (`ext-session-lock-v1`)
-![Rivet Lock Screen](assets/screenshots/lock-screen.png)
+![Rivet Lock Screen](assets/screenshots/lock-screen.png?v=2)
 
 ### Dynamic Island & Notifications
 | Liquid Notifications | Dynamic Island Media Notch |
 |---|---|
-| ![Liquid Notifications](assets/screenshots/notifications.png) | ![Media Notch](assets/screenshots/media-notch.png) |
+| ![Liquid Notifications](assets/screenshots/notifications.png?v=2) | ![Media Notch](assets/screenshots/media-notch.png?v=2) |
 
 ### Wallpaper Switcher & Accent Sync
-![Wallpaper Switcher](assets/screenshots/wallpaper-switcher.png)
+![Wallpaper Switcher](assets/screenshots/wallpaper-switcher.png?v=2)
 
 ### Spatial App Finder & System Controls
 | Spatial App Finder | System Controls | System Controls Customization |
 |---|---|---|
-| ![Spatial App Finder](assets/screenshots/app-finder.png) | ![System Controls](assets/screenshots/system-controls.png) | ![System Controls Edit Mode](assets/screenshots/system-controls-edit.png) |
+| ![Spatial App Finder](assets/screenshots/app-finder.png?v=2) | ![System Controls](assets/screenshots/system-controls.png?v=2) | ![System Controls Edit Mode](assets/screenshots/system-controls-edit.png?v=2) |
 
 ### Rivet Settings (`rivet-settings`)
-![Rivet Settings](assets/screenshots/settings.png)
+![Rivet Settings](assets/screenshots/settings.png?v=2)
 
 ---
 
