@@ -52,17 +52,8 @@ void main() {
         sampleMask(localPx + vec2( 0.125,  0.375), boxSize)
     );
 
-    // Whisper-soft ambient shadow beneath digits (zero muddy smudge)
-    vec2 pAmb = localPx - vec2(0.5, 4.0);
-    float sh = sampleMask(pAmb, boxSize) * 0.11
-             + (sampleMask(pAmb + vec2(2.8, 0.0), boxSize)
-              + sampleMask(pAmb + vec2(-2.8, 0.0), boxSize)
-              + sampleMask(pAmb + vec2(0.0, 2.8), boxSize)
-              + sampleMask(pAmb + vec2(0.0, -2.8), boxSize)) * 0.04;
-    sh = clamp(sh, 0.0, 0.19);
-
     if (m <= 0.002) {
-        fragColor = vec4(0.0, 0.0, 0.0, sh * qt_Opacity);
+        fragColor = vec4(0.0);
         return;
     }
 
@@ -113,9 +104,6 @@ void main() {
     float ndl1 = max(dot(n, lightDir1), 0.0);
     float ndl2 = max(dot(n, lightDir2), 0.0);
 
-    // Subtle 3D internal curved-shell depth
-    col *= 1.0 - (0.025 + 0.13 * pow(ndl2, 1.3)) * uSm;
-
     // Adaptive clear-glass legibility lift so digits stay effortlessly legible on any wallpaper
     float bgLum = dot(col, vec3(0.299, 0.587, 0.114));
     float lift = 0.045 + 0.13 * pow(1.0 - bgLum, 1.85);
@@ -165,6 +153,6 @@ void main() {
     }
     col = clamp(mix(col, tint, fMix), 0.0, 1.0);
 
-    float outAlpha = (m + sh * (1.0 - m)) * qt_Opacity;
-    fragColor = vec4(col * (m * qt_Opacity), outAlpha);
+    float outAlpha = m * qt_Opacity;
+    fragColor = vec4(col * outAlpha, outAlpha);
 }

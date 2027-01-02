@@ -786,12 +786,6 @@ fn draw_overview(
         &strip_glass_params,
         &strip_lights,
     );
-    // Whisper-light dark optical cavity tint inside the glass so pills stay crisp on bright wallpapers
-    cr.save().ok();
-    rounded_rect_path(cr, strip_x, strip_y, strip_w, strip_h, 24.0);
-    cr.set_source_rgba(0.02, 0.025, 0.04, 0.34 * t);
-    let _ = cr.fill();
-    cr.restore().ok();
 
     let mut hovered_ws_peek: Option<(i32, f64)> = None;
     for (idx, ws) in model.workspaces.iter().enumerate() {

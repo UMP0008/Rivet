@@ -2031,12 +2031,6 @@ fn draw_liquid_glass_clock_text(
                 let ndl1 = (nx * l1x + ny * l1y).max(0.0);
                 let ndl2 = (nx * l2x + ny * l2y).max(0.0);
 
-                // Subtle 3D internal volume depth strictly inside curved digit walls.
-                let inner_shade = 1.0 - (0.03 + 0.14 * ndl2.powf(1.25)) * u_sm;
-                cr_v *= inner_shade;
-                cg_v *= inner_shade;
-                cb_v *= inner_shade;
-
                 // Adaptive clear-glass legibility lift.
                 let bg_lum = 0.299 * cr_v + 0.587 * cg_v + 0.114 * cb_v;
                 let lift = 0.02 + 0.10 * (1.0 - bg_lum).powi(2);

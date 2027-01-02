@@ -402,15 +402,6 @@ pub fn draw_hollow_liquid_glass_pill_with_lights(
 
                     let idx = row_off + (px as usize) * 4;
                     if mask <= 0.001 {
-                        // Subtle floating drop shadow strictly outside the liquid glass contour.
-                        let d_sh = rounded_box_sdf(p_x - 0.5, p_y - 3.0, half_w, half_h, rad);
-                        if (0.0..8.0).contains(&d_sh) {
-                            let s = (1.0 - d_sh / 8.0).powi(2) * 0.24 * alpha;
-                            data[idx] = 0;
-                            data[idx + 1] = 0;
-                            data[idx + 2] = 0;
-                            data[idx + 3] = (s.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                        }
                         continue;
                     }
 
@@ -467,16 +458,12 @@ pub fn draw_hollow_liquid_glass_pill_with_lights(
                         (0.14, 0.16, 0.21, 1.0)
                     };
 
-                    // Fast-path clear hollow interior pixels (u_vol == 0): skip volume darkening,
-                    // TIR inner-light piping, environmental reflection, and Fresnel powf math.
+                    // Fast-path clear hollow interior pixels (u_vol == 0): skip TIR inner-light
+                    // piping, environmental reflection, and Fresnel powf math.
                     if edge_dist < border_w * 1.15 {
                         let u_vol = (1.0 - edge_dist / (border_w * 1.15)).clamp(0.0, 1.0);
                         let ndl1 = (nx * l1x + ny * l1y).max(0.0);
                         let ndl2 = (nx * l2x + ny * l2y).max(0.0);
-                        let vol_shade = 1.0 - (0.03 + 0.10 * ndl2.powf(1.2)) * u_vol * u_vol;
-                        cr_v *= vol_shade;
-                        cg_v *= vol_shade;
-                        cb_v *= vol_shade;
 
                         // Inner-light border illumination (Total Internal Reflection / light piping):
                         // light from inside the hollow cavity travels outward and lights up the curved

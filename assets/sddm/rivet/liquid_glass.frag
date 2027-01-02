@@ -67,11 +67,7 @@ void main() {
     float minHalf = max(min(halfSize.x, halfSize.y), 1.0);
     float r = min(radius, minHalf);
 
-    // Soft floating elevation shadow outside the glass contour (zero painted border)
-    float dSh = sdRoundedBox(p - vec2(0.0, 4.0), halfSize, r);
-    float sh = dSh >= 0.0 && dSh < 14.0 ? pow(1.0 - dSh / 14.0, 2.2) * 0.22 : 0.0;
-
-    // 4x RGSS supersampled AA edge coverage
+    // 4x RGSS supersampled AA edge coverage (pure shadowless clear glass)
     float d = sdRoundedBox(p, halfSize, r);
     float mask = 0.0;
     mask += 0.25 * smoothstep(0.65, -0.65, sdRoundedBox(p + vec2(-0.125, -0.375), halfSize, r));
@@ -80,7 +76,7 @@ void main() {
     mask += 0.25 * smoothstep(0.65, -0.65, sdRoundedBox(p + vec2( 0.125,  0.375), halfSize, r));
 
     if (mask <= 0.001) {
-        fragColor = vec4(0.0, 0.0, 0.0, sh * qt_Opacity);
+        fragColor = vec4(0.0);
         return;
     }
 
@@ -117,17 +113,12 @@ void main() {
     col.g = texture(source, clamp((basePx - offG) / srcSize, vec2(0.001), vec2(0.999))).g;
     col.b = texture(source, clamp((basePx - offB) / srcSize, vec2(0.001), vec2(0.999))).b;
 
-    // Whisper-light dark optical tint inside hollow cavity for crisp text contrast on bright wallpapers
-    col = mix(col, vec3(0.03, 0.035, 0.055), 0.14);
-
     vec2 lightDir1 = normalize(vec2(-0.56, -0.83));
     vec2 lightDir2 = normalize(vec2(0.54, 0.84));
     float ndl1 = max(dot(n, lightDir1), 0.0);
     float ndl2 = max(dot(n, lightDir2), 0.0);
 
-    // Subtle 3D internal volume depth along curved shell
     float uVol = clamp(1.0 - edgeDist / (bw * 1.15), 0.0, 1.0);
-    col *= 1.0 - (0.025 + 0.10 * pow(ndl2, 1.25)) * uVol * uVol;
 
     // Inner-light TIR border illumination sampled radially inward into the hollow cavity
     vec3 innerCol = vec3(0.0);
@@ -180,6 +171,6 @@ void main() {
     col = clamp(mix(col, tint, fMix), 0.0, 1.0);
 
     vec3 finalRGB = col * mask * qt_Opacity;
-    float finalA = (mask + sh * (1.0 - mask)) * qt_Opacity;
+    float finalA = mask * qt_Opacity;
     fragColor = vec4(finalRGB, finalA);
 }
